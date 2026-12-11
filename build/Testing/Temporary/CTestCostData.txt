@@ -1,3 +1,0 @@
-cpp_unit_and_integration 2 5.0757
-python_independent_reference 3 0.10626
----
