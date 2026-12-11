@@ -1,0 +1,50 @@
+name: build-and-test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install numpy scipy
+      - name: Configure (MSVC, Ninja, Release, AVX2)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCW_ENABLE_AVX2=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Package Windows x64 binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Copy-Item build/counterwave_cli.exe, build/counterwave_tests.exe pkg/
+          Copy-Item README.md, docs/STATUS.md pkg/
+          Compress-Archive -Path pkg/* -DestinationPath HEM_CounterWave_windows_x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HEM_CounterWave_windows_x64
+          path: HEM_CounterWave_windows_x64.zip
+
+  linux-gcc:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build python3-numpy python3-scipy
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - name: Sanitizer build (ASan + UBSan)
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCW_ENABLE_SANITIZERS=ON
+          cmake --build build-asan
+          ./build-asan/counterwave_tests

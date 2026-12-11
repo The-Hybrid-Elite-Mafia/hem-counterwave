@@ -2,7 +2,7 @@
 
 | Component | Version | License | Use |
 |---|---|---|---|
-| HEM CounterWave first-party code | 0.1.0 | Proprietary (Hybrid Elite Mafia) | everything in this repo |
+| HEM CounterWave first-party code | 0.1.0 | All rights reserved by Hybrid Elite Mafia (no open-source license chosen yet) | everything in this repo |
 | C++ standard library | toolchain | toolchain | runtime |
 
 No third-party libraries are compiled in. The test harness is first-party.

@@ -1,0 +1,3 @@
+build*/
+*.cwtmp
+__pycache__/

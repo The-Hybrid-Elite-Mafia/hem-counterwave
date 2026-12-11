@@ -16,4 +16,4 @@ Legend: **DONE** = built and tested here · **PARTIAL** = some deliverables exis
 | T. Plain-English diagnosis | PARTIAL | Analyzer writes plain-English findings tied to measurements. The symptom-to-hypothesis assistant ("sounds metallic", …) is not started. |
 | U. HEM graphical interface | NOT STARTED | Command-line only for now. |
 | V–X | NOT STARTED | No real full songs available yet. ASan + UBSan builds are run (see report). |
-| Y. Packaging | NOT STARTED | **No Windows .exe has been compiled.** Built and tested on Linux x64 with GCC 13 and Clang. The code has Windows-safe paths but MSVC is unverified. |
+| Y. Packaging | NOT STARTED | Windows x64 is built by GitHub Actions (`.github/workflows/build.yml`, MSVC). Check the latest run for whether it passed; local builds were Linux GCC 13 only. |

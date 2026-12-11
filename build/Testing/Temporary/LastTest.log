@@ -1,10 +1,10 @@
-Start testing: Dec 11 15:11 UTC
+Start testing: Dec 11 15:16 UTC
 ----------------------------------------------------------
 1/2 Testing: cpp_unit_and_integration
 1/2 Test: cpp_unit_and_integration
 Command: "/home/claude/counterwave/build/counterwave_tests"
 Directory: /home/claude/counterwave/build
-"cpp_unit_and_integration" start time: Dec 11 15:11 UTC
+"cpp_unit_and_integration" start time: Dec 11 15:16 UTC
 Output:
 ----------------------------------------------------------
 [ RUN  ] wav_bit_identical_round_trip_all_formats_rates_layouts
@@ -79,10 +79,10 @@ Output:
 
 26 test cases, 5449 checks, 0 failed checks, 0 failed cases
 <end of output>
-Test time =  10.01 sec
+Test time =  10.15 sec
 ----------------------------------------------------------
 Test Passed.
-"cpp_unit_and_integration" end time: Dec 11 15:11 UTC
+"cpp_unit_and_integration" end time: Dec 11 15:16 UTC
 "cpp_unit_and_integration" time elapsed: 00:00:10
 ----------------------------------------------------------
 
@@ -90,7 +90,7 @@ Test Passed.
 2/2 Test: python_independent_reference
 Command: "/usr/local/bin/python3" "-I" "/home/claude/counterwave/reference_python/verify_reference.py" "/home/claude/counterwave/build/cw_refdump" "/home/claude/counterwave/build/refdump"
 Directory: /home/claude/counterwave/build
-"python_independent_reference" start time: Dec 11 15:11 UTC
+"python_independent_reference" start time: Dec 11 15:16 UTC
 Output:
 ----------------------------------------------------------
 reference dump written to /home/claude/counterwave/build/refdump
@@ -112,11 +112,11 @@ PASS wav_float32_scipy_read: rate 48000, dtype float32
 
 15/15 independent reference checks passed
 <end of output>
-Test time =   0.26 sec
+Test time =   0.32 sec
 ----------------------------------------------------------
 Test Passed.
-"python_independent_reference" end time: Dec 11 15:11 UTC
+"python_independent_reference" end time: Dec 11 15:16 UTC
 "python_independent_reference" time elapsed: 00:00:00
 ----------------------------------------------------------
 
-End testing: Dec 11 15:11 UTC
+End testing: Dec 11 15:16 UTC
