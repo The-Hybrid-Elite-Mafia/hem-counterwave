@@ -1,0 +1,13 @@
+sample_rate_hz,material,injected,detected,fully_covered,false_alarm_events,worsened,total_error_reduction_db,median_reduction_detected_db,samples_changed_outside_defects,change_outside_defects_db
+44100,harmonic-voice,78,65,40,130,2,2.99271,27.9258,997,-50.4916
+44100,plucked-string,78,53,44,0,1,1.99412,15.2455,187,-55.5235
+44100,hi-hats,78,32,9,0,0,1.63641,15.3575,69,-43.6313
+44100,mix,78,40,7,0,0,1.4435,14.6981,88,-47.875
+48000,harmonic-voice,78,65,41,138,1,3.74283,26.0841,1114,-48.4133
+48000,plucked-string,78,53,40,0,2,2.28019,11.5518,175,-53.6384
+48000,hi-hats,78,34,8,0,0,1.80428,16.4775,69,-43.9319
+48000,mix,78,42,3,0,0,1.74461,12.4262,88,-50.1634
+96000,harmonic-voice,79,65,46,27,0,4.50995,42.0276,401,-66.3502
+96000,plucked-string,79,49,37,0,1,1.96645,11.6991,166,-58.8152
+96000,hi-hats,79,40,11,0,0,2.99032,13.8416,80,-47.0038
+96000,mix,79,37,4,0,0,1.59744,13.3674,78,-53.3803

@@ -1,0 +1,13 @@
+ 44100 Hz harmonic-voice  found 65/78  false alarms 130  worsened 2  error reduction: all   3.0 dB, found ones (median)  27.9 dB
+ 44100 Hz plucked-string  found 53/78  false alarms   0  worsened 1  error reduction: all   2.0 dB, found ones (median)  15.2 dB
+ 44100 Hz hi-hats         found 32/78  false alarms   0  worsened 0  error reduction: all   1.6 dB, found ones (median)  15.4 dB
+ 44100 Hz mix             found 40/78  false alarms   0  worsened 0  error reduction: all   1.4 dB, found ones (median)  14.7 dB
+ 48000 Hz harmonic-voice  found 65/78  false alarms 138  worsened 1  error reduction: all   3.7 dB, found ones (median)  26.1 dB
+ 48000 Hz plucked-string  found 53/78  false alarms   0  worsened 2  error reduction: all   2.3 dB, found ones (median)  11.6 dB
+ 48000 Hz hi-hats         found 34/78  false alarms   0  worsened 0  error reduction: all   1.8 dB, found ones (median)  16.5 dB
+ 48000 Hz mix             found 42/78  false alarms   0  worsened 0  error reduction: all   1.7 dB, found ones (median)  12.4 dB
+ 96000 Hz harmonic-voice  found 65/79  false alarms  27  worsened 0  error reduction: all   4.5 dB, found ones (median)  42.0 dB
+ 96000 Hz plucked-string  found 49/79  false alarms   0  worsened 1  error reduction: all   2.0 dB, found ones (median)  11.7 dB
+ 96000 Hz hi-hats         found 40/79  false alarms   0  worsened 0  error reduction: all   3.0 dB, found ones (median)  13.8 dB
+ 96000 Hz mix             found 37/79  false alarms   0  worsened 0  error reduction: all   1.6 dB, found ones (median)  13.4 dB
+raw results written to /tmp/demo/lab (lab_*.csv) plus 44.1 kHz example WAVs

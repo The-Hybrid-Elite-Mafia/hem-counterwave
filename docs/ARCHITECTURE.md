@@ -1,0 +1,24 @@
+# Architecture (current)
+
+```
+core/audio/        AudioBuffer (planar double), WavFile (bit-exact reader/writer, crash-safe temp+rename writes)
+core/numerics/     Linalg (Cholesky with diagonal-load fallback), AutoRegressive (autocorr, Levinson, multi-segment Burg, fwd/bwd errors), Fft
+core/engine/       Units (typed Hz/dB/ms), Engine contract (capabilities, validated parameters, detect/process, serialise)
+core/analysis/     SongAnalyzer: whole-song, read-only measurement + plain-English findings
+core/continuum/    RestorationPlan: plan -> explicit approval -> execute -> residual (restored - original)
+core/validation/   Metrics: SNR, region SNR, bit-identical comparison
+core/lab/          DegradationLab: synthetic clean material, injected defects, per-defect scoring
+core/project/      SHA-256 source fingerprinting
+engines/declick/   ClickDetector, ArInterpolators (LSAR, fwd/bwd AR, linear baseline for tests), DeclickEngine
+apps/cli/          counterwave_cli (analyze / restore / bypass-check / lab)
+tools/             cw_refdump (feeds the Python reference check)
+reference_python/  independent NumPy/SciPy verification
+tests/             unit + integration (26 cases)
+```
+
+Rules the code enforces:
+- An engine starts bypassed at 0% strength. Bypassed or 0% output is bit-identical to the input (tested).
+- Correction is bounded: y = x + w·(ŝ − x), with w set by the strength control (linearity tested).
+- Estimates are computed from the original input with every suspect sample masked, so results do not depend on processing order.
+- Restore refuses without approval, refuses if the plan's source hash differs, and refuses to write over the input file.
+- Export keeps the source sample format. No resampling, normalising or dither unless asked. Clipping is counted and reported.

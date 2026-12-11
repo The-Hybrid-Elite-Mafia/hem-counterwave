@@ -1,0 +1,7 @@
+/home/claude/counterwave/build/CMakeFiles/cw_core.dir
+/home/claude/counterwave/build/CMakeFiles/counterwave_cli.dir
+/home/claude/counterwave/build/CMakeFiles/cw_refdump.dir
+/home/claude/counterwave/build/CMakeFiles/counterwave_tests.dir
+/home/claude/counterwave/build/CMakeFiles/test.dir
+/home/claude/counterwave/build/CMakeFiles/edit_cache.dir
+/home/claude/counterwave/build/CMakeFiles/rebuild_cache.dir

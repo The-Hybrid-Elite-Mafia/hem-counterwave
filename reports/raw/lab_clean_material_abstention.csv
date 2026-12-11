@@ -1,0 +1,13 @@
+sample_rate_hz,material,events_reported,samples_changed,snr_restored_vs_clean_db
+44100,harmonic-voice,2,10,85.0583
+44100,plucked-string,0,0,inf
+44100,hi-hats,0,0,inf
+44100,mix,0,0,inf
+48000,harmonic-voice,1,5,103.62
+48000,plucked-string,0,0,inf
+48000,hi-hats,0,0,inf
+48000,mix,0,0,inf
+96000,harmonic-voice,0,0,inf
+96000,plucked-string,0,0,inf
+96000,hi-hats,0,0,inf
+96000,mix,0,0,inf

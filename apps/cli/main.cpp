@@ -1,0 +1,241 @@
+// counterwave_cli — command-line front end for the Phase F/G/H engine core.
+// The ImGui desktop workspaces (spec Section 29) are a later phase; this tool runs the
+// real workflow: analyze -> plan -> approve -> restore -> residual -> export.
+#include "core/analysis/SongAnalyzer.h"
+#include "core/audio/WavFile.h"
+#include "core/continuum/RestorationPlan.h"
+#include "core/lab/DegradationLab.h"
+#include "core/project/Sha256.h"
+#include "core/validation/Metrics.h"
+#include "engines/declick/DeclickEngine.h"
+
+#include <cstdio>
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace cw;
+
+namespace {
+
+int usage() {
+    std::puts(
+        "HEM CounterWave — Omega Continuum (core " CW_VERSION ")\n"
+        "Usage:\n"
+        "  counterwave_cli info    <in.wav>\n"
+        "  counterwave_cli analyze <in.wav> [--json report.json]\n"
+        "  counterwave_cli restore <in.wav> <out.wav> --approve [--strength 0-100] [--residual res.wav] [--report r.json]\n"
+        "  counterwave_cli bypass-check <in.wav> <out.wav>\n"
+        "  counterwave_cli lab <output-folder>\n"
+        "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
+    return 2;
+}
+
+std::string argValue(int argc, char** argv, const char* key, const std::string& def = "") {
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], key) == 0) return argv[i + 1];
+    return def;
+}
+bool hasFlag(int argc, char** argv, const char* key) {
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], key) == 0) return true;
+    return false;
+}
+
+bool samePath(const std::string& a, const std::string& b) {
+    std::error_code ec;
+    if (std::filesystem::exists(b, ec) && std::filesystem::equivalent(a, b, ec)) return true;
+    return std::filesystem::weakly_canonical(a, ec) == std::filesystem::weakly_canonical(b, ec);
+}
+
+bool writeText(const std::string& path, const std::string& text) {
+    std::vector<std::uint8_t> bytes(text.begin(), text.end());
+    auto r = writeFileBytes(path, bytes);
+    if (!r) std::cerr << "error: " << r.error() << "\n";
+    return static_cast<bool>(r);
+}
+
+int cmdInfo(const std::string& in) {
+    auto w = readWav(in);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    std::printf("file:        %s\nformat:      %s%s\nchannels:    %d\nsample rate: %u Hz\nframes:      %llu (%.3f s)\nsha256(data): %s\n",
+                in.c_str(), toString(w->info.format), w->info.extensible ? " (extensible)" : "", w->info.channels,
+                w->info.sampleRate, static_cast<unsigned long long>(w->info.frames), w->audio.durationSeconds(),
+                Sha256::hex(w->rawSampleBytes).c_str());
+    if (w->nonFiniteSamples) std::printf("WARNING: %llu NaN/Inf samples\n", static_cast<unsigned long long>(w->nonFiniteSamples));
+    return 0;
+}
+
+int cmdAnalyze(const std::string& in, const std::string& jsonOut) {
+    auto w = readWav(in);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    const std::string sha = Sha256::hex(w->rawSampleBytes);
+    auto rep = analyzeSong(w->audio, sha);
+    std::puts("WHAT THE SOFTWARE MEASURED (no audio was changed):");
+    for (const auto& s : rep.plainEnglish) std::printf("  - %s\n", s.c_str());
+    std::puts("");
+    std::fputs(toPlainText(buildPlan(rep)).c_str(), stdout);
+    if (!jsonOut.empty() && writeText(jsonOut, toJson(rep))) std::printf("\nreport written: %s\n", jsonOut.c_str());
+    return 0;
+}
+
+int cmdRestore(int argc, char** argv, const std::string& in, const std::string& out) {
+    if (!hasFlag(argc, argv, "--approve")) {
+        std::cerr << "refused: restoration needs explicit approval. Run 'analyze' first, review the plan, then add --approve.\n";
+        return 3;
+    }
+    if (samePath(in, out)) { std::cerr << "refused: output path is the original file. Originals are never overwritten.\n"; return 3; }
+    double strength = 100.0;
+    try { strength = std::stod(argValue(argc, argv, "--strength", "100")); } catch (...) { std::cerr << "bad --strength\n"; return 2; }
+    auto w = readWav(in);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    const std::string sha = Sha256::hex(w->rawSampleBytes);
+    auto report = analyzeSong(w->audio, sha);
+    auto plan = buildPlan(report);
+    if (plan.actions.empty()) { std::puts("No repairs proposed for this file. Nothing was written."); return 0; }
+    for (auto& a : plan.actions) a.approved = true;
+    std::fputs(toPlainText(plan).c_str(), stdout);
+    auto res = executePlan(w->audio, sha, plan, strength);
+    if (!res) { std::cerr << "error: " << res.error() << "\n"; return 1; }
+
+    EncodeOptions eo;
+    eo.format = w->info.format; // same format as source: no silent bit-depth change, no dither, no normalisation
+    auto wr = writeWav(out, res->restored, eo);
+    if (!wr) { std::cerr << "error: " << wr.error() << "\n"; return 1; }
+    std::printf("\nrestored: %s\n  events repaired: %llu, skipped (engine abstained): %llu\n  samples estimated: %llu, samples changed: %llu\n",
+                out.c_str(), static_cast<unsigned long long>(res->report.eventsRepaired),
+                static_cast<unsigned long long>(res->report.eventsSkipped),
+                static_cast<unsigned long long>(res->report.samplesEstimated),
+                static_cast<unsigned long long>(res->report.samplesModified));
+    if (wr->clippedSamples) std::printf("  WARNING: %llu samples exceeded full scale and were clamped on export.\n", static_cast<unsigned long long>(wr->clippedSamples));
+    const std::string resPath = argValue(argc, argv, "--residual");
+    if (!resPath.empty()) {
+        EncodeOptions ro; ro.format = SampleFormat::Float32;
+        if (auto r = writeWav(resPath, res->residual, ro); r) std::printf("  residual (what was changed) written: %s\n", resPath.c_str());
+    }
+    const std::string repPath = argValue(argc, argv, "--report");
+    if (!repPath.empty()) writeText(repPath, toJson(report));
+    return 0;
+}
+
+int cmdBypassCheck(const std::string& in, const std::string& out) {
+    if (samePath(in, out)) { std::cerr << "refused: output path is the original file.\n"; return 3; }
+    auto w = readWav(in);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    declick::DeclickEngine eng; // zero-state: bypassed, strength 0
+    (void)eng.configure(w->audio.sampleRate(), w->audio.channels());
+    AudioBuffer y;
+    auto rep = eng.process(w->audio, eng.detect(w->audio), y);
+    EncodeOptions eo; eo.format = w->info.format;
+    EncodeReport er;
+    auto bytes = encodeSamples(y, eo, er);
+    const bool same = bytes == w->rawSampleBytes;
+    if (auto r = writeWav(out, y, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
+    std::printf("bypass round trip: %s (%zu sample bytes compared)\n", same ? "BIT-IDENTICAL" : "DIFFERENT", bytes.size());
+    return same ? 0 : 4;
+}
+
+int cmdLab(const std::string& dir) {
+    std::filesystem::create_directories(dir);
+    std::ofstream csv(dir + "/lab_detection_repair.csv");
+    csv << "sample_rate_hz,material,injected,detected,fully_covered,false_alarm_events,worsened,total_error_reduction_db,"
+           "median_reduction_detected_db,samples_changed_outside_defects,change_outside_defects_db\n";
+    std::ofstream per(dir + "/lab_per_defect.csv");
+    per << "sample_rate_hz,material,channel,start,length,shape,peak_amplitude,detected,fully_covered,error_before,error_after\n";
+    std::ofstream adv(dir + "/lab_clean_material_abstention.csv");
+    adv << "sample_rate_hz,material,events_reported,samples_changed,snr_restored_vs_clean_db\n";
+    std::ofstream comp(dir + "/lab_method_competition.csv");
+    comp << "sample_rate_hz,material,gap_length,method,median_gap_snr_db,mean_gap_snr_db,trials\n";
+
+    for (double fs : {44100.0, 48000.0, 96000.0}) {
+        for (auto m : {lab::Material::HarmonicVoice, lab::Material::PluckedString, lab::Material::HiHats, lab::Material::Mix}) {
+            auto clean = lab::makeCleanStereo(m, fs, 10.0, 2026);
+            // ---- 1. detection + repair on injected clicks
+            auto dirty = clean;
+            auto truth = lab::injectClicks(dirty, lab::ClickSpec{}, 77);
+            declick::DeclickEngine eng;
+            (void)eng.configure(fs, 2);
+            auto det = eng.detect(dirty);
+            (void)eng.setParameter("strength", 100.0);
+            eng.setBypassed(false);
+            AudioBuffer out;
+            (void)eng.process(dirty, det, out);
+            std::vector<std::pair<int, std::pair<std::size_t, std::size_t>>> evs;
+            for (const auto& e : det.events)
+                if (e.kind == "click") evs.push_back({e.channel, {e.start, e.length}});
+            auto s = lab::scoreRestoration(lab::toString(m), clean, dirty, out, truth, evs);
+            csv << fs << ',' << s.material << ',' << s.injected << ',' << s.detected << ',' << s.fullyCovered << ',' << s.falseAlarmEvents
+                << ',' << s.worsened << ',' << s.totalErrorReductionDb << ',' << s.medianDetectedReductionDb << ','
+                << s.samplesChangedOutsideDefects << ',' << s.changeOutsideDefectsDb << '\n';
+            for (const auto& o : s.outcomes)
+                per << fs << ',' << s.material << ',' << o.defect.channel << ',' << o.defect.start << ',' << o.defect.length << ','
+                    << o.defect.shape << ',' << o.peakAmplitude << ',' << o.detected << ',' << o.fullyCovered << ',' << o.errorBefore << ','
+                    << o.errorAfter << '\n';
+            std::printf("%6.0f Hz %-15s found %2zu/%2zu  false alarms %3zu  worsened %zu  error reduction: all %5.1f dB, found ones (median) %5.1f dB\n",
+                        fs, s.material.c_str(), s.detected, s.injected, s.falseAlarmEvents, s.worsened, s.totalErrorReductionDb,
+                        s.medianDetectedReductionDb);
+
+            // ---- 2. abstention on CLEAN material (adversarial: no defects present at all)
+            auto cdet = eng.detect(clean);
+            AudioBuffer cout;
+            (void)eng.process(clean, cdet, cout);
+            const std::size_t changed = metrics::differingSamples(clean, cout);
+            std::vector<double> cAll, oAll;
+            for (int c = 0; c < 2; ++c) {
+                cAll.insert(cAll.end(), clean.channel(c).begin(), clean.channel(c).end());
+                oAll.insert(oAll.end(), cout.channel(c).begin(), cout.channel(c).end());
+            }
+            const double snr = metrics::snrDb(cAll, oAll);
+            adv << fs << ',' << lab::toString(m) << ',' << cdet.events.size() << ',' << changed << ',' << snr << '\n';
+
+            // ---- 3. method competition on oracle gaps (exact defect positions known)
+            const std::size_t gapLens[] = {4, 16, 48};
+            for (std::size_t L : gapLens) {
+                for (auto method : {declick::Method::Lsar, declick::Method::ForwardBackwardAr, declick::Method::LinearBaseline}) {
+                    std::vector<double> snrs;
+                    lab::Rng rng(500 + L);
+                    const auto& x = clean.channel(0);
+                    for (int t = 0; t < 60; ++t) {
+                        const std::size_t st = 2000 + rng.next() % (x.size() - 4000);
+                        declick::GapRequest req{st, L, 32, static_cast<std::size_t>(0.012 * fs)};
+                        auto g = declick::reconstructGap(x, {}, req, method);
+                        if (!g.ok) continue;
+                        std::vector<double> ref(x.begin() + static_cast<std::ptrdiff_t>(st), x.begin() + static_cast<std::ptrdiff_t>(st + L));
+                        snrs.push_back(metrics::snrDb(ref, g.estimate));
+                    }
+                    std::sort(snrs.begin(), snrs.end());
+                    double mean = 0.0;
+                    for (double v : snrs) mean += v / static_cast<double>(snrs.size());
+                    comp << fs << ',' << lab::toString(m) << ',' << L << ',' << declick::toString(method) << ','
+                         << snrs[snrs.size() / 2] << ',' << mean << ',' << snrs.size() << '\n';
+                }
+            }
+            if (fs == 44100.0) {
+                EncodeOptions eo; eo.format = SampleFormat::Float32;
+                const std::string base = dir + "/" + lab::toString(m);
+                (void)writeWav(base + "_clean.wav", clean, eo);
+                (void)writeWav(base + "_corrupted.wav", dirty, eo);
+                (void)writeWav(base + "_restored.wav", out, eo);
+            }
+        }
+    }
+    std::printf("raw results written to %s (lab_*.csv) plus 44.1 kHz example WAVs\n", dir.c_str());
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) return usage();
+    const std::string cmd = argv[1];
+    if (cmd == "info" && argc >= 3) return cmdInfo(argv[2]);
+    if (cmd == "analyze" && argc >= 3) return cmdAnalyze(argv[2], argValue(argc, argv, "--json"));
+    if (cmd == "restore" && argc >= 4) return cmdRestore(argc, argv, argv[2], argv[3]);
+    if (cmd == "bypass-check" && argc >= 4) return cmdBypassCheck(argv[2], argv[3]);
+    if (cmd == "lab" && argc >= 3) return cmdLab(argv[2]);
+    return usage();
+}
