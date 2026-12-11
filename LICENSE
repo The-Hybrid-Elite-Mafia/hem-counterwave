@@ -1,0 +1,24 @@
+HEM CounterWave
+Copyright (c) 2026 Steven Reliford / The Hybrid Elite Mafia. All rights reserved.
+
+This source code, its compiled programs, artwork and documentation are the
+property of Steven Reliford, doing business as The Hybrid Elite Mafia (HEM).
+
+The code is published on GitHub so it can be viewed. Viewing it does not grant
+any licence. Without prior written permission from the copyright holder, you
+may not copy, modify, merge, publish, distribute, sublicense, sell, or create
+derivative works from any part of this repository, in source or compiled form.
+
+GitHub's Terms of Service allow other GitHub users to view and fork public
+repositories on GitHub itself; no rights beyond that are granted.
+
+The optional reference scripts in reference_python/ import the third-party
+Python packages NumPy and SciPy, which are not included in this repository
+and remain under their own licences.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE.
+
+For permission requests, contact The Hybrid Elite Mafia through
+https://github.com/The-Hybrid-Elite-Mafia
