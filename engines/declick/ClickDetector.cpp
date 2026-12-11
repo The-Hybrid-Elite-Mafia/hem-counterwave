@@ -79,7 +79,7 @@ std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, co
         for (int pass = 0; pass < kPasses; ++pass) {
             std::size_t excluded = 0;
             for (auto v : suspect) excluded += v;
-            if (static_cast<double>(excluded) > 0.15 * static_cast<double>(len)) std::fill(suspect.begin(), suspect.end(), 0);
+            if (static_cast<double>(excluded) > 0.15 * static_cast<double>(len)) std::fill(suspect.begin(), suspect.end(), static_cast<unsigned char>(0));
             std::vector<std::span<const double>> segs;
             std::size_t runStart = 0;
             for (std::size_t i = 0; i <= len; ++i) {

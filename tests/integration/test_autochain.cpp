@@ -10,6 +10,7 @@
 #include "engines/clean/CleanStages.h"
 #include "tests/TestHarness.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
