@@ -69,6 +69,7 @@ struct DefectOutcome {
 struct BenchmarkSummary {
     std::string material;
     std::size_t injected = 0, detected = 0, fullyCovered = 0, falseAlarmEvents = 0, worsened = 0;
+    std::size_t materiallyWorsened = 0;      // repairs that raised the error around a defect by more than 3 dB
     double totalErrorReductionDb = 0.0;      // over all injected defects
     double medianDetectedReductionDb = 0.0;  // over detected defects only
     std::size_t samplesChangedOutsideDefects = 0;

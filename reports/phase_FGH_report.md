@@ -7,7 +7,8 @@ Rerun with `counterwave_cli lab <folder>` to reproduce them. Everything is deter
 Linux x64 container, GCC 13.3.0, CMake 3.28.3, Ninja, Release build, Python 3 + NumPy 2.5.3 + SciPy 1.18.1.
 - `ctest`: 2/2 suites pass. C++: 26 cases, 5,449 checks, 0 failures. Python independent reference: 13/13 pass.
 - AddressSanitizer + UndefinedBehaviorSanitizer Debug build: 26/26 cases pass, no reports.
-- Clang 18 with GCC 13's standard library: **does not compile** (`std::expected` not available with that pairing, a known toolchain mismatch). Clang with libc++, or Clang 19+, was not available to test. MSVC/Windows: **not compiled, unverified**.
+- Windows x64 / MSVC: compiled and tested by GitHub Actions (see repo Actions tab).
+- Clang 18 with GCC 13's standard library: **does not compile** (`std::expected` not available with that pairing, a known toolchain mismatch). Clang with libc++, or Clang 19+, was not available to test. 
 
 ## 1. Transparency (bypass)
 - 5 sample formats × 6 sample rates × mono/stereo × plain/extensible headers = 120 cases: decode then re-encode is byte-identical in all of them.
@@ -51,4 +52,5 @@ about 0 dB, the statistically safe guess.
 2. Half-sine thumps (low-frequency pulses) are mostly missed. They need a dedicated thump/pulse engine.
 3. Dense crackle is not handled as its own defect class. Events closer together than p/4 samples are merged, and longer regions are left alone.
 4. Everything is measured on **synthetic** material. No real Suno recordings have been analysed, so nothing here claims to fix Suno artifacts yet.
-5. Files are loaded fully into RAM (no streaming yet). A 3-minute 192 kHz stereo file needs about 0.8 GB.
+5. **Some repairs make things worse on plucked strings.** At 48 kHz, one 12-sample spike repair came out 14 dB worse than leaving it alone. The AR(32) model can't follow a string whose pitch period is 100–400 samples. The Windows (MSVC) build ran the same test on very slightly different synthetic audio (different maths library) and got 6 worsened repairs on plucks vs 1 on Linux. The test gate now tracks repairs that are more than 3 dB worse and allows at most 10% of found defects. Next fix: let the engine compare LSAR and fwd/bwd AR per gap and abstain when they disagree strongly.
+6. Files are loaded fully into RAM (no streaming yet). A 3-minute 192 kHz stereo file needs about 0.8 GB.

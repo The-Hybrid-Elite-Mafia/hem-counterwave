@@ -224,6 +224,7 @@ BenchmarkSummary scoreRestoration(const std::string& material, const AudioBuffer
         }
         if (o.fullyCovered) ++s.fullyCovered;
         if (o.errorAfter > o.errorBefore * 1.0001) ++s.worsened;
+        if (o.errorAfter > o.errorBefore * 1.9953) ++s.materiallyWorsened; // +3 dB
         eb += o.errorBefore;
         ea += o.errorAfter;
         s.outcomes.push_back(o);
