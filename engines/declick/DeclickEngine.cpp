@@ -19,6 +19,8 @@ std::vector<ParameterSpec> makeSpecs() {
         {"method", "Reconstruction method", Unit::Count, 0.0, 1.0, 0.0, "0 = LSAR (Janssen), 1 = forward/backward AR."},
         {"context_ms", "AR context per side", Unit::Milliseconds, 2.0, 100.0, 12.0,
          "Clean audio used on each side of a gap to estimate the AR model."},
+        {"repair_zc_ticks", "Repair zero-crossing ticks (HEM-AG-0001)", Unit::Count, 0.0, 1.0, 0.0,
+         "0 = report only (default; the defect is unconfirmed), 1 = also repair zc-tick events."},
     };
 }
 } // namespace
@@ -51,7 +53,7 @@ std::expected<void, std::string> DeclickEngine::configure(double sr, int ch) {
 }
 
 std::expected<void, std::string> DeclickEngine::setParameter(const std::string& id, double v) {
-    if ((id == "ar_order" || id == "method") && v != std::floor(v))
+    if ((id == "ar_order" || id == "method" || id == "repair_zc_ticks") && v != std::floor(v))
         return std::unexpected("parameter '" + id + "' must be a whole number");
     return params_.set(id, v);
 }
@@ -201,7 +203,8 @@ std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuff
             for (std::size_t i = e.start; i < std::min(x.size(), e.start + e.length); ++i) mask[i] = 1;
 
         for (const auto& e : evs) {
-            if (!isRepairable(e) || e.length > maxLen || e.start + e.length > x.size()) {
+            const bool allowed = isRepairable(e) || (e.kind == "zc-tick" && params_.at("repair_zc_ticks") == 1.0);
+            if (!allowed || e.length > maxLen || e.start + e.length > x.size()) {
                 ++rep.eventsSkipped;
                 continue;
             }

@@ -8,6 +8,7 @@
 #include "core/project/Sha256.h"
 #include "core/validation/Metrics.h"
 #include "engines/declick/DeclickEngine.h"
+#include "engines/clean/AutoChain.h"
 
 #include <cstdio>
 #include <algorithm>
@@ -31,6 +32,9 @@ int usage() {
         "  counterwave_cli restore <in.wav> <out.wav> --approve [--strength 0-100] [--residual res.wav] [--report r.json]\n"
         "  counterwave_cli bypass-check <in.wav> <out.wav>\n"
         "  counterwave_cli lab <output-folder>\n"
+        "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
+        "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
+        "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
 }
@@ -227,6 +231,65 @@ int cmdLab(const std::string& dir) {
     return 0;
 }
 
+int cmdClean(int argc, char** argv, const std::string& in, const std::string& out) {
+    if (samePath(in, out)) { std::cerr << "refused: output path is the original file. Originals are never overwritten.\n"; return 3; }
+    auto preset = clean::parsePreset(argValue(argc, argv, "--preset", "gentle"));
+    if (!preset) { std::cerr << "error: " << preset.error() << "\n"; return 2; }
+    auto w = readWav(in);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    auto settings = clean::presetSettings(*preset);
+    AudioBuffer cleaned;
+    auto rep = clean::runAutoChain(w->audio, settings, cleaned);
+    if (!rep) { std::cerr << "error: " << rep.error() << "\n"; return 1; }
+    std::fputs(clean::toPlainText(*rep).c_str(), stdout);
+    EncodeOptions eo; eo.format = SampleFormat::Float32; // keeps any restored peak above 0 dBFS; no normalisation, no dither
+    if (auto r = writeWav(out, cleaned, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
+    std::printf("cleaned: %s\n", out.c_str());
+    const std::string diffPath = argValue(argc, argv, "--difference");
+    if (!diffPath.empty()) {
+        AudioBuffer d(w->audio.channels(), w->audio.frames(), w->audio.sampleRate());
+        for (int c = 0; c < d.channels(); ++c)
+            for (std::size_t i = 0; i < d.frames(); ++i) d.channel(c)[i] = w->audio.channel(c)[i] - cleaned.channel(c)[i];
+        if (auto r = writeWav(diffPath, d, eo); r) std::printf("DIFFERENCE (removed) written: %s\n", diffPath.c_str());
+    }
+    const std::string repPath = argValue(argc, argv, "--report");
+    if (!repPath.empty()) writeText(repPath, clean::toJson(*rep));
+    return 0;
+}
+
+int cmdCleanStems(int argc, char** argv) {
+    const std::string dir = argv[2];
+    std::vector<std::string> paths;
+    for (int i = 3; i < argc; ++i) {
+        if (std::strncmp(argv[i], "--", 2) == 0) { ++i; continue; }
+        paths.push_back(argv[i]);
+    }
+    if (paths.empty()) return usage();
+    auto preset = clean::parsePreset(argValue(argc, argv, "--preset", "gentle"));
+    if (!preset) { std::cerr << "error: " << preset.error() << "\n"; return 2; }
+    std::vector<AudioBuffer> stems;
+    for (const auto& p : paths) {
+        auto w = readWav(p);
+        if (!w) { std::cerr << "error reading " << p << ": " << w.error() << "\n"; return 1; }
+        stems.push_back(w->audio);
+    }
+    std::filesystem::create_directories(dir);
+    std::vector<AudioBuffer> outs;
+    auto reps = clean::runAutoChainStems(stems, clean::presetSettings(*preset), outs);
+    if (!reps) { std::cerr << "error: " << reps.error() << "\n"; return 1; }
+    EncodeOptions eo; eo.format = SampleFormat::Float32;
+    for (std::size_t i = 0; i < outs.size(); ++i) {
+        const std::string name = std::filesystem::path(paths[i]).stem().string();
+        const std::string o = (std::filesystem::path(dir) / (name + "_clean.wav")).string();
+        if (samePath(paths[i], o)) { std::cerr << "refused: would overwrite " << o << "\n"; return 3; }
+        if (auto r = writeWav(o, outs[i], eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
+        std::printf("== %s -> %s\n", paths[i].c_str(), o.c_str());
+        std::fputs(clean::toPlainText((*reps)[i]).c_str(), stdout);
+        writeText((std::filesystem::path(dir) / (name + "_clean_report.json")).string(), clean::toJson((*reps)[i]));
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -237,5 +300,7 @@ int main(int argc, char** argv) {
     if (cmd == "restore" && argc >= 4) return cmdRestore(argc, argv, argv[2], argv[3]);
     if (cmd == "bypass-check" && argc >= 4) return cmdBypassCheck(argv[2], argv[3]);
     if (cmd == "lab" && argc >= 3) return cmdLab(argv[2]);
+    if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
+    if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
     return usage();
 }

@@ -1,6 +1,9 @@
 # HEM-AG-0001: Zero-crossing tick buzz on sustained sub bass
 
-**Status:** detected and repaired by CounterWave declick ("Impulse Zero") since 2026-12-11.
+**Status:** unconfirmed, report-only (2026-12-11). Detected and listed by CounterWave declick ("Impulse Zero"), but not
+repaired by default: after hearing the repaired clip and a meter comparison, the producer judged the original fine
+("there was no buzz in the originals"). The repair still exists and can be switched on with the declick parameter
+`repair_zc_ticks = 1`.
 **Evidence:** one confirmed occurrence. This is a single example, not yet a statistic.
 
 ## Where it was found

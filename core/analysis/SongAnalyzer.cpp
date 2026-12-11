@@ -139,7 +139,7 @@ AnalysisReport analyzeSong(const AudioBuffer& audio, const std::string& sha) {
                          fmt(" (bass %.0f Hz)", r.clicks.diagnostics.at(key + "_f0_hz"));
             }
         pe.push_back(fmt("Zero-crossing tick buzz (Artifact Genome HEM-AG-0001) found: %.0f ticks firing at both zero crossings of a sustained bass note, ",
-                         diag("zc_ticks")) + "at " + where + ". These are included in the repair count above.");
+                         diag("zc_ticks")) + "at " + where + ". This pattern is unconfirmed (the original was later judged fine by ear), so it is reported only and not repaired.");
     }
     if (diag("protected_events") > 0)
         pe.push_back(fmt("%.0f fast sharp hits", diag("protected_events")) +

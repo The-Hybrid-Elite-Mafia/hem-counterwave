@@ -3,7 +3,8 @@
 // Source: "FUCK YOUR INDUSTRY" (Suno WAV, 16-bit, 48 kHz). Excerpts are stored unmodified in tests/data/real_suno/.
 //  - fyi_roll_clean_7.0-9.0s.wav       : fast roll at 0.87-1.45 s of the clip. Verdict: clean music. Must be PROTECTED.
 //  - fyi_zc_tick_glitch_152.5-155.0s.wav: 808 sustain with a tick at both zero crossings of every cycle at
-//                                         0.7-1.7 s of the clip. Verdict: real corruption. Must be CAUGHT and REPAIRED.
+//                                         0.7-1.7 s of the clip. First verdict: corruption; the producer later judged the
+//                                         original fine. Must be CAUGHT (reported); repaired only on explicit opt-in.
 //  - fyi_lead_in_0.0-0.5s.wav          : the song's first half second. The old detector raised 3 false flags here.
 // Both bursts sit on a ~23 ms grid, so "ignore periodic bursts" would have protected the corruption too.
 #include "core/audio/WavFile.h"
@@ -37,15 +38,16 @@ std::size_t countKind(const DetectionResult& d, const std::string& kind, double 
     return n;
 }
 
-AudioBuffer restoreAll(const AudioBuffer& in, const DetectionResult& det) {
+AudioBuffer restoreAll(const AudioBuffer& in, const DetectionResult& det, bool repairZcTicks = false) {
     declick::DeclickEngine eng;
     (void)eng.configure(in.sampleRate(), in.channels());
     (void)eng.setParameter("strength", 100.0);
+    (void)eng.setParameter("repair_zc_ticks", repairZcTicks ? 1.0 : 0.0);
     eng.setBypassed(false);
     DetectionResult approved = det;
     approved.events.clear();
     for (const auto& e : det.events)
-        if (isRepairable(e)) approved.events.push_back(e);
+        if (isRepairable(e) || (repairZcTicks && e.kind == "zc-tick")) approved.events.push_back(e);
     AudioBuffer out;
     (void)eng.process(in, approved, out);
     return out;
@@ -105,15 +107,25 @@ TEST(genome_real_zero_cross_tick_glitch_is_caught_and_repaired) {
         CHECK(zc.regions[0].r2 >= 0.6);
         CHECK(zc.regions[0].r1 <= 0.35);
     }
-    // After repair the fingerprint must be gone, and nothing outside the repaired ticks may change.
-    auto out = restoreAll(clip, det);
+    // Default: HEM-AG-0001 is report-only (unconfirmed by ear), so a default restore changes nothing in the burst.
+    {
+        auto def = restoreAll(clip, det);
+        std::size_t changed = 0;
+        for (int c = 0; c < 2; ++c)
+            for (const auto& g : declick::detectZeroCrossTicks(clip.channel(c), c, fs).regions)
+                for (std::size_t i = g.start; i < g.end; ++i) changed += def.channel(c)[i] != clip.channel(c)[i];
+        INFO("default restore: %zu samples changed inside the HEM-AG-0001 regions (report-only)", changed);
+        CHECK(changed == 0);
+    }
+    // Explicit opt-in repair: the fingerprint must be gone, and nothing outside the repaired ticks may change.
+    auto out = restoreAll(clip, det, true);
     for (int c = 0; c < 2; ++c) {
         auto after = declick::detectZeroCrossTicks(out.channel(c), c, fs);
         INFO("ch%d after repair: %zu HEM-AG-0001 regions remain", c, after.regions.size());
         CHECK(after.regions.empty());
         std::vector<unsigned char> inEvent(clip.frames(), 0);
         for (const auto& e : det.events)
-            if (e.channel == c && isRepairable(e))
+            if (e.channel == c && (isRepairable(e) || e.kind == "zc-tick"))
                 for (std::size_t i = e.start; i < e.start + e.length && i < clip.frames(); ++i) inEvent[i] = 1;
         std::size_t outside = 0;
         for (std::size_t i = 0; i < clip.frames(); ++i) outside += !inEvent[i] && out.channel(c)[i] != clip.channel(c)[i];

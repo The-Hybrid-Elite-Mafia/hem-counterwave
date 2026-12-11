@@ -44,12 +44,14 @@ struct DetectedEvent {
     std::size_t length = 0; // number of samples
     double confidence = 0.0; // heuristic 0..1, NOT a calibrated probability
     double peakScore = 0.0;  // detector statistic at its peak (engine-specific, documented)
-    std::string kind;        // "click", "zc-tick" (repairable); "long-transient", "protected-transient" (left alone)
+    std::string kind;        // "click" (repairable); "zc-tick" (report-only by default), "long-transient", "protected-transient" (left alone)
     std::string genomeId;    // HEM Artifact Genome fingerprint id when the event matches one (e.g. "HEM-AG-0001")
 };
 
-// Event kinds an engine may repair. Everything else is reported only.
-inline bool isRepairable(const DetectedEvent& e) { return e.kind == "click" || e.kind == "zc-tick"; }
+// Event kinds repaired by default. Everything else is reported only. "zc-tick" (Artifact Genome HEM-AG-0001) is
+// report-only since 2026-12-11: the producer later judged the original audio fine, so the defect is unconfirmed.
+// It can still be repaired explicitly with the declick parameter repair_zc_ticks = 1.
+inline bool isRepairable(const DetectedEvent& e) { return e.kind == "click"; }
 
 struct DetectionResult {
     std::string engineId;
