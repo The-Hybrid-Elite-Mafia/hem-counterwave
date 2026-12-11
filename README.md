@@ -32,3 +32,6 @@ Needs CMake 3.25+, a C++23 compiler (GCC 13, Clang 18, or MSVC 17.8+), and optio
 for the independent reference test. No other dependencies.
 
 See `docs/STATUS.md` for an honest phase-by-phase status and `reports/phase_FGH_report.md` for measured results.
+
+## License
+© 2026 Steven Reliford / The Hybrid Elite Mafia. **All rights reserved.** The code is public to view only; see [LICENSE](LICENSE).
