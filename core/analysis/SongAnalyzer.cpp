@@ -100,7 +100,7 @@ AnalysisReport analyzeSong(const AudioBuffer& audio, const std::string& sha) {
     std::size_t clickCount = 0;
     double estimatedMs = 0.0;
     for (const auto& e : r.clicks.events) {
-        if (e.kind != "click") continue;
+        if (!isRepairable(e)) continue;
         ++clickCount;
         estimatedMs += 1000.0 * static_cast<double>(e.length) / audio.sampleRate();
         const std::size_t b = static_cast<std::size_t>(static_cast<double>(e.start) / audio.sampleRate());
@@ -127,6 +127,24 @@ AnalysisReport analyzeSong(const AudioBuffer& audio, const std::string& sha) {
                      fmt(" (%.1f per minute).", 60.0 * static_cast<double>(clickCount) / std::max(1e-9, r.durationSeconds)) +
                      fmt(" Repairing them would replace %.2f ms of audio in total with estimates built from the surrounding sound.", estimatedMs));
     }
+    auto diag = [&](const char* k) { return r.clicks.diagnostics.count(k) ? r.clicks.diagnostics.at(k) : 0.0; };
+    if (diag("zc_tick_regions") > 0) {
+        std::string where;
+        for (int c = 0; c < r.channels; ++c)
+            for (int k = 0;; ++k) {
+                const std::string key = "zc_region_ch" + std::to_string(c) + "_" + std::to_string(k);
+                if (!r.clicks.diagnostics.count(key + "_start_s")) break;
+                where += (where.empty() ? "" : "; ") + std::string(c == 0 ? "L " : "R ") +
+                         fmt2("%.1f-%.1f s", r.clicks.diagnostics.at(key + "_start_s"), r.clicks.diagnostics.at(key + "_end_s")) +
+                         fmt(" (bass %.0f Hz)", r.clicks.diagnostics.at(key + "_f0_hz"));
+            }
+        pe.push_back(fmt("Zero-crossing tick buzz (Artifact Genome HEM-AG-0001) found: %.0f ticks firing at both zero crossings of a sustained bass note, ",
+                         diag("zc_ticks")) + "at " + where + ". These are included in the repair count above.");
+    }
+    if (diag("protected_events") > 0)
+        pe.push_back(fmt("%.0f fast sharp hits", diag("protected_events")) +
+                     fmt(" in %.0f dense burst(s) look like a musical roll, not a known defect, so they are protected and will not be repaired. ", diag("protected_bursts")) +
+                     "They are listed as \"protected-transient\" in the report so you can check them by ear.");
     const double ignored = r.clicks.diagnostics.count("long_transients_ignored") ? r.clicks.diagnostics.at("long_transients_ignored") : 0.0;
     if (ignored > 0)
         pe.push_back(fmt("%.0f longer sudden sounds were found and left alone because they look like real musical hits (drums, plucks, consonants), not defects.", ignored));
@@ -163,7 +181,8 @@ std::string toJson(const AnalysisReport& r) {
     for (std::size_t i = 0; i < r.clicks.events.size(); ++i) {
         const auto& e = r.clicks.events[i];
         o << (i ? ",\n    " : "\n    ") << "{\"channel\": " << e.channel << ", \"start\": " << e.start << ", \"length\": " << e.length
-          << ", \"kind\": \"" << e.kind << "\", \"peak_score\": " << e.peakScore << ", \"confidence_heuristic\": " << e.confidence << "}";
+          << ", \"kind\": \"" << e.kind << "\""
+          << (e.genomeId.empty() ? std::string() : ", \"genome\": \"" + e.genomeId + "\"") << ", \"peak_score\": " << e.peakScore << ", \"confidence_heuristic\": " << e.confidence << "}";
     }
     o << "]},\n  \"clicks_per_second_timeline\": [";
     for (std::size_t i = 0; i < r.clicksPerSecondTimeline.size(); ++i) o << (i ? ", " : "") << r.clicksPerSecondTimeline[i];

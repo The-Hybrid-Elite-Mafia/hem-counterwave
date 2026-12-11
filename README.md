@@ -12,6 +12,10 @@ real engine core and a command-line tool. The HEM desktop interface comes in a l
 - **Restoration plan + approval gate**: nothing is processed until you approve. The original file is never overwritten.
 - **Click/pop repair engine** (Burg AR detection + Janssen LSAR reconstruction). Every sample outside the
   repaired spots stays identical. It also exports a "residual" file that holds exactly what was changed.
+- **Artifact Genome** (`docs/artifact_genome/`): defects confirmed by ear on real Suno songs, each with a measured
+  fingerprint and a detector. First entry HEM-AG-0001: a tick at both zero crossings of a sustained 808, caught and
+  repaired, while a clean hi-hat roll on the same 23 ms grid is protected. Dense rolls that match no known defect are
+  listed as "protected-transient" and left untouched.
 - **Ground-truth lab** that makes clean test music, injects known clicks, and scores the repair against the clean original.
 
 ## Quick use

@@ -1,0 +1,30 @@
+{
+  "genome_version": 1,
+  "entries": [
+    {
+      "id": "HEM-AG-0001",
+      "name": "Zero-crossing tick buzz on sustained sub bass",
+      "event_kind": "zc-tick",
+      "detector": "engines/declick/ZeroCrossTicks.cpp",
+      "repair": "LSAR interpolation, 0.4 ms before to 1.0 ms after each tick peak",
+      "fingerprint": {
+        "window_s": 0.30, "hop_s": 0.10,
+        "low_band_hz": 150, "min_low_band_share": 0.85,
+        "f0_range_hz": [30, 150], "min_autocorr": 0.5,
+        "tick_band_hz": 2000, "tick_threshold_robust_sigma": 6.0, "min_ticks": 8,
+        "tick_rate_vs_2f0_tolerance": 0.25,
+        "min_R2_half_cycle_lock": 0.60, "max_R1_full_cycle_lock": 0.35
+      },
+      "evidence": [
+        {
+          "song": "FUCK YOUR INDUSTRY", "source": "Suno WAV 16-bit 48 kHz", "created": "2026-06-08",
+          "span_s": [153.3, 154.2], "channels": ["L", "R"], "verdict_by_ear": "corrupted",
+          "measured": {"f0_hz": 43.8, "tick_rate_per_s": [78, 87], "R1": [0.03, 0.13], "R2": [0.80, 0.97]},
+          "clean_control": {"span_s": [7.9, 8.4], "verdict_by_ear": "clean", "R1_all_ticks": 0.54, "R2_all_ticks": 0.67, "tick_rate_per_s": 62}
+        }
+      ],
+      "regression_tests": ["tests/integration/test_artifact_genome.cpp"],
+      "confirmed_occurrences": 1
+    }
+  ]
+}

@@ -166,7 +166,7 @@ int cmdLab(const std::string& dir) {
             (void)eng.process(dirty, det, out);
             std::vector<std::pair<int, std::pair<std::size_t, std::size_t>>> evs;
             for (const auto& e : det.events)
-                if (e.kind == "click") evs.push_back({e.channel, {e.start, e.length}});
+                if (isRepairable(e)) evs.push_back({e.channel, {e.start, e.length}});
             auto s = lab::scoreRestoration(lab::toString(m), clean, dirty, out, truth, evs);
             csv << fs << ',' << s.material << ',' << s.injected << ',' << s.detected << ',' << s.fullyCovered << ',' << s.falseAlarmEvents
                 << ',' << s.worsened << ',' << s.totalErrorReductionDb << ',' << s.medianDetectedReductionDb << ','

@@ -4,6 +4,7 @@
 #include "core/engine/Engine.h"
 #include "engines/declick/ArInterpolators.h"
 #include "engines/declick/ClickDetector.h"
+#include "engines/declick/ZeroCrossTicks.h"
 
 namespace cw::declick {
 

@@ -44,8 +44,12 @@ struct DetectedEvent {
     std::size_t length = 0; // number of samples
     double confidence = 0.0; // heuristic 0..1, NOT a calibrated probability
     double peakScore = 0.0;  // detector statistic at its peak (engine-specific, documented)
-    std::string kind;        // e.g. "click"
+    std::string kind;        // "click", "zc-tick" (repairable); "long-transient", "protected-transient" (left alone)
+    std::string genomeId;    // HEM Artifact Genome fingerprint id when the event matches one (e.g. "HEM-AG-0001")
 };
+
+// Event kinds an engine may repair. Everything else is reported only.
+inline bool isRepairable(const DetectedEvent& e) { return e.kind == "click" || e.kind == "zc-tick"; }
 
 struct DetectionResult {
     std::string engineId;

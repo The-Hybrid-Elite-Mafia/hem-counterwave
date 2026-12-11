@@ -6,7 +6,7 @@ Legend: **DONE** = built and tested here · **PARTIAL** = some deliverables exis
 |---|---|---|
 | A. Inspect existing HEM repos | PARTIAL | No CounterWave code or notes existed in this project. No GitHub repo is attached, so nothing else was inspected. |
 | B. Raw audio evidence + primary research | PARTIAL / BLOCKED | No Suno WAV files were provided, so Suno degradation is **not characterised yet**. The research manifest lists the sources the current code uses and which were checked. |
-| C. Artifact taxonomy | NOT STARTED | Needs real Suno material (Phase B). |
+| C. Artifact taxonomy | PARTIAL | HEM Artifact Genome started (`docs/artifact_genome/`). HEM-AG-0001 (zero-crossing tick buzz on sustained sub bass) found on a real Suno WAV, confirmed by ear, detected + repaired, with regression tests on real excerpts. One occurrence so far. |
 | D. Ground-truth degradation lab | PARTIAL | `core/lab/`: synthetic voice, plucks, hi-hats, mix; injected spikes, ringing pops, half-sine thumps; per-defect scoring. Only click-type defects so far. |
 | E. Independent numerical references | PARTIAL | `reference_python/verify_reference.py`: 13 checks vs NumPy/SciPy (autocorrelation, Levinson vs `solve_toeplitz`, Burg, prediction errors, LSAR vs explicit `lstsq`, FFT vs `numpy.fft`, WAV read by SciPy). All pass. |
 | F. Transparent import/export/playback | PARTIAL | Import/export DONE and bit-exact (tested over 120 format/rate/layout combinations plus a 20,000-case header fuzz). FLAC/AIFF, sample-rate conversion and **live playback (WASAPI/ASIO) are not started**. |
