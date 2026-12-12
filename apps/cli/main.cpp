@@ -11,6 +11,8 @@
 #include "engines/clean/AutoChain.h"
 #include "engines/decrackle/Decrackle.h"
 #include "engines/air/Air.h"
+#include "engines/declip/Declip.h"
+#include "engines/stereo/StereoPhase.h"
 #include "engines/defizz/Defizz.h"
 #include "engines/denoise/Denoise.h"
 #include "engines/dethump/Dethump.h"
@@ -44,6 +46,8 @@ int usage() {
         "  counterwave_cli dethump   <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 4-60]\n"
         "  counterwave_cli denoise   <in.wav> [<out.wav>] [--difference removed.wav] [--set reduction_db=3-30] [--set force=1]\n"
         "  counterwave_cli defizz    <in.wav> [<out.wav>] [--difference removed.wav] [--set threshold_db=1.5-12]\n"
+        "  counterwave_cli declip    <in.wav> [<out.wav>] [--difference removed.wav]   (hard clipping, A-SPADE)\n"
+        "  counterwave_cli stereo    <in.wav> [<out.wav>]   (polarity, channel delay, out-of-phase bass; width, mono loss)\n"
         "  counterwave_cli air       <in.wav> [<out.wav>] [--difference removed.wav] [--set level_db=-24-0]\n"
         "'air' measures a hard treble cutoff (encoder low-pass). With an output it adds a SYNTHESISED high band above\n"
         "the cutoff (copied and tilted from the octave below; not recovered original audio). The difference file then\n"
@@ -373,6 +377,8 @@ int main(int argc, char** argv) {
     if (cmd == "dethump" && argc >= 3) { dethump::DethumpEngine e; return cmdImpulseEngine(argc, argv, e, "pulses/thumps", "4"); }
     if (cmd == "denoise" && argc >= 3) { denoise::DenoiseEngine e; return cmdImpulseEngine(argc, argv, e, "noise floor", nullptr); }
     if (cmd == "defizz" && argc >= 3) { defizz::DefizzEngine e; return cmdImpulseEngine(argc, argv, e, "fizz", nullptr); }
+    if (cmd == "declip" && argc >= 3) { declip::DeclipEngine e; return cmdImpulseEngine(argc, argv, e, "hard clipping", nullptr); }
+    if (cmd == "stereo" && argc >= 3) { stereo::StereoEngine e; (void)e.setParameter("apply_fixes", 1.0); return cmdImpulseEngine(argc, argv, e, "stereo/phase defects", nullptr); }
     if (cmd == "air" && argc >= 3) { air::AirEngine e; return cmdImpulseEngine(argc, argv, e, "band limit (lost air)", nullptr); }
     return usage();
 }
