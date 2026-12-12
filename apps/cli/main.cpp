@@ -10,6 +10,9 @@
 #include "engines/declick/DeclickEngine.h"
 #include "engines/clean/AutoChain.h"
 #include "engines/decrackle/Decrackle.h"
+#include "engines/air/Air.h"
+#include "engines/defizz/Defizz.h"
+#include "engines/denoise/Denoise.h"
 #include "engines/dethump/Dethump.h"
 
 #include <cstdio>
@@ -39,8 +42,16 @@ int usage() {
         "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
         "  counterwave_cli decrackle <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 3-20]\n"
         "  counterwave_cli dethump   <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 4-60]\n"
-        "'decrackle' / 'dethump' without an output only report what they find (crackle: dense tiny clicks;\n"
-        "dethump: smooth pops and short thumps the click repair misses).\n"
+        "  counterwave_cli denoise   <in.wav> [<out.wav>] [--difference removed.wav] [--set reduction_db=3-30] [--set force=1]\n"
+        "  counterwave_cli defizz    <in.wav> [<out.wav>] [--difference removed.wav] [--set threshold_db=1.5-12]\n"
+        "  counterwave_cli air       <in.wav> [<out.wav>] [--difference removed.wav] [--set level_db=-24-0]\n"
+        "'air' measures a hard treble cutoff (encoder low-pass). With an output it adds a SYNTHESISED high band above\n"
+        "the cutoff (copied and tilted from the octave below; not recovered original audio). The difference file then\n"
+        "holds minus the added band.\n"
+        "'decrackle' / 'dethump' / 'denoise' / 'defizz' without an output only report what they find (crackle: dense\n"
+        "tiny clicks; dethump: smooth pops and short thumps the click repair misses; denoise: a steady hiss/static floor,\n"
+        "repaired only when it is confirmed stationary and audible between the notes; defizz: frame-to-frame flicker of\n"
+        "high-frequency band energy). --set id=value sets any engine parameter.\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -306,6 +317,14 @@ int cmdImpulseEngine(int argc, char** argv, IEngine& eng, const char* what, cons
     if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
     if (auto r = eng.configure(w->audio.sampleRate(), w->audio.channels()); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
     const std::string sens = argValue(argc, argv, "--sensitivity");
+    if (!sens.empty() && sensMin == nullptr) { std::cerr << "error: --sensitivity is not a parameter of this engine\n"; return 2; }
+    for (int i = 3; i + 1 < argc; ++i) { // --set id=value (any declared engine parameter, range-checked by the engine)
+        if (std::string(argv[i]) != "--set") continue;
+        const std::string kv = argv[i + 1];
+        const auto eq = kv.find('=');
+        if (eq == std::string::npos) { std::cerr << "error: --set expects id=value\n"; return 2; }
+        if (auto r = eng.setParameter(kv.substr(0, eq), std::atof(kv.c_str() + eq + 1)); !r) { std::cerr << "error: " << r.error() << "\n"; return 2; }
+    }
     if (!sens.empty()) {
         if (auto r = eng.setParameter("sensitivity_k", std::atof(sens.c_str())); !r) { std::cerr << "error: " << r.error() << " (allowed from " << sensMin << ")\n"; return 2; }
     }
@@ -352,5 +371,8 @@ int main(int argc, char** argv) {
     if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
     if (cmd == "decrackle" && argc >= 3) { decrackle::DecrackleEngine e; return cmdImpulseEngine(argc, argv, e, "crackle", "3"); }
     if (cmd == "dethump" && argc >= 3) { dethump::DethumpEngine e; return cmdImpulseEngine(argc, argv, e, "pulses/thumps", "4"); }
+    if (cmd == "denoise" && argc >= 3) { denoise::DenoiseEngine e; return cmdImpulseEngine(argc, argv, e, "noise floor", nullptr); }
+    if (cmd == "defizz" && argc >= 3) { defizz::DefizzEngine e; return cmdImpulseEngine(argc, argv, e, "fizz", nullptr); }
+    if (cmd == "air" && argc >= 3) { air::AirEngine e; return cmdImpulseEngine(argc, argv, e, "band limit (lost air)", nullptr); }
     return usage();
 }

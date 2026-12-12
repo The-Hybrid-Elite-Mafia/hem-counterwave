@@ -1,5 +1,7 @@
 #include "core/lab/SpectralDefects.h"
 
+#include "core/numerics/StreamingStft.h"
+
 #include "core/lab/DegradationLab.h"
 #include "core/numerics/Stft.h"
 
@@ -72,6 +74,67 @@ AudioBuffer makeHaze(const AudioBuffer& like, double levelDb, std::uint64_t seed
     }
     scaleTo(h, rmsOf(like) * std::pow(10.0, levelDb / 20.0));
     return h;
+}
+
+AudioBuffer makeHiss(const AudioBuffer& like, double levelDb, bool pink, double driftDepth, std::uint64_t seed) {
+    AudioBuffer h(like.channels(), like.frames(), like.sampleRate());
+    Rng rng(seed);
+    const double fs = like.sampleRate();
+    for (int c = 0; c < h.channels(); ++c) {
+        auto& v = h.channel(c);
+        double b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+        const double fd = rng.uniform(0.05, 0.15), pd = rng.uniform(0.0, kTwoPi);
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const double wn = rng.gaussian();
+            double y = wn;
+            if (pink) { // Paul Kellet's refined pink filter (accurate to about +-0.05 dB above 9 Hz at 44.1 kHz)
+                b0 = 0.99886 * b0 + wn * 0.0555179;
+                b1 = 0.99332 * b1 + wn * 0.0750759;
+                b2 = 0.96900 * b2 + wn * 0.1538520;
+                b3 = 0.86650 * b3 + wn * 0.3104856;
+                b4 = 0.55000 * b4 + wn * 0.5329522;
+                b5 = -0.7616 * b5 - wn * 0.0168980;
+                y = b0 + b1 + b2 + b3 + b4 + b5 + b6 + wn * 0.5362;
+                b6 = wn * 0.115926;
+            }
+            v[i] = y * (1.0 + driftDepth * std::sin(kTwoPi * fd * static_cast<double>(i) / fs + pd));
+        }
+    }
+    scaleTo(h, rmsOf(like) * std::pow(10.0, levelDb / 20.0));
+    return h;
+}
+
+AudioBuffer applyFizz(const AudioBuffer& clean, double depthDb, double loHz, std::uint64_t seed) {
+    AudioBuffer out = clean;
+    Rng rng(seed);
+    const double fs = clean.sampleRate();
+    const std::size_t n = 512, hop = 128;
+    const double binHz = fs / static_cast<double>(n);
+    const std::size_t group = std::max<std::size_t>(1, static_cast<std::size_t>(std::round(0.008 * fs / static_cast<double>(hop))));
+    std::vector<std::size_t> edges;
+    for (double f = loHz; f < 0.95 * fs / 2.0; f *= std::pow(2.0, 1.0 / 3.0)) edges.push_back(static_cast<std::size_t>(std::ceil(f / binHz)));
+    edges.push_back(n / 2);
+    for (int c = 0; c < out.channels(); ++c) {
+        std::vector<double> gains(edges.size() - 1, 1.0);
+        out.channel(c) = stft::transform(clean.channel(c), n, hop, [&](std::size_t f, std::vector<std::complex<double>>& X) {
+            if (f % group == 0)
+                for (auto& g : gains) g = std::pow(10.0, depthDb * rng.gaussian() / 20.0);
+            for (std::size_t b = 0; b + 1 < edges.size(); ++b)
+                for (std::size_t k = edges[b]; k < edges[b + 1]; ++k) X[k] *= gains[b];
+        });
+    }
+    return out;
+}
+
+AudioBuffer applyLowpass(const AudioBuffer& clean, double cutoffHz) {
+    AudioBuffer out = clean;
+    const std::size_t n = 4096;
+    const auto kc = static_cast<std::size_t>(std::ceil(cutoffHz * static_cast<double>(n) / clean.sampleRate()));
+    for (int c = 0; c < out.channels(); ++c)
+        out.channel(c) = stft::transform(clean.channel(c), n, n / 4, [&](std::size_t, std::vector<std::complex<double>>& X) {
+            for (std::size_t k = kc; k <= n / 2; ++k) X[k] = 0.0;
+        });
+    return out;
 }
 
 AudioBuffer makeShimmer(const AudioBuffer& like, double levelDb, std::uint64_t seed) {

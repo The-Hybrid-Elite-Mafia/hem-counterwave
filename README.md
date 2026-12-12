@@ -45,6 +45,9 @@ counterwave_cli clean song.wav song_clean.wav --preset deep  # stronger, for rou
 counterwave_cli clean-stems out_folder/ vocals.wav drums.wav bass.wav other.wav --preset gentle
 counterwave_cli decrackle song.wav                         # report dense crackle (add an output file to repair)
 counterwave_cli dethump song.wav fixed.wav --difference removed.wav  # smooth pops / short thumps
+counterwave_cli denoise song.wav                                      # report a steady hiss/static floor (repairs only a confirmed one)
+counterwave_cli defizz  song.wav                                      # report high-frequency band flicker ("fizz")
+counterwave_cli air     song.wav                                      # report a hard treble cutoff; with an output, adds a SYNTHESISED top band
 counterwave_cli lab lab_output/                           # rerun the measured benchmark
 ```
 

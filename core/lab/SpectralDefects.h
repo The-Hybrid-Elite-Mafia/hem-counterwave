@@ -22,6 +22,20 @@ AudioBuffer makeSibilance(const AudioBuffer& like, double levelDb, std::uint64_t
 // Ringing resonance / whistle: steady sine with slight drift, levelDb re RMS, from startSec for durSec.
 AudioBuffer makeWhistle(const AudioBuffer& like, double freqHz, double levelDb, double startSec, double durSec);
 
+// Broadband hiss / static floor: Gaussian noise, white (pink = false) or pink (-3 dB/octave, Kellet filter),
+// independent per channel, at levelDb re 'like' RMS. driftDepth > 0 adds a slow (0.05-0.15 Hz) level drift of
+// +-driftDepth (linear amplitude fraction).
+AudioBuffer makeHiss(const AudioBuffer& like, double levelDb, bool pink, double driftDepth, std::uint64_t seed);
+
+// Codec-style fizz (multiplicative, so this returns the DEGRADED signal, not an additive defect): in 1/3-octave
+// bands from loHz up, the band energy is multiplied by a random gain (Gaussian in dB, sd depthDb) that changes every
+// ~8 ms, independently per band and channel. Applied with a 512-point STFT (hop 128) that differs from the engines'.
+AudioBuffer applyFizz(const AudioBuffer& clean, double depthDb, double loHz, std::uint64_t seed);
+
+// Encoder-style band limit: everything at or above cutoffHz removed (brick-wall, 4096-point STFT). Returns the
+// band-limited signal.
+AudioBuffer applyLowpass(const AudioBuffer& clean, double cutoffHz);
+
 // Energy (sum of squares over channels) of x inside [loHz, hiHz), via FFT of each channel.
 double bandEnergy(const AudioBuffer& x, double loHz, double hiHz);
 
