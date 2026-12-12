@@ -31,13 +31,19 @@ on a 4x decimated low-pass copy), two-sided local scale, exact-length refinement
 template: in the whitened domain the evidence sits in the pulse's two kinks, so the length must match), LSAR repair
 with a plausibility check. Roll protection: >= 5 events of a channel within 0.5 s -> "protected-transient".
 
-Lab ground truth (48 kHz, 10 s stereo, half-sines 6-64 samples, amplitude 0.05-0.4):
+Lab ground truth (48 kHz, 10 s stereo, half-sines 6-64 samples, amplitude 0.05-0.4), three random thump patterns
+per material (seeds 17 / 27 / 37), Linux/GCC:
 
-| Material | Found | Error reduction | Click engine alone |
-|---|---|---|---|
-| harmonic voice | 63% | 3.3 dB | 0.0 dB |
-| plucked strings | 60% | 3.3 dB | 0.0 dB |
-| mix | 2% | 0.0 dB | 0.0 dB |
+| Material | Found (per draw) | Error reduction (per draw) | Mean | Click engine alone |
+|---|---|---|---|---|
+| harmonic voice | 63 / 59 / 70% | 3.3 / 3.2 / 3.7 dB | 3.4 dB | 0.1 dB |
+| plucked strings | 60 / 61 / 52% | 3.3 / 2.6 / 1.7 dB | 2.6 dB | 0.0 dB |
+| mix | 2 / 4 / 2% | 0.0 / 0.4 / 0.0 dB | 0.2 dB | 0.0 dB |
+
+The plucked-string figure is sensitive: one draw is only ~50 thumps, and the Windows/MSVC build (whose libm makes
+lab material that differs in the last bits) measured seed 17 at 58% / 1.9 dB instead of 60% / 3.3 dB. The test gate
+is therefore on the mean of three draws (found > 45%, error down > 1.5 dB and > click engine + 1 dB; no draw worse
+than -0.5 dB).
 
 Clean material: no events except at the lab voice's note changes (real steps in that synthetic signal), change energy
 -59 dB re music. **Known limit:** inside a dense mix the pulse's kinks are hidden by the mix's unpredictable part, so the
