@@ -23,6 +23,13 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Check the programs need no Visual C++ Redistributable
+        shell: pwsh
+        run: |
+          foreach ($exe in "build/HEM_CounterWave_Studio.exe", "build/counterwave_cli.exe") {
+            $deps = dumpbin /dependents $exe | Out-String
+            if ($deps -match "VCRUNTIME|MSVCP") { Write-Error "$exe depends on the VC++ runtime DLLs"; exit 1 }
+          }
       - name: Package Windows x64 binaries
         shell: pwsh
         run: |

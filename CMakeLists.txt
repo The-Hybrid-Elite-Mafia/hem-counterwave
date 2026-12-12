@@ -16,6 +16,9 @@ endif()
 option(CW_ENABLE_SANITIZERS "Build with AddressSanitizer + UBSan (GCC/Clang only)" OFF)
 option(CW_ENABLE_AVX2 "Compile with AVX2 code generation" OFF)
 
+# Windows: link the C++ runtime statically so the programs run without installing the Visual C++ Redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8 /EHsc)
   if(CW_ENABLE_AVX2)
@@ -86,6 +89,7 @@ if(CW_BUILD_STUDIO)
   set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
   set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+  set(USE_MSVC_RUNTIME_LIBRARY_DLL OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(cw_glfw
     GIT_REPOSITORY https://github.com/glfw/glfw.git
     GIT_TAG 3.4
