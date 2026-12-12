@@ -9,7 +9,9 @@
 //     normalised errors exceed the threshold K. The forward error smears a click
 //     over the following p samples and the backward error over the preceding p
 //     samples, so the intersection localises the click itself.
-//  5. Candidates are padded, merged across short gaps, and anything longer than
+//  5. The first and last p samples of the file are not scored (only one-sided evidence exists there),
+//     and events whose peak is below -60 dBFS are dropped as inaudible.
+//  6. Candidates are padded, merged across short gaps, and anything longer than
 //     the maximum click length is reported as "long-transient" so the engine abstains.
 #include "core/audio/AudioBuffer.h"
 #include "core/engine/Engine.h"
@@ -26,6 +28,7 @@ struct DetectorConfig {
     std::size_t padSamples = 2;
     std::size_t mergeGapSamples = 8;
     std::size_t maxClickSamples = 96;
+    double minEventPeak = 0.001;    // -60 dBFS: quieter events are inaudible and not reported
 };
 
 // Detect on one channel. Events get channel index 'ch'.

@@ -15,14 +15,14 @@ RestorationPlan buildPlan(const AnalysisReport& r) {
     onlyClicks.engineId = r.clicks.engineId;
     onlyClicks.diagnostics = r.clicks.diagnostics;
     for (const auto& e : r.clicks.events)
-        if (e.kind == "click") { ++clicks; samples += e.length; onlyClicks.events.push_back(e); }
+        if (isRepairable(e)) { ++clicks; samples += e.length; onlyClicks.events.push_back(e); }
     if (clicks > 0) {
         PlannedAction a;
         a.engineId = "cw.declick";
         char buf[512];
-        std::snprintf(buf, sizeof buf, "%zu suspected clicks/pops across the song.", clicks);
+        std::snprintf(buf, sizeof buf, "%zu suspected clicks/pops/ticks across the song.", clicks);
         a.whatWasDetected = buf;
-        std::snprintf(buf, sizeof buf, "%zu samples (%.2f ms) inside the detected clicks will be replaced.", samples,
+        std::snprintf(buf, sizeof buf, "%zu samples (%.2f ms) inside the detected clicks/ticks will be replaced.", samples,
                       1000.0 * static_cast<double>(samples) / r.sampleRate);
         a.whatWillChange = buf;
         a.whatIsPreserved = "Every other sample of the song is left bit-for-bit identical.";

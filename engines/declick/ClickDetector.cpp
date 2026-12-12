@@ -79,7 +79,7 @@ std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, co
         for (int pass = 0; pass < kPasses; ++pass) {
             std::size_t excluded = 0;
             for (auto v : suspect) excluded += v;
-            if (static_cast<double>(excluded) > 0.15 * static_cast<double>(len)) std::fill(suspect.begin(), suspect.end(), 0);
+            if (static_cast<double>(excluded) > 0.15 * static_cast<double>(len)) std::fill(suspect.begin(), suspect.end(), static_cast<unsigned char>(0));
             std::vector<std::span<const double>> segs;
             std::size_t runStart = 0;
             for (std::size_t i = 0; i <= len; ++i) {
@@ -106,8 +106,10 @@ std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, co
                 const double zf = (i >= p) ? std::fabs(ef[i]) / std::max(sf, sfLoc[i]) : 0.0;
                 const double zb = (i + p < len) ? std::fabs(eb[i]) / std::max(sb, sbLoc[i]) : 0.0;
                 double z;
-                if (i < p && w0 == 0) z = zb;               // file start: only backward error exists
-                else if (i + p >= len && w1 == N) z = zf;   // file end: only forward error exists
+                // File edges: only one prediction direction exists there, and one-sided evidence cannot
+                // tell a click from the start (or end) of the music itself. It produced false flags on the
+                // first samples of real songs (2026-12-11), so the first/last p samples are not scored.
+                if ((i < p && w0 == 0) || (i + p >= len && w1 == N)) z = 0.0;
                 else z = std::min(zf, zb);
                 zbuf[i] = z;
                 zmax = std::max(zmax, z);
@@ -153,6 +155,11 @@ std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, co
         ev.peakScore = peak;
         ev.confidence = std::clamp(1.0 - cfg.thresholdK / peak, 0.0, 1.0);
         ev.kind = ev.length <= cfg.maxClickSamples ? "click" : "long-transient";
+        // Audibility floor: an event whose loudest sample is below cfg.minEventPeak (default -60 dBFS)
+        // is not an audible click. This removes flags on the near-silent lead-in of a song.
+        double evPeak = 0.0;
+        for (std::size_t k = ps; k <= pe; ++k) evPeak = std::max(evPeak, std::fabs(x[k]));
+        if (evPeak < cfg.minEventPeak) continue;
         // Merge with previous event if the padding made them touch.
         if (!events.empty() && events.back().channel == ch &&
             events.back().start + events.back().length + cfg.mergeGapSamples >= ev.start) {

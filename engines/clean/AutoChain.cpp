@@ -1,0 +1,460 @@
+#include "engines/clean/AutoChain.h"
+
+#include "core/numerics/Stft.h"
+#include "engines/clean/CleanStages.h"
+#include "engines/declick/DeclickEngine.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+
+namespace cw::clean {
+
+namespace {
+constexpr double kEps = 1e-20;
+
+std::size_t fftSizeFor(double fs) {
+    std::size_t n = 512;
+    while (static_cast<double>(n) < 2048.0 * fs / 48000.0 * 0.75) n <<= 1;
+    return n; // 2048 at 44.1/48 kHz, 4096 at 88.2/96 kHz
+}
+
+double pct(std::vector<double> v, double p) {
+    if (v.empty()) return -400.0;
+    const std::size_t i = std::min(v.size() - 1, static_cast<std::size_t>(p * static_cast<double>(v.size() - 1)));
+    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
+    return v[i];
+}
+
+std::vector<double> mono(const AudioBuffer& a) {
+    std::vector<double> m(a.frames(), 0.0);
+    for (int c = 0; c < a.channels(); ++c)
+        for (std::size_t i = 0; i < a.frames(); ++i) m[i] += a.channel(c)[i] / static_cast<double>(a.channels());
+    return m;
+}
+
+struct TfCache {
+    std::size_t n = 0;
+    std::vector<stft::Spectrogram> spec; // per channel
+    Field mag;                          // channel-linked magnitude (mean of channels)
+    Hpss hp;
+};
+
+TfCache buildCache(const AudioBuffer& in) {
+    TfCache c;
+    c.n = fftSizeFor(in.sampleRate());
+    for (int ch = 0; ch < in.channels(); ++ch) c.spec.push_back(stft::analyze(in.channel(ch), in.sampleRate(), c.n, c.n / 4));
+    const auto& s0 = c.spec[0];
+    c.mag = Field(s0.frames, s0.bins, 0.0);
+    for (const auto& s : c.spec)
+        for (std::size_t i = 0; i < c.mag.v.size(); ++i) c.mag.v[i] += std::abs(s.X[i]) / static_cast<double>(c.spec.size());
+    c.hp = computeHpss(c.mag);
+    return c;
+}
+
+// Stages 2-4 at per-stage strengths (str[0..2] = stages 2, 3, 4). Returns the combined gain and per-stage gains.
+Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double str[3], StageStats st[3], Field* each = nullptr) {
+    Field total(c.mag.frames, c.mag.bins, 1.0);
+    Field m = c.mag;
+    for (int k = 0; k < 3; ++k) {
+        if (!s.enableStage[k + 2] || str[k] <= 0.0) { st[k] = {}; if (each) each[k] = Field(c.mag.frames, c.mag.bins, 1.0); continue; }
+        Field g = k == 0 ? shimmerHazeGains(m, c.hp, fs, c.n, str[k], &st[k])
+                : k == 1 ? sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k])
+                         : resonanceGains(m, fs, c.n, str[k], s.resonanceThresholdDb, &st[k]);
+        for (std::size_t i = 0; i < m.v.size(); ++i) { m.v[i] *= g.v[i]; total.v[i] *= g.v[i]; }
+        if (each) each[k] = std::move(g);
+    }
+    return total;
+}
+
+AudioBuffer applyGains(const TfCache& c, const AudioBuffer& in, const Field& g) {
+    AudioBuffer out(in.channels(), in.frames(), in.sampleRate());
+    for (int ch = 0; ch < in.channels(); ++ch) {
+        stft::Spectrogram s = c.spec[static_cast<std::size_t>(ch)];
+        for (std::size_t i = 0; i < s.X.size(); ++i) s.X[i] *= g.v[i];
+        out.channel(ch) = stft::synthesize(s);
+    }
+    return out;
+}
+
+std::string lower(std::string t) {
+    for (auto& ch : t) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return t;
+}
+
+const char* kStageNames[6] = {"", "Stem bleed removal", "Metallic shimmer & digital haze suppression", "Adaptive sibilance control (4.5-12 kHz)",
+                              "Dynamic resonance suppression", "Conservative declick / declip"};
+
+// Stages 2-5 on one buffer (stage 1 handled by the caller).
+ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded) {
+    ChainReport r;
+    r.preset = s.presetName;
+    r.requestedStrength = s.strength;
+    r.masteringBypassed = s.masteringBypassed;
+    StageReport s1{1, kStageNames[1], stemsLoaded ? "applied (see stem report)" : "skipped: no stems loaded", {}};
+    r.stages.push_back(s1);
+
+    const double fs = in.sampleRate();
+    AudioBuffer tfOut = in;
+    const double base = std::clamp(s.strength, 0.0, 1.0);
+    double str[3];
+    for (int k = 0; k < 3; ++k) str[k] = std::clamp(base * s.stageScale[k], 0.0, 1.0);
+    StageStats st[3];
+    const bool anyTf = s.enableStage[2] || s.enableStage[3] || s.enableStage[4];
+    bool tfBypassed = !(anyTf && base > 0.0);
+    if (!tfBypassed) {
+        const TfCache cache = buildCache(in);
+        const DifferenceProbe probe(in);
+        for (int step = 0;; ++step) {
+            Field each[3];
+            const Field g = tfGains(cache, fs, s, str, st, each);
+            tfOut = applyGains(cache, in, g);
+            auto chk = probe.check(tfOut, s.vocalBodyLimitDb, s.transientLimitDb);
+            r.checks.push_back(chk);
+            if (chk.pass) break;
+            if (step >= s.maxBackoffSteps) {
+                tfOut = in;
+                tfBypassed = true;
+                r.notes.push_back("Difference check kept failing; stages 2-4 were bypassed so the audio passes through unchanged.");
+                break;
+            }
+            // Attribute the failure: measure each stage alone and back off every stage that fails on its own.
+            // If none fails alone (the failure is a combination), back off the stage with the worst margin.
+            int worst = -1;
+            double worstMargin = -1e9;
+            bool anyAlone = false;
+            for (int k = 0; k < 3; ++k) {
+                if (str[k] <= 0.0) continue;
+                const AudioBuffer one = applyGains(cache, in, each[k]);
+                const auto c1 = probe.check(one, s.vocalBodyLimitDb, s.transientLimitDb);
+                const double margin = std::max(c1.vocalBodyDb - s.vocalBodyLimitDb, c1.transientDb - s.transientLimitDb);
+                if (margin > worstMargin) { worstMargin = margin; worst = k; }
+                if (!c1.pass) {
+                    anyAlone = true;
+                    str[k] *= s.backoffFactor;
+                    if (str[k] < 0.05) str[k] = 0.0;
+                    r.notes.push_back("Back-off: stage " + std::to_string(k + 2) + " lowered (its own DIFFERENCE carried vocal body or transients).");
+                }
+            }
+            if (!anyAlone && worst >= 0) {
+                str[worst] *= s.backoffFactor;
+                if (str[worst] < 0.05) str[worst] = 0.0;
+                r.notes.push_back("Back-off: stage " + std::to_string(worst + 2) + " lowered (combined DIFFERENCE too high).");
+            }
+            ++r.backoffSteps;
+            if (str[0] <= 0.0 && str[1] <= 0.0 && str[2] <= 0.0) {
+                tfOut = in;
+                tfBypassed = true;
+                r.notes.push_back("All of stages 2-4 backed off to zero; the audio passes through them unchanged.");
+                break;
+            }
+        }
+    }
+    r.usedStrength = tfBypassed ? 0.0 : std::max({str[0], str[1], str[2]});
+    for (int k = 0; k < 3; ++k) r.stageStrength[k] = tfBypassed ? 0.0 : str[k];
+    for (int k = 2; k <= 4; ++k) {
+        StageReport sr{k, kStageNames[k], "", {}};
+        if (!s.enableStage[k]) sr.status = "skipped: disabled";
+        else if (tfBypassed) sr.status = s.strength <= 0.0 ? "bypassed: strength 0" : "bypassed: difference check";
+        else if (str[k - 2] <= 0.0) sr.status = "bypassed: backed off to 0 by difference check";
+        else {
+            sr.status = "applied";
+            sr.numbers = {{"strength", str[k - 2]}, {"mean_cut_db", st[k - 2].meanCutDb}, {"max_cut_db", st[k - 2].maxCutDb},
+                          {"active_frame_fraction", st[k - 2].activeFraction}};
+        }
+        r.stages.push_back(sr);
+    }
+
+    // Stage 5: conservative declick (clicks only; zc-ticks are report-only) + declip.
+    out = tfOut;
+    StageReport s5{5, kStageNames[5], "", {}};
+    if (!s.enableStage[5]) {
+        s5.status = "skipped: disabled";
+    } else {
+        declick::DeclickEngine eng;
+        (void)eng.configure(fs, in.channels());
+        // Detection runs at the engine's verified default sensitivity, so roll/burst protection and the Artifact
+        // Genome see every event exactly as in the analysis report (a higher threshold would hide part of a drum roll
+        // and leave its loudest hits looking like isolated clicks). Only clicks whose detector peak reaches the
+        // preset's conservative threshold are then repaired.
+        (void)eng.setParameter("strength", 100.0);
+        eng.setBypassed(false);
+        auto det = eng.detect(tfOut);
+        const double repairK = std::clamp(s.declickK, 3.0, 40.0);
+        DetectionResult approved = det;
+        approved.events.clear();
+        for (const auto& e : det.events)
+            if (isRepairable(e) && e.peakScore >= repairK) approved.events.push_back(e);
+        AudioBuffer dc;
+        auto pr = eng.process(tfOut, approved, dc);
+        if (pr) out = dc;
+        std::size_t prot = 0, zc = 0;
+        for (const auto& e : det.events) { prot += e.kind == "protected-transient"; zc += e.kind == "zc-tick"; }
+        std::size_t clipRuns = 0, clipFixed = 0, clipSamples = 0;
+        for (int ch = 0; ch < out.channels(); ++ch) {
+            auto dr = declipRuns(out.channel(ch), static_cast<std::size_t>(0.002 * fs), 1.0);
+            clipRuns += dr.runsFound; clipFixed += dr.runsRepaired; clipSamples += dr.samplesChanged;
+        }
+        s5.status = "applied";
+        s5.numbers = {{"clicks_repaired", pr ? static_cast<double>(pr->eventsRepaired) : 0.0},
+                      {"click_samples_changed", pr ? static_cast<double>(pr->samplesModified) : 0.0},
+                      {"protected_transients_left_alone", static_cast<double>(prot)},
+                      {"zc_ticks_reported_not_repaired", static_cast<double>(zc)},
+                      {"clip_runs_found", static_cast<double>(clipRuns)},
+                      {"clip_runs_repaired", static_cast<double>(clipFixed)},
+                      {"clip_samples_changed", static_cast<double>(clipSamples)}};
+    }
+    r.stages.push_back(s5);
+    double pk = 0.0;
+    for (int ch = 0; ch < out.channels(); ++ch)
+        for (double v : out.channel(ch)) pk = std::max(pk, std::fabs(v));
+    r.outputPeakDbfs = 20.0 * std::log10(pk + 1e-300);
+    if (pk > 1.0) r.notes.push_back("Output peaks above 0 dBFS (declip restored clipped peaks). Save as 32-bit float to keep them.");
+    r.notes.push_back("Mastering is bypassed (default). No limiter, EQ or loudness change was applied.");
+    if (!r.checks.empty()) {
+        const auto& f = r.checks.back();
+        char b[256];
+        std::snprintf(b, sizeof b, "Difference check: vocal body %.1f dB (limit %.0f), drum transients %.1f dB (limit %.0f) -> %s.", f.vocalBodyDb,
+                      s.vocalBodyLimitDb, f.transientDb, s.transientLimitDb, f.pass ? "PASS" : "FAIL");
+        r.notes.push_back(b);
+    }
+    return r;
+}
+} // namespace
+
+ChainSettings presetSettings(Preset p) {
+    ChainSettings s;
+    if (p == Preset::GentleClean) {
+        s.presetName = "Gentle Clean";
+        s.strength = 0.6;
+        s.stageScale[0] = 0.85; // haze/shimmer is the stage most likely to dull a full mix: a little lighter
+        s.stageScale[1] = 1.0;
+        s.stageScale[2] = 1.0;
+        s.sibilanceThresholdDb = 6.0;
+        s.resonanceThresholdDb = 8.0;
+        s.declickK = 12.0;
+    } else {
+        s.presetName = "Deep Clean";
+        s.strength = 1.0;
+        s.stageScale[0] = 1.0;
+        s.stageScale[1] = 1.0;
+        s.stageScale[2] = 1.0;
+        s.sibilanceThresholdDb = 4.0;
+        s.resonanceThresholdDb = 7.0;
+        s.declickK = 10.0;
+    }
+    return s;
+}
+
+std::expected<Preset, std::string> parsePreset(const std::string& name) {
+    const auto t = lower(name);
+    if (t == "gentle" || t == "gentle clean" || t == "gentle-clean") return Preset::GentleClean;
+    if (t == "deep" || t == "deep clean" || t == "deep-clean") return Preset::DeepClean;
+    return std::unexpected("unknown preset '" + name + "' (use gentle or deep)");
+}
+
+DifferenceProbe::DifferenceProbe(const AudioBuffer& in) : sampleRate_(in.sampleRate()) {
+    in_ = mono(in);
+    n_ = fftSizeFor(sampleRate_);
+    const auto A = stft::analyze(in_, sampleRate_, n_, n_ / 4);
+    frames_ = A.frames;
+    bins_ = A.bins;
+    v0_ = static_cast<std::size_t>(150.0 * static_cast<double>(n_) / sampleRate_);
+    v1_ = static_cast<std::size_t>(2000.0 * static_cast<double>(n_) / sampleRate_);
+    Field mag(A.frames, A.bins, 0.0);
+    for (std::size_t i = 0; i < mag.v.size(); ++i) mag.v[i] = std::abs(A.X[i]);
+    const Hpss hp = computeHpss(mag);
+    // Percussive (drum transient) bins: percussive estimate at least twice the harmonic estimate, and the bin itself
+    // at least 4x (12 dB) above its own steady level (time median), so steady noise/haze bins never count.
+    perc_.assign(mag.v.size(), 0);
+    for (std::size_t i = 0; i < mag.v.size(); ++i) perc_[i] = hp.P.v[i] >= 2.0 * hp.H.v[i] && mag.v[i] >= 4.0 * hp.H.v[i] && mag.v[i] > 0.0;
+    vocalIn_.assign(frames_, 0.0);
+    percIn_.assign(frames_, 0.0);
+    for (std::size_t f = 0; f < frames_; ++f)
+        for (std::size_t k = 0; k < bins_; ++k) {
+            const double p = std::norm(A.at(f, k));
+            if (k >= v0_ && k < v1_) vocalIn_[f] += p;
+            if (perc_[f * bins_ + k]) percIn_[f] += p;
+        }
+    // Hit frames: percussive energy at least 4x (6 dB) the median of the surrounding +-8 frames, so steady noise
+    // that happens to look percussive in a few bins does not count as a drum transient.
+    double maxP = 0.0;
+    for (double v : percIn_) maxP = std::max(maxP, v);
+    hit_.assign(frames_, 0);
+    std::vector<double> nb;
+    for (std::size_t f = 0; f < frames_; ++f) {
+        if (!(percIn_[f] > maxP * 1e-4)) continue;
+        nb.clear();
+        for (std::size_t g = f >= 8 ? f - 8 : 0; g < std::min(frames_, f + 9); ++g)
+            if (g + 1 < f || g > f + 1) nb.push_back(percIn_[g]);
+        if (percIn_[f] >= 4.0 * pct(nb, 0.5)) hit_[f] = 1;
+    }
+    // Onset strength of each hit: positive spectral flux over the percussive bins. A drum hit is broadband: at least
+    // 20% of its onset strength lies below 4 kHz. Narrow high-only onsets (a sibilant, a metallic sparkle, which are
+    // exactly what stages 2-3 remove) are not counted as drum transients.
+    fluxIn_.assign(frames_, 0.0);
+    const std::size_t k4 = static_cast<std::size_t>(4000.0 * static_cast<double>(n_) / sampleRate_);
+    for (std::size_t f = 1; f < frames_; ++f) {
+        if (!hit_[f]) continue;
+        double lo = 0.0, all = 0.0;
+        for (std::size_t k = 0; k < bins_; ++k)
+            if (perc_[f * bins_ + k]) {
+                const double v = std::max(0.0, mag.at(f, k) - mag.at(f - 1, k));
+                all += v;
+                if (k < k4) lo += v;
+            }
+        if (all > 0.0 && lo >= 0.2 * all) fluxIn_[f] = all;
+        else hit_[f] = 0;
+    }
+}
+
+PreservationResult DifferenceProbe::check(const AudioBuffer& out, double vocalLimitDb, double transientLimitDb) const {
+    PreservationResult r;
+    auto d = mono(out);
+    for (std::size_t i = 0; i < d.size(); ++i) d[i] = in_[i] - d[i];
+    const auto D = stft::analyze(d, sampleRate_, n_, n_ / 4);
+    const auto O = stft::analyze(mono(out), sampleRate_, n_, n_ / 4);
+    double maxV = 0.0;
+    for (std::size_t f = 0; f < frames_; ++f) maxV = std::max(maxV, vocalIn_[f]);
+    std::vector<double> vr, pr;
+    for (std::size_t f = 0; f < frames_; ++f) {
+        double dv = 0.0, dp = 0.0;
+        for (std::size_t k = 0; k < bins_; ++k) {
+            const double p = std::norm(D.at(f, k));
+            if (k >= v0_ && k < v1_) dv += p;
+            if (perc_[f * bins_ + k]) dp += p;
+        }
+        if (vocalIn_[f] > maxV * 1e-5) vr.push_back(10.0 * std::log10((dv + kEps) / (vocalIn_[f] + kEps)));
+        if (hit_[f] && f > 0 && fluxIn_[f] > 0.0) {
+            double fo = 0.0;
+            for (std::size_t k = 0; k < bins_; ++k)
+                if (perc_[f * bins_ + k]) fo += std::max(0.0, std::abs(O.at(f, k)) - std::abs(O.at(f - 1, k)));
+            const double lost = std::max(0.0, 1.0 - fo / fluxIn_[f]);
+            pr.push_back(10.0 * std::log10(lost + 1e-12));
+            ++r.onsetFrames;
+        }
+        (void)dp;
+    }
+    r.vocalBodyDb = pct(vr, 0.95);
+    r.transientDb = pct(pr, 0.95);
+    r.pass = r.vocalBodyDb <= vocalLimitDb && r.transientDb <= transientLimitDb;
+    return r;
+}
+
+PreservationResult checkDifference(const AudioBuffer& in, const AudioBuffer& out, double vocalLimitDb, double transientLimitDb) {
+    return DifferenceProbe(in).check(out, vocalLimitDb, transientLimitDb);
+}
+
+std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out) {
+    if (in.channels() < 1 || in.frames() < 4096) return std::unexpected("audio too short for the auto-chain (needs at least 4096 frames)");
+    if (!(in.sampleRate() >= 22050.0)) return std::unexpected("sample rate below 22.05 kHz is not supported by the auto-chain");
+    if (s.strength <= 0.0) { // exact bypass
+        out = in;
+        ChainReport r;
+        r.preset = s.presetName;
+        for (int k = 1; k <= 5; ++k) r.stages.push_back({k, kStageNames[k], "bypassed: strength 0", {}});
+        r.notes.push_back("Strength 0: output is bit-identical to the input.");
+        return r;
+    }
+    return runStages2to5(in, s, out, false);
+}
+
+std::expected<std::vector<ChainReport>, std::string> runAutoChainStems(const std::vector<AudioBuffer>& stems, const ChainSettings& s,
+                                                                       std::vector<AudioBuffer>& out) {
+    if (stems.empty()) return std::unexpected("no stems");
+    for (const auto& st : stems)
+        if (!st.sameShape(stems[0]) || st.sampleRate() != stems[0].sampleRate())
+            return std::unexpected("all stems must have the same length, channel count and sample rate");
+    std::vector<AudioBuffer> stage1 = stems;
+    std::vector<std::vector<double>> bleedDb(stems.size());
+    if (s.enableStage[1] && stems.size() >= 2 && s.strength > 0.0) {
+        const double fs = stems[0].sampleRate();
+        const std::size_t n = fftSizeFor(fs);
+        for (int ch = 0; ch < stems[0].channels(); ++ch) {
+            std::vector<stft::Spectrogram> sp;
+            std::vector<Field> mags;
+            for (const auto& st : stems) {
+                sp.push_back(stft::analyze(st.channel(ch), fs, n, n / 4));
+                Field m(sp.back().frames, sp.back().bins, 0.0);
+                for (std::size_t i = 0; i < m.v.size(); ++i) m.v[i] = std::abs(sp.back().X[i]);
+                mags.push_back(std::move(m));
+            }
+            std::vector<double> est;
+            auto gains = stemBleedGains(mags, fs, n, std::clamp(s.strength, 0.0, 1.0), &est);
+            for (std::size_t i = 0; i < stems.size(); ++i) {
+                for (std::size_t k = 0; k < sp[i].X.size(); ++k) sp[i].X[k] *= gains[i].v[k];
+                stage1[i].channel(ch) = stft::synthesize(sp[i]);
+                if (ch == 0) bleedDb[i] = std::vector<double>(est.begin() + static_cast<std::ptrdiff_t>(i * stems.size()),
+                                                              est.begin() + static_cast<std::ptrdiff_t>((i + 1) * stems.size()));
+            }
+        }
+    }
+    std::vector<ChainReport> reps;
+    out.clear();
+    for (std::size_t i = 0; i < stems.size(); ++i) {
+        AudioBuffer o;
+        auto r = runStages2to5(stage1[i], s, o, true);
+        if (!bleedDb[i].empty())
+            for (std::size_t j = 0; j < bleedDb[i].size(); ++j)
+                if (j != i) r.stages[0].numbers.push_back({"estimated_bleed_from_stem_" + std::to_string(j + 1) + "_db", bleedDb[i][j]});
+        if (stems.size() < 2) r.stages[0].status = "skipped: only one stem";
+        out.push_back(std::move(o));
+        reps.push_back(std::move(r));
+    }
+    return reps;
+}
+
+std::string toJson(const ChainReport& r) {
+    std::ostringstream o;
+    o.precision(8);
+    auto esc = [](const std::string& t) {
+        std::string u;
+        for (char ch : t) { if (ch == '"' || ch == '\\') u.push_back('\\'); u.push_back(ch); }
+        return u;
+    };
+    o << "{\n  \"preset\": \"" << esc(r.preset) << "\",\n  \"requested_strength\": " << r.requestedStrength << ",\n  \"used_strength\": "
+      << r.usedStrength << ",\n  \"stage_strengths\": [" << r.stageStrength[0] << ", " << r.stageStrength[1] << ", " << r.stageStrength[2]
+      << "],\n  \"backoff_steps\": " << r.backoffSteps << ",\n  \"mastering_bypassed\": " << (r.masteringBypassed ? "true" : "false")
+      << ",\n  \"output_peak_dbfs\": " << r.outputPeakDbfs << ",\n  \"difference_checks\": [";
+    for (std::size_t i = 0; i < r.checks.size(); ++i) {
+        const auto& c = r.checks[i];
+        o << (i ? ", " : "") << "{\"vocal_body_db\": " << c.vocalBodyDb << ", \"transient_db\": " << c.transientDb << ", \"onset_frames\": " << c.onsetFrames
+          << ", \"pass\": " << (c.pass ? "true" : "false") << "}";
+    }
+    o << "],\n  \"stages\": [";
+    for (std::size_t i = 0; i < r.stages.size(); ++i) {
+        const auto& s = r.stages[i];
+        o << (i ? ",\n    " : "\n    ") << "{\"stage\": " << s.index << ", \"name\": \"" << esc(s.name) << "\", \"status\": \"" << esc(s.status) << "\"";
+        for (const auto& [k, v] : s.numbers) o << ", \"" << esc(k) << "\": " << v;
+        o << "}";
+    }
+    o << "\n  ],\n  \"notes\": [";
+    for (std::size_t i = 0; i < r.notes.size(); ++i) o << (i ? ",\n    " : "\n    ") << "\"" << esc(r.notes[i]) << "\"";
+    o << "\n  ]\n}\n";
+    return o.str();
+}
+
+std::string toPlainText(const ChainReport& r) {
+    std::ostringstream o;
+    char b[256];
+    o << "HEM CONTINUUM AUTO-CHAIN: " << r.preset << "\n";
+    std::snprintf(b, sizeof b, "  Strength: requested %.0f%%; after %d automatic back-off step%s: stage 2 %.0f%%, stage 3 %.0f%%, stage 4 %.0f%%\n",
+                  100.0 * r.requestedStrength, r.backoffSteps, r.backoffSteps == 1 ? "" : "s", 100.0 * r.stageStrength[0],
+                  100.0 * r.stageStrength[1], 100.0 * r.stageStrength[2]);
+    o << b;
+    for (const auto& s : r.stages) {
+        o << "  [" << s.index << "] " << s.name << ": " << s.status;
+        for (const auto& [k, v] : s.numbers) {
+            std::snprintf(b, sizeof b, "  %s=%.2f", k.c_str(), v);
+            o << b;
+        }
+        o << "\n";
+    }
+    o << "  Mastering: " << (r.masteringBypassed ? "bypassed" : "ON") << "\n";
+    for (const auto& n : r.notes) o << "  " << n << "\n";
+    return o.str();
+}
+
+} // namespace cw::clean

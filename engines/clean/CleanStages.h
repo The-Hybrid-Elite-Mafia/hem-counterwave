@@ -1,0 +1,84 @@
+#pragma once
+// HEM Continuum auto-chain stages (time-frequency gain stages + time-domain repair stages).
+//
+// All TF stages compute a real gain per (frame, bin) in [floor, 1] and never add energy.
+// Each stage is documented with the measurement it reacts to; nothing is applied as a fixed EQ.
+//
+//  Stage 1  Stem bleed removal         stemBleedGains()      (only when stems are supplied)
+//  Stage 2  Shimmer & haze suppression shimmerHazeGains()    harmonic/percussive/residual separation
+//  Stage 3  Adaptive sibilance control sibilanceGains()      4.5-12 kHz, consonant-aware
+//  Stage 4  Dynamic resonance control  resonanceGains()      narrow cuts on persistent isolated peaks
+//  Stage 5  Conservative declick + declip                    declipRuns() here, declick in engines/declick
+#include "core/numerics/Stft.h"
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace cw::clean {
+
+// Frame-major real field (frames x bins).
+struct Field {
+    std::size_t frames = 0, bins = 0;
+    std::vector<double> v;
+    Field() = default;
+    Field(std::size_t f, std::size_t b, double init) : frames(f), bins(b), v(f * b, init) {}
+    double& at(std::size_t f, std::size_t k) { return v[f * bins + k]; }
+    double at(std::size_t f, std::size_t k) const { return v[f * bins + k]; }
+};
+
+// Median-filter harmonic/percussive estimates (Fitzgerald 2010): H = median across time, P = median across frequency.
+struct Hpss {
+    Field H, P;
+};
+Hpss computeHpss(const Field& mag, std::size_t timeLen = 17, std::size_t freqLen = 17);
+
+struct StageStats {
+    double meanCutDb = 0.0;     // average attenuation over the bins the stage is allowed to touch
+    double maxCutDb = 0.0;
+    double activeFraction = 0.0; // fraction of frames where the stage cut more than 1 dB anywhere
+};
+
+// Stage 2. Digital haze: above ~2 kHz (smooth 2-5 kHz onset) each bin's haze floor is tracked by minimum statistics
+// (lowest ~150 ms-smoothed power over a ~2 s window, x2.5 bias). Energy near that floor is removed by spectral subtraction
+// (over-subtraction 1+strength, floor -12 dB x strength); anything clearly above it, clearly harmonic bins and tonal
+// peaks (a bin over 1.5x the median of its +-4 neighbours is partly, over 3x fully protected) pass.
+// No static high-cut: a bin with no haze floor is untouched. Metallic shimmer: isolated sparkles well above the
+// harmonic and percussive estimates that die away within ~65 ms are cut by up to 12 dB, except within +-2 frames of a
+// broadband attack (150 Hz-4 kHz up 3 dB, or 1-3.5 kHz up 6 dB), so plucks and drum hits keep their bright start.
+Field shimmerHazeGains(const Field& mag, const Hpss& hp, double sampleRate, std::size_t fftSize, double strength, StageStats* st = nullptr);
+
+// Stage 3. Per frame, 4.5-12 kHz band energy is compared to its own running median (about 1.4 s). A frame is a
+// sibilant when it exceeds that by thresholdDb, the band is noise rather than held partials (under 40% clearly
+// harmonic), and a voice is present within ~90 ms (over 70% of 150-1000 Hz energy harmonic, at most 40 dB below the
+// loudest low-mid level in the file). Events shorter than ~50 ms, without a ~40 ms plateau within 6 dB of their peak
+// (a hat tick peaks and decays at once), or starting within ~30 ms of a broadband attack
+// (150 Hz-4 kHz up 3 dB, or 1-3.5 kHz up 6 dB: a pluck, a drum, a clap), are left alone, and a hit landing inside a
+// sibilant keeps its attack (no cut from ~20 ms before to ~45 ms after it). Reduction = excess, max 12 dB, scaled by strength, with a smooth 4-4.5/12-13 kHz taper.
+Field sibilanceGains(const Field& mag, const Hpss& hp, double sampleRate, std::size_t fftSize, double strength, double thresholdDb,
+                     StageStats* st = nullptr);
+
+// Stage 4. Between 2 and 12 kHz, a spectral peak that stands thresholdDb above every other peak within +-1/3 octave each side
+// and 15 dB above the local median is flagged. Only a bin (+-1 bin) flagged in at least half of the surrounding
+// ~270 ms counts as ringing; it is cut by (mean excess - 3 dB), max 12 dB, scaled by strength, on that bin and half on
+// each neighbour. Notes in a harmonic voice or instrument have neighbouring partials of similar level, so they are
+// never isolated enough to be flagged.
+Field resonanceGains(const Field& mag, double sampleRate, std::size_t fftSize, double strength, double thresholdDb,
+                     StageStats* st = nullptr);
+
+// Stage 1. Each stem is cleaned of the other stems' leakage with a Wiener-style subtraction. Leakage coefficients are
+// estimated per 1/3-octave band as the 20th percentile of |own| / |other| over frames where the other stem is loud.
+// Returns one gain field per stem. 'mags' are the magnitude fields of all stems (same channel).
+std::vector<Field> stemBleedGains(const std::vector<Field>& mags, double sampleRate, std::size_t fftSize, double strength,
+                                  std::vector<double>* bleedEstimateDb = nullptr);
+
+// Stage 5b. Conservative declip: runs of >= 3 samples at or above 99.9% of the file's peak, where that peak is
+// >= 0.98 full scale, are reconstructed with LSAR and then forced to stay at least at the clip level with the same
+// sign (a clipped sample can only have been larger). Runs longer than maxRun samples are left alone.
+struct DeclipReport {
+    std::size_t runsFound = 0, runsRepaired = 0, samplesChanged = 0;
+    double clipLevel = 0.0;
+};
+DeclipReport declipRuns(std::vector<double>& x, std::size_t maxRun, double strength);
+
+} // namespace cw::clean

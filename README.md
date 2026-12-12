@@ -12,6 +12,17 @@ real engine core and a command-line tool. The HEM desktop interface comes in a l
 - **Restoration plan + approval gate**: nothing is processed until you approve. The original file is never overwritten.
 - **Click/pop repair engine** (Burg AR detection + Janssen LSAR reconstruction). Every sample outside the
   repaired spots stays identical. It also exports a "residual" file that holds exactly what was changed.
+- **HEM Continuum auto-chain** (`engines/clean/`), two presets, **Gentle Clean** (safe default for full mixes) and
+  **Deep Clean** (stronger shimmer/haze removal for rough Suno tracks). Fixed order: 1 stem bleed removal (only when
+  stems are loaded), 2 metallic shimmer and digital haze suppression (no static high-cut), 3 adaptive sibilance control
+  (4.5-12 kHz, consonant-aware), 4 dynamic resonance suppression (narrow cuts only on ringing peaks), 5 conservative
+  declick/declip (roll protection, start-of-file fix). Mastering stays bypassed. The **DIFFERENCE (removed)** signal is
+  checked automatically: if it holds vocal body (150 Hz-2 kHz) or drum attacks, the stage responsible is backed off
+  until it doesn't.
+- **Artifact Genome** (`docs/artifact_genome/`): measured fingerprints of defects found on real Suno songs. First entry
+  HEM-AG-0001 (a tick at both zero crossings of a sustained 808) is detected and reported; since the producer later
+  judged the original fine it is not repaired by default. Dense rolls that match no known defect are listed as
+  "protected-transient" and left untouched.
 - **Ground-truth lab** that makes clean test music, injects known clicks, and scores the repair against the clean original.
 
 ## Quick use
@@ -19,8 +30,14 @@ real engine core and a command-line tool. The HEM desktop interface comes in a l
 counterwave_cli analyze song.wav --json report.json      # look only, change nothing
 counterwave_cli restore song.wav song_fixed.wav --approve --residual what_changed.wav
 counterwave_cli bypass-check song.wav copy.wav           # proves the pass-through is bit-identical
+counterwave_cli clean song.wav song_clean.wav --preset gentle --difference removed.wav --report r.json
+counterwave_cli clean song.wav song_clean.wav --preset deep  # stronger, for rough Suno tracks
+counterwave_cli clean-stems out_folder/ vocals.wav drums.wav bass.wav other.wav --preset gentle
 counterwave_cli lab lab_output/                           # rerun the measured benchmark
 ```
+
+**Windows, no typing:** the Windows download contains `GENTLE_CLEAN.bat` and `DEEP_CLEAN.bat`. Drag a WAV onto
+one of them; the cleaned song, its DIFFERENCE file and a report appear next to the original.
 
 ## Build
 ```

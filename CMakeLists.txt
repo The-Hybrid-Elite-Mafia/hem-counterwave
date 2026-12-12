@@ -40,13 +40,18 @@ add_library(cw_core STATIC
   core/numerics/Linalg.cpp
   core/numerics/AutoRegressive.cpp
   core/numerics/Fft.cpp
+  core/numerics/Stft.cpp
   core/analysis/SongAnalyzer.cpp
   core/validation/Metrics.cpp
   core/lab/DegradationLab.cpp
+  core/lab/SpectralDefects.cpp
   core/continuum/RestorationPlan.cpp
   engines/declick/ClickDetector.cpp
   engines/declick/ArInterpolators.cpp
   engines/declick/DeclickEngine.cpp
+  engines/declick/ZeroCrossTicks.cpp
+  engines/clean/CleanStages.cpp
+  engines/clean/AutoChain.cpp
 )
 target_include_directories(cw_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(cw_core PUBLIC CW_VERSION="${PROJECT_VERSION}")
@@ -68,8 +73,11 @@ add_executable(counterwave_tests
   tests/unit/test_engine_contract.cpp
   tests/integration/test_declick_lab.cpp
   tests/integration/test_pipeline.cpp
+  tests/integration/test_artifact_genome.cpp
+  tests/integration/test_autochain.cpp
 )
 target_link_libraries(counterwave_tests PRIVATE cw_core)
+target_compile_definitions(counterwave_tests PRIVATE CW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 add_test(NAME cpp_unit_and_integration COMMAND counterwave_tests)
 
 find_package(Python3 COMPONENTS Interpreter)
