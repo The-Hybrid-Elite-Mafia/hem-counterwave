@@ -47,6 +47,8 @@ counterwave_cli decrackle song.wav                         # report dense crackl
 counterwave_cli dethump song.wav fixed.wav --difference removed.wav  # smooth pops / short thumps
 counterwave_cli denoise song.wav                                      # report a steady hiss/static floor (repairs only a confirmed one)
 counterwave_cli defizz  song.wav                                      # report high-frequency band flicker ("fizz")
+counterwave_cli declip  song.wav fixed.wav                            # hard clipping (A-SPADE); output may exceed 0 dBFS (32-bit float)
+counterwave_cli stereo  song.wav                                      # polarity / channel delay / out-of-phase bass, width, mono loss
 counterwave_cli air     song.wav                                      # report a hard treble cutoff; with an output, adds a SYNTHESISED top band
 counterwave_cli lab lab_output/                           # rerun the measured benchmark
 ```

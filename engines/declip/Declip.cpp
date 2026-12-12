@@ -1,0 +1,297 @@
+#include "engines/declip/Declip.h"
+
+#include "core/numerics/Stft.h"
+#include "core/numerics/StreamingStft.h"
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstdio>
+#include <numeric>
+
+namespace cw::declip {
+
+DeclipConfig configForRate(double sr) {
+    DeclipConfig c;
+    c.blockSize = sr <= 64000.0 ? 1024 : (sr <= 128000.0 ? 2048 : 4096);
+    c.hop = c.blockSize / 4;
+    return c;
+}
+
+ClipAnalysis analyzeClipping(const std::vector<double>& x, const DeclipConfig& cfg) {
+    ClipAnalysis a;
+    a.mask.assign(x.size(), 0);
+    if (x.empty()) return a;
+    const double hi = *std::max_element(x.begin(), x.end()), lo = *std::min_element(x.begin(), x.end());
+    constexpr std::size_t kMinPlateau = 3; // an unclipped peak almost never repeats its exact extreme 3 times in a row
+    auto polarity = [&](double extreme, signed char sign) -> double {
+        if (sign > 0 ? !(extreme > 0.0) : !(extreme < 0.0)) return 0.0;
+        const double level = extreme * (1.0 - 1e-6);
+        auto at = [&](std::size_t i) { return sign > 0 ? x[i] >= level : x[i] <= level; };
+        std::size_t plateaus = 0;
+        for (std::size_t i = 0; i < x.size();) {
+            if (!at(i)) { ++i; continue; }
+            std::size_t j = i;
+            while (j < x.size() && at(j)) ++j;
+            if (j - i >= kMinPlateau) ++plateaus;
+            i = j;
+        }
+        // Second rule, for short-run material (cymbals, noise): the exact extreme is a pile-up. At least 8 samples
+        // sit there and they outnumber, 2 to 1, all samples between 98% and that extreme (a sine or any smooth peak
+        // has more samples just under its peak than at it).
+        std::size_t atExtreme = 0, under = 0;
+        for (double v : x) {
+            const double a2 = sign > 0 ? v : -v, e2 = sign > 0 ? extreme : -extreme, l2 = sign > 0 ? level : -level;
+            if (a2 >= l2) ++atExtreme;
+            else if (a2 >= 0.98 * e2) ++under;
+        }
+        const bool pileUp = atExtreme >= 8 && atExtreme >= 2 * under;
+        if (plateaus < cfg.minRuns && !pileUp) return 0.0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+            if (at(i)) a.mask[i] = sign;
+        return level;
+    };
+    a.posLevel = polarity(hi, 1);
+    a.negLevel = polarity(lo, -1);
+    for (std::size_t i = 0; i < x.size();) {
+        if (!a.mask[i]) { ++i; continue; }
+        std::size_t j = i;
+        while (j < x.size() && a.mask[j] == a.mask[i]) ++j;
+        ++a.runs;
+        a.clippedSamples += j - i;
+        a.longestRun = std::max(a.longestRun, j - i);
+        i = j;
+    }
+    return a;
+}
+
+namespace {
+
+struct SpadeBlock {
+    std::size_t n, m;
+    stft::FftPlan plan;
+    std::vector<std::complex<double>> buf, z, u, ax;
+    std::vector<double> mag;
+    std::vector<std::size_t> order;
+    explicit SpadeBlock(std::size_t blockSize)
+        : n(blockSize), m(2 * blockSize), plan(2 * blockSize), buf(m), z(m), u(m), ax(m), mag(m / 2 + 1), order(m / 2 + 1) {}
+
+    // A x: unitary DFT of x zero-padded to 2n
+    void analysis(const std::vector<double>& x, std::vector<std::complex<double>>& out) {
+        const double s = 1.0 / std::sqrt(static_cast<double>(m));
+        for (std::size_t i = 0; i < n; ++i) out[i] = x[i] * s;
+        for (std::size_t i = n; i < m; ++i) out[i] = 0.0;
+        plan.forward(out);
+    }
+    // A^H c (first n samples, real part)
+    void synthesis(std::vector<std::complex<double>>& c, std::vector<double>& x) {
+        plan.inverse(c); // includes 1/m
+        const double s = std::sqrt(static_cast<double>(m));
+        for (std::size_t i = 0; i < n; ++i) x[i] = c[i].real() * s;
+    }
+    // keep the k largest conjugate pairs of v (in place)
+    void hardThreshold(std::vector<std::complex<double>>& v, std::size_t k) {
+        const std::size_t half = m / 2;
+        if (k > half) return;
+        for (std::size_t j = 0; j <= half; ++j) mag[j] = std::norm(v[j]);
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        std::nth_element(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(k), order.end(),
+                         [&](std::size_t a, std::size_t b) { return mag[a] > mag[b]; });
+        for (std::size_t r = k; r <= half; ++r) {
+            const std::size_t j = order[r];
+            v[j] = 0.0;
+            if (j != 0 && j != half) v[m - j] = 0.0;
+        }
+    }
+};
+
+// consistency set: reliable samples equal the observation; a clipped sample is at least as large (in its own
+// polarity) as the observed clipped value
+void project(std::vector<double>& x, const std::vector<double>& y, const signed char* mask, double cap) {
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (mask[i] == 0) x[i] = y[i];
+        else if (mask[i] > 0) x[i] = std::clamp(x[i], y[i], cap * y[i]);
+        else x[i] = std::clamp(x[i], cap * y[i], y[i]);
+    }
+}
+
+} // namespace
+
+std::vector<double> spadeDeclip(const std::vector<double>& x, const ClipAnalysis& clip, const DeclipConfig& cfg, DeclipStats* stats) {
+    std::vector<double> out = x;
+    if (!clip.clipped() || x.size() < cfg.blockSize) return out;
+    const std::size_t n = cfg.blockSize, len = x.size();
+    SpadeBlock sb(n);
+    const auto hann = stft::hannPeriodic(n);
+    std::vector<double> acc(len, 0.0), wacc(len, 0.0);
+    std::vector<double> y(n), xb(n), tmp(n);
+    DeclipStats st;
+    std::vector<std::size_t> starts;
+    for (std::size_t s = 0; s + n <= len; s += cfg.hop) starts.push_back(s);
+    if (starts.empty() || starts.back() + n < len) starts.push_back(len - n);
+    for (const std::size_t s : starts) {
+        bool any = false;
+        for (std::size_t i = s; i < s + n && !any; ++i) any = clip.mask[i] != 0;
+        if (!any) continue;
+        ++st.blocks;
+        for (std::size_t i = 0; i < n; ++i) y[i] = x[s + i];
+        const double ynorm = std::sqrt(std::inner_product(y.begin(), y.end(), y.begin(), 0.0));
+        const double tol = cfg.relativeTolerance * std::max(ynorm, 1e-12);
+        xb = y;
+        std::fill(sb.u.begin(), sb.u.end(), std::complex<double>(0.0));
+        sb.analysis(xb, sb.ax);
+        std::size_t k = 1, it = 0;
+        bool converged = false;
+        for (; it < cfg.maxIterations; ++it) {
+            for (std::size_t j = 0; j < sb.m; ++j) sb.z[j] = sb.ax[j] + sb.u[j];
+            sb.hardThreshold(sb.z, k);
+            for (std::size_t j = 0; j < sb.m; ++j) sb.buf[j] = sb.z[j] - sb.u[j];
+            sb.synthesis(sb.buf, xb);
+            project(xb, y, clip.mask.data() + s, cfg.maxOvershoot);
+            sb.analysis(xb, sb.ax);
+            double r2 = 0.0;
+            for (std::size_t j = 0; j < sb.m; ++j) r2 += std::norm(sb.ax[j] - sb.z[j]);
+            if (std::sqrt(r2) <= tol) { converged = true; ++it; break; }
+            for (std::size_t j = 0; j < sb.m; ++j) sb.u[j] += sb.ax[j] - sb.z[j];
+            k += std::max<std::size_t>(1, k / cfg.growthDivisor); // sparsity grows by 1, then by 5% per iteration
+        }
+        st.iterationsTotal += it;
+        st.blocksNotConverged += converged ? 0 : 1;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!clip.mask[s + i]) continue;
+            const double w = hann[i] + 1e-3;
+            acc[s + i] += w * xb[i];
+            wacc[s + i] += w;
+        }
+    }
+    for (std::size_t i = 0; i < len; ++i)
+        if (clip.mask[i] && wacc[i] > 0.0) {
+            const double v = acc[i] / wacc[i]; // rounding of the blend must not cross back under the observation
+            out[i] = clip.mask[i] > 0 ? std::max(v, x[i]) : std::min(v, x[i]);
+            st.restoredPeak = std::max(st.restoredPeak, std::fabs(out[i]));
+        }
+    if (stats) *stats = st;
+    return out;
+}
+
+// ---------------------------------------------------------------- engine
+
+namespace {
+std::vector<ParameterSpec> makeSpecs() {
+    return {
+        {"strength", "Strength", Unit::Percent, 0.0, 100.0, 0.0, "Share of the reconstruction that replaces the clipped samples"},
+        {"max_iterations", "Iteration cap per block", Unit::Count, 20.0, 2000.0, 500.0, "Upper bound on A-SPADE iterations"},
+    };
+}
+} // namespace
+
+DeclipEngine::DeclipEngine() : params_(makeSpecs()) {}
+
+EngineCapabilities DeclipEngine::capabilities() const {
+    EngineCapabilities c;
+    c.id = "cw.declip";
+    c.name = "CounterWave Declip";
+    c.version = "0.1.0";
+    c.algorithm = "Exact-plateau hard-clip detection; A-SPADE sparse reconstruction (Kitic et al. 2015) with a 2x "
+                  "redundant DFT Parseval frame and exact consistency projection, Hann-weighted block blending";
+    c.modifiesAudio = true;
+    c.realtimeCapable = false;
+    c.generative = false;
+    c.estimatesMissingData = true;
+    c.parameters = params_.specs();
+    return c;
+}
+
+std::expected<void, std::string> DeclipEngine::configure(double sr, int ch) {
+    if (!(sr >= 8000.0 && sr <= 768000.0)) return std::unexpected("unsupported sample rate");
+    if (ch < 1 || ch > 64) return std::unexpected("unsupported channel count");
+    sampleRate_ = sr;
+    channels_ = ch;
+    return {};
+}
+
+std::expected<void, std::string> DeclipEngine::setParameter(const std::string& id, double v) {
+    if (id == "max_iterations" && v != std::floor(v)) return std::unexpected("parameter 'max_iterations' must be a whole number");
+    return params_.set(id, v);
+}
+std::expected<double, std::string> DeclipEngine::parameter(const std::string& id) const { return params_.get(id); }
+void DeclipEngine::reset() { params_.resetToNeutral(); bypassed_ = true; }
+std::string DeclipEngine::serialize() const { return params_.serialize(); }
+std::expected<void, std::string> DeclipEngine::deserialize(const std::string& s) { return params_.deserialize(s); }
+
+DeclipConfig DeclipEngine::config() const {
+    auto c = configForRate(sampleRate_);
+    c.maxIterations = static_cast<std::size_t>(params_.at("max_iterations"));
+    return c;
+}
+
+DetectionResult DeclipEngine::detect(const AudioBuffer& in) const {
+    DetectionResult r;
+    r.engineId = "cw.declip";
+    const auto cfg = config();
+    for (int c = 0; c < in.channels(); ++c) {
+        const auto a = analyzeClipping(in.channel(c), cfg);
+        const std::string ch = std::to_string(c);
+        r.diagnostics["clipped_samples_ch" + ch] = static_cast<double>(a.clippedSamples);
+        r.diagnostics["clip_runs_ch" + ch] = static_cast<double>(a.runs);
+        r.diagnostics["longest_run_ch" + ch] = static_cast<double>(a.longestRun);
+        r.diagnostics["clip_level_pos_ch" + ch] = a.posLevel;
+        r.diagnostics["clip_level_neg_ch" + ch] = a.negLevel;
+        for (std::size_t i = 0; i < a.mask.size();) {
+            if (!a.mask[i]) { ++i; continue; }
+            std::size_t j = i;
+            while (j < a.mask.size() && a.mask[j] == a.mask[i]) ++j;
+            DetectedEvent ev;
+            ev.channel = c;
+            ev.start = i;
+            ev.length = j - i;
+            ev.kind = "clip";
+            ev.confidence = j - i >= 3 ? 0.9 : 0.6;
+            ev.peakScore = a.mask[i] > 0 ? a.posLevel : a.negLevel;
+            r.events.push_back(ev);
+            i = j;
+        }
+    }
+    return r;
+}
+
+std::expected<ProcessReport, std::string> DeclipEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+                                                                AudioBuffer& out) const {
+    out = in;
+    ProcessReport rep;
+    const double w = params_.at("strength") / 100.0;
+    if (bypassed_ || w == 0.0) { rep.notes.push_back("bypassed: output is bit-identical to input"); return rep; }
+    const auto cfg = config();
+    for (int c = 0; c < in.channels(); ++c) {
+        const auto& x = in.channel(c);
+        auto a = analyzeClipping(x, cfg);
+        // keep only approved runs
+        std::vector<signed char> keep(x.size(), 0);
+        std::size_t evs = 0;
+        for (const auto& e : approved.events) {
+            if (e.channel != c || e.kind != "clip") continue;
+            for (std::size_t i = e.start; i < std::min(x.size(), e.start + e.length); ++i) keep[i] = a.mask[i];
+            ++evs;
+        }
+        if (!evs) continue;
+        a.mask = std::move(keep);
+        DeclipStats st;
+        const auto est = spadeDeclip(x, a, cfg, &st);
+        auto& o = out.channel(c);
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            if (!a.mask[i]) continue;
+            const double v = x[i] + w * (est[i] - x[i]);
+            if (v != x[i]) { o[i] = v; ++rep.samplesModified; ++rep.samplesEstimated; }
+        }
+        rep.eventsRepaired += evs;
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "channel %d: %zu blocks, %.0f iterations per block, %zu not converged, restored peak %.2f dBFS%s", c,
+                      st.blocks, st.blocks ? static_cast<double>(st.iterationsTotal) / static_cast<double>(st.blocks) : 0.0,
+                      st.blocksNotConverged, st.restoredPeak > 0.0 ? 20.0 * std::log10(st.restoredPeak) : -300.0,
+                      st.restoredPeak > 1.0 ? " (above full scale: export as 32-bit float or lower the gain)" : "");
+        rep.notes.emplace_back(buf);
+    }
+    return rep;
+}
+
+} // namespace cw::declip
