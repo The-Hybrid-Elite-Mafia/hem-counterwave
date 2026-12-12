@@ -9,8 +9,11 @@
 #include "core/validation/Metrics.h"
 #include "engines/declick/DeclickEngine.h"
 #include "engines/clean/AutoChain.h"
+#include "engines/decrackle/Decrackle.h"
+#include "engines/dethump/Dethump.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -34,6 +37,10 @@ int usage() {
         "  counterwave_cli lab <output-folder>\n"
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
         "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
+        "  counterwave_cli decrackle <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 3-20]\n"
+        "  counterwave_cli dethump   <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 4-60]\n"
+        "'decrackle' / 'dethump' without an output only report what they find (crackle: dense tiny clicks;\n"
+        "dethump: smooth pops and short thumps the click repair misses).\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -290,6 +297,47 @@ int cmdCleanStems(int argc, char** argv) {
     return 0;
 }
 
+// Shared runner for the crackle and pulse engines: report always; repair only when an output path is given.
+int cmdImpulseEngine(int argc, char** argv, IEngine& eng, const char* what, const char* sensMin) {
+    const std::string in = argv[2];
+    const std::string out = (argc >= 4 && argv[3][0] != '-') ? argv[3] : "";
+    if (!out.empty() && samePath(in, out)) { std::cerr << "refused: output path is the original file. Originals are never overwritten.\n"; return 3; }
+    auto w = readWav(in);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    if (auto r = eng.configure(w->audio.sampleRate(), w->audio.channels()); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
+    const std::string sens = argValue(argc, argv, "--sensitivity");
+    if (!sens.empty()) {
+        if (auto r = eng.setParameter("sensitivity_k", std::atof(sens.c_str())); !r) { std::cerr << "error: " << r.error() << " (allowed from " << sensMin << ")\n"; return 2; }
+    }
+    const auto det = eng.detect(w->audio);
+    const double secs = w->audio.durationSeconds();
+    std::printf("%s: %zu events in %.1f s (%.2f per second)\n", what, det.events.size(), secs, secs > 0 ? static_cast<double>(det.events.size()) / secs : 0.0);
+    for (const auto& [k, v] : det.diagnostics) std::printf("  %s = %g\n", k.c_str(), v);
+    std::size_t shown = 0;
+    for (const auto& e : det.events) {
+        if (++shown > 40) { std::printf("  ... (%zu more)\n", det.events.size() - 40); break; }
+        std::printf("  ch %d  %.4f s  %zu samples  score %.1f  %s\n", e.channel, static_cast<double>(e.start) / w->audio.sampleRate(), e.length, e.peakScore, e.kind.c_str());
+    }
+    if (out.empty()) return 0;
+    (void)eng.setParameter("strength", 100.0);
+    eng.setBypassed(false);
+    AudioBuffer repaired;
+    auto rep = eng.process(w->audio, det, repaired);
+    if (!rep) { std::cerr << "error: " << rep.error() << "\n"; return 1; }
+    EncodeOptions eo; eo.format = SampleFormat::Float32;
+    if (auto r = writeWav(out, repaired, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
+    std::printf("repaired %llu events (%llu samples changed, %llu skipped): %s\n", static_cast<unsigned long long>(rep->eventsRepaired),
+                static_cast<unsigned long long>(rep->samplesModified), static_cast<unsigned long long>(rep->eventsSkipped), out.c_str());
+    const std::string diffPath = argValue(argc, argv, "--difference");
+    if (!diffPath.empty()) {
+        AudioBuffer d(w->audio.channels(), w->audio.frames(), w->audio.sampleRate());
+        for (int c = 0; c < d.channels(); ++c)
+            for (std::size_t i = 0; i < d.frames(); ++i) d.channel(c)[i] = w->audio.channel(c)[i] - repaired.channel(c)[i];
+        if (auto r = writeWav(diffPath, d, eo); r) std::printf("DIFFERENCE (removed) written: %s\n", diffPath.c_str());
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -302,5 +350,7 @@ int main(int argc, char** argv) {
     if (cmd == "lab" && argc >= 3) return cmdLab(argv[2]);
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
     if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
+    if (cmd == "decrackle" && argc >= 3) { decrackle::DecrackleEngine e; return cmdImpulseEngine(argc, argv, e, "crackle", "3"); }
+    if (cmd == "dethump" && argc >= 3) { dethump::DethumpEngine e; return cmdImpulseEngine(argc, argv, e, "pulses/thumps", "4"); }
     return usage();
 }

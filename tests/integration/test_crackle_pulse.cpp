@@ -1,0 +1,349 @@
+// Phase H ground truth for the crackle engine (cw.decrackle) and the pulse/thump engine (cw.dethump).
+// Every defect is synthetic and known exactly; gates sit below the values measured on 2026-12-12 (printed by INFO).
+#include "core/audio/WavFile.h"
+#include "core/lab/DegradationLab.h"
+#include "core/lab/ImpulseLab.h"
+#include "core/numerics/AutoRegressive.h"
+#include "core/numerics/Linalg.h"
+#include "engines/declick/DeclickEngine.h"
+#include "engines/decrackle/Decrackle.h"
+#include "engines/dethump/Dethump.h"
+#include "tests/TestHarness.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+using namespace cw;
+
+namespace {
+constexpr double kFs = 48000.0;
+
+double sqErr(const AudioBuffer& a, const AudioBuffer& b) {
+    double s = 0.0;
+    for (int c = 0; c < a.channels(); ++c)
+        for (std::size_t i = 0; i < a.frames(); ++i) { const double d = a.channel(c)[i] - b.channel(c)[i]; s += d * d; }
+    return s;
+}
+double energy(const AudioBuffer& a) {
+    double s = 0.0;
+    for (int c = 0; c < a.channels(); ++c) for (double v : a.channel(c)) s += v * v;
+    return s;
+}
+double db(double r) { return 10.0 * std::log10(std::max(r, 1e-300)); }
+
+AudioBuffer runCrackle(const AudioBuffer& in, std::size_t* marked = nullptr) {
+    AudioBuffer out = in;
+    std::size_t m = 0;
+    for (int c = 0; c < in.channels(); ++c) {
+        auto r = decrackle::decrackleChannel(in.channel(c), decrackle::CrackleConfig{}, out.channel(c));
+        m += r.samplesMarked;
+    }
+    if (marked) *marked = m;
+    return out;
+}
+
+AudioBuffer runEngine(IEngine& e, const AudioBuffer& in, std::size_t* events = nullptr) {
+    (void)e.configure(in.sampleRate(), in.channels());
+    (void)e.setParameter("strength", 100.0);
+    e.setBypassed(false);
+    auto det = e.detect(in);
+    if (events) *events = det.events.size();
+    AudioBuffer out;
+    (void)e.process(in, det, out);
+    return out;
+}
+
+const char* name(lab::Material m) { return lab::toString(m); }
+} // namespace
+
+// ---------------------------------------------------------------- joint LSAR is the true least-squares solution
+
+TEST(crackle_joint_lsar_matches_explicit_least_squares) {
+    // AR(3) process, 3 scattered unknowns; compare with brute-force normal equations of the explicit error matrix.
+    const std::vector<double> a = {1.0, -1.6, 0.9, -0.2};
+    const std::size_t n = 200, p = 3;
+    std::vector<double> x(n);
+    lab::Rng rng(9);
+    x[0] = x[1] = x[2] = 0.0;
+    for (std::size_t t = 3; t < n; ++t) x[t] = 1.6 * x[t - 1] - 0.9 * x[t - 2] + 0.2 * x[t - 3] + 0.1 * rng.gaussian();
+    std::vector<unsigned char> mask(n, 0);
+    const std::vector<std::size_t> unk = {50, 52, 120};
+    for (auto u : unk) mask[u] = 1;
+    auto y = x;
+    for (auto u : unk) y[u] = 5.0; // corrupt
+    CHECK(decrackle::jointLsar(y, mask, 0, n, a));
+    // explicit: minimise sum_t (sum_k a_k x_{t-k})^2, t = p..n-1, over the unknowns
+    la::Matrix M(unk.size());
+    std::vector<double> rhs(unk.size(), 0.0);
+    for (std::size_t t = p; t < n; ++t) {
+        std::vector<double> row(unk.size(), 0.0);
+        double known = 0.0;
+        for (std::size_t k = 0; k <= p; ++k) {
+            const std::size_t j = t - k;
+            auto it = std::find(unk.begin(), unk.end(), j);
+            if (it != unk.end()) row[static_cast<std::size_t>(it - unk.begin())] += a[k];
+            else known += a[k] * x[j];
+        }
+        for (std::size_t r = 0; r < unk.size(); ++r) {
+            for (std::size_t c = 0; c < unk.size(); ++c) M(r, c) += row[r] * row[c];
+            rhs[r] -= row[r] * known;
+        }
+    }
+    CHECK(la::solveSpd(M, rhs));
+    double err = 0.0;
+    for (std::size_t r = 0; r < unk.size(); ++r) err = std::max(err, std::fabs(rhs[r] - y[unk[r]]));
+    INFO("joint LSAR vs explicit least squares: max difference %.3g", err);
+    CHECK(err < 1e-9);
+    // untouched samples are bit-identical
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < n; ++i) if (!mask[i]) changed += y[i] != x[i];
+    CHECK(changed == 0);
+}
+
+// ---------------------------------------------------------------- crackle
+
+TEST(crackle_removed_from_lab_music) {
+    for (auto m : {lab::Material::HarmonicVoice, lab::Material::PluckedString, lab::Material::Mix}) {
+        const auto clean = lab::makeCleanStereo(m, kFs, 6.0, 41);
+        auto dirty = clean;
+        lab::CrackleSpec spec;
+        spec.perSecond = 200.0;
+        // The mix carries hi-hats whose unpredictable noise sits around -33 dBFS (AR residual), so crackle
+        // has to be louder there to be audible and detectable at all.
+        if (m == lab::Material::Mix) { spec.minDbfs = -30.0; spec.maxDbfs = -12.0; }
+        const auto truth = lab::injectCrackle(dirty, spec, 7);
+        std::size_t marked = 0;
+        const auto out = runCrackle(dirty, &marked);
+        const double before = sqErr(dirty, clean), after = sqErr(out, clean);
+        const double red = db(before / after);
+        // share of injected crackles whose first sample got marked
+        std::size_t hit = 0, loud = 0, loudHit = 0;
+        const double loudLevel = std::pow(10.0, (spec.maxDbfs - 8.0) / 20.0); // top 8 dB of the injected range
+        for (const auto& d : truth) {
+            const bool h = out.channel(d.channel)[d.start] != dirty.channel(d.channel)[d.start];
+            hit += h;
+            if (std::fabs(dirty.channel(d.channel)[d.start] - clean.channel(d.channel)[d.start]) >= loudLevel) { ++loud; loudHit += h; }
+        }
+        const double hitRate = static_cast<double>(hit) / static_cast<double>(truth.size());
+        const double loudRate = static_cast<double>(loudHit) / static_cast<double>(std::max<std::size_t>(1, loud));
+        INFO("%-15s %zu crackles (200/s, %.0f..%.0f dBFS): %.0f%% repaired (loudest 8 dB: %.0f%%), error down %.1f dB, %zu samples changed",
+             name(m), truth.size(), spec.minDbfs, spec.maxDbfs, 100.0 * hitRate, 100.0 * loudRate, red, marked);
+        // Measured 2026-12-12: voice 48% / 6.7 dB, plucks 33% / 3.6 dB, mix 41% / 5.2 dB. Crackle below the music's
+        // own unpredictable part (AR residual: voice -55, plucks up to -28, mix -33 dBFS) cannot be told from music.
+        const double minRed = m == lab::Material::PluckedString ? 2.5 : 4.0;
+        const double minHit = m == lab::Material::PluckedString ? 0.25 : 0.35;
+        CHECK(red > minRed);
+        CHECK(hitRate > minHit);
+    }
+}
+
+TEST(crackle_leaves_clean_music_alone) {
+    for (auto m : {lab::Material::HarmonicVoice, lab::Material::PluckedString, lab::Material::HiHats, lab::Material::Mix}) {
+        const auto clean = lab::makeCleanStereo(m, kFs, 6.0, 43);
+        std::size_t marked = 0;
+        const auto out = runCrackle(clean, &marked);
+        const double change = db(sqErr(out, clean) / energy(clean));
+        INFO("%-15s clean: %zu of %zu samples changed, change energy %.1f dB re music", name(m), marked,
+             2 * clean.frames(), change);
+        CHECK(change < -50.0);
+        CHECK(static_cast<double>(marked) < 0.002 * 2.0 * static_cast<double>(clean.frames()));
+    }
+}
+
+TEST(crackle_engine_contract) {
+    decrackle::DecrackleEngine e;
+    const auto clean = lab::makeCleanStereo(lab::Material::Mix, kFs, 2.0, 3);
+    auto dirty = clean;
+    (void)lab::injectCrackle(dirty, lab::CrackleSpec{}, 4);
+    CHECK(e.configure(kFs, 2).has_value());
+    auto det = e.detect(dirty);
+    AudioBuffer out;
+    auto r = e.process(dirty, det, out); // bypassed by default (zero-state rule)
+    CHECK(r.has_value() && sqErr(out, dirty) == 0.0);
+    e.setBypassed(false);
+    r = e.process(dirty, det, out);      // strength 0 by default
+    CHECK(r.has_value() && sqErr(out, dirty) == 0.0);
+    CHECK(!e.setParameter("ar_order", 10.5).has_value());
+    CHECK(!e.setParameter("sensitivity_k", 100.0).has_value());
+    CHECK(e.setParameter("strength", 100.0).has_value());
+    r = e.process(dirty, det, out);
+    CHECK(r.has_value() && r->samplesModified > 0);
+    // only marked samples changed
+    std::vector<unsigned char> inEvent(dirty.frames() * 2, 0);
+    for (const auto& ev : det.events) for (std::size_t k = 0; k < ev.length; ++k) inEvent[ev.start + k + ev.channel * dirty.frames()] = 1;
+    std::size_t outside = 0;
+    for (int c = 0; c < 2; ++c)
+        for (std::size_t i = 0; i < dirty.frames(); ++i)
+            if (!inEvent[i + c * dirty.frames()]) outside += out.channel(c)[i] != dirty.channel(c)[i];
+    CHECK(outside == 0);
+    INFO("engine: %zu crackle events, %.0f per second per channel, %llu samples modified", det.events.size(),
+         det.diagnostics["crackle_per_second"], static_cast<unsigned long long>(r->samplesModified));
+    CHECK(e.deserialize(e.serialize()).has_value());
+}
+
+// ---------------------------------------------------------------- pulses / thumps
+
+TEST(pulse_engine_finds_smooth_thumps_click_engine_misses) {
+    for (auto m : {lab::Material::HarmonicVoice, lab::Material::PluckedString, lab::Material::Mix}) {
+        const auto clean = lab::makeCleanStereo(m, kFs, 10.0, 51);
+        auto dirty = clean;
+        const auto truth = lab::injectPulses(dirty, lab::PulseSpec{}, 17);
+        dethump::DethumpEngine pe;
+        std::size_t evs = 0;
+        const auto out = runEngine(pe, dirty, &evs);
+        declick::DeclickEngine ce;
+        const auto outClick = runEngine(ce, dirty);
+        const double before = sqErr(dirty, clean);
+        const double redPulse = db(before / sqErr(out, clean));
+        const double redClick = db(before / sqErr(outClick, clean));
+        std::size_t hit = 0;
+        for (const auto& d : truth) {
+            const std::size_t mid = d.start + d.length / 2;
+            hit += out.channel(d.channel)[mid] != dirty.channel(d.channel)[mid];
+        }
+        const double rate = static_cast<double>(hit) / static_cast<double>(truth.size());
+        INFO("%-15s %zu half-sine thumps (6-64 samples, 0.05-0.4): pulse engine %.0f%% found, error down %.1f dB "
+             "(click engine alone: %.1f dB), %zu events",
+             name(m), truth.size(), 100.0 * rate, redPulse, redClick, evs);
+        // Measured 2026-12-12: voice 63% / 3.3 dB, plucks 60% / 3.3 dB. In the dense lab mix (voice + plucks + hi-hats)
+        // almost nothing is found: in the AR-whitened domain a smooth pulse only shows at its two kinks, and the mix's
+        // unpredictable part hides them. The gate there is "do no harm".
+        if (m == lab::Material::Mix) {
+            CHECK(redPulse > -0.5);
+        } else {
+            CHECK(rate > 0.5);
+            CHECK(redPulse > 2.5);
+            CHECK(redPulse > redClick + 2.0);
+        }
+    }
+}
+
+TEST(pulse_engine_leaves_clean_music_alone) {
+    for (auto m : {lab::Material::HarmonicVoice, lab::Material::PluckedString, lab::Material::HiHats, lab::Material::Mix}) {
+        const auto clean = lab::makeCleanStereo(m, kFs, 10.0, 53);
+        dethump::DethumpEngine pe;
+        std::size_t evs = 0;
+        (void)pe.configure(clean.sampleRate(), clean.channels());
+        const auto det = pe.detect(clean);
+        evs = det.events.size();
+        const auto out = runEngine(pe, clean);
+        const double change = db(sqErr(out, clean) / energy(clean));
+        // The lab voice switches notes every 0.6 s, and its formant weights and band-limit cut switch with them: a
+        // real step in the waveform (an audible tick). Events within 15 ms of a note change are those steps.
+        std::size_t outside = 0;
+        for (const auto& e : det.events) {
+            const double t = static_cast<double>(e.start) / kFs;
+            const double toNote = std::fabs(t - 0.6 * std::round(t / 0.6));
+            outside += toNote > 0.015;
+        }
+        INFO("%-15s clean 10 s: %zu events (%zu not at a lab note change), change energy %.1f dB re music", name(m), evs, outside, change);
+        CHECK(outside <= 2);
+        CHECK(change < -50.0);
+    }
+}
+
+TEST(pulse_engine_contract) {
+    dethump::DethumpEngine e;
+    const auto clean = lab::makeCleanStereo(lab::Material::Mix, kFs, 2.0, 5);
+    CHECK(e.configure(kFs, 2).has_value());
+    auto det = e.detect(clean);
+    AudioBuffer out;
+    CHECK(e.process(clean, det, out).has_value());
+    CHECK(sqErr(out, clean) == 0.0); // bypassed by default
+    CHECK(!e.setParameter("ar_order", 3.0).has_value());
+    CHECK(e.deserialize(e.serialize()).has_value());
+    const auto cfg = dethump::configForRate(96000.0);
+    CHECK(cfg.lengths.back() == 139); // 64 samples at 44.1 kHz = 1.45 ms, scaled to 96 kHz
+}
+
+TEST(pulse_engine_protects_rolls) {
+    // A regular train of short smooth bursts (a roll: 12 hits, 40 ms apart) on quiet voice must not be repaired,
+    // while an isolated pulse of the same shape elsewhere is.
+    auto audio = lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 3.0, 61);
+    auto add = [&](std::size_t at, double amp) {
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t k = 0; k < 24; ++k) audio.channel(c)[at + k] += amp * std::sin(std::numbers::pi * (static_cast<double>(k) + 0.5) / 24.0);
+    };
+    for (int i = 0; i < 12; ++i) add(static_cast<std::size_t>(0.95 * kFs) + static_cast<std::size_t>(i) * 1920, 0.3);
+    add(static_cast<std::size_t>(2.31 * kFs), 0.3);
+    dethump::DethumpEngine e;
+    (void)e.configure(kFs, 2);
+    const auto det = e.detect(audio);
+    std::size_t prot = 0, pulses = 0, isolated = 0;
+    for (const auto& ev : det.events) {
+        prot += ev.kind == "protected-transient";
+        pulses += ev.kind == "pulse";
+        const double t = static_cast<double>(ev.start) / kFs;
+        if (ev.kind == "pulse" && t > 2.3 && t < 2.32) ++isolated;
+        if (ev.kind == "pulse") CHECK(!(t > 0.94 && t < 1.42)); // nothing inside the roll is repaired
+    }
+    INFO("roll of 12: %zu events protected; isolated pulse found on %zu channel(s); %zu repairable events", prot, isolated, pulses);
+    CHECK(prot >= 12);
+    CHECK(isolated == 2);
+}
+
+// Real Suno regressions ("FUCK YOUR INDUSTRY", excerpts stored unmodified in tests/data/real_suno/).
+TEST(real_suno_clean_roll_untouched_by_crackle_and_pulse_engines) {
+    auto w = readWav(std::string(CW_TEST_DATA_DIR) + "/real_suno/fyi_roll_clean_7.0-9.0s.wav");
+    CHECK(w.has_value());
+    if (!w) return;
+    const AudioBuffer& in = w->audio;
+    const double fs = in.sampleRate();
+    // the producer judged 7.9-8.4 s CLEAN: neither engine may change a sample there
+    const auto r0 = static_cast<std::size_t>((7.85 - 7.0) * fs), r1 = static_cast<std::size_t>((8.45 - 7.0) * fs);
+    dethump::DethumpEngine pe;
+    std::size_t pulseEvents = 0;
+    const auto outP = runEngine(pe, in, &pulseEvents);
+    decrackle::DecrackleEngine ce;
+    std::size_t crackleEvents = 0;
+    const auto outC = runEngine(ce, in, &crackleEvents);
+    std::size_t changedP = 0, changedC = 0;
+    for (int c = 0; c < in.channels(); ++c)
+        for (std::size_t i = r0; i < r1; ++i) {
+            changedP += outP.channel(c)[i] != in.channel(c)[i];
+            changedC += outC.channel(c)[i] != in.channel(c)[i];
+        }
+    INFO("clean roll 7.85-8.45 s: pulse engine %zu events in excerpt, %zu samples changed in the roll; crackle engine %zu events, %zu changed",
+         pulseEvents, changedP, crackleEvents, changedC);
+    CHECK(changedP == 0);
+    CHECK(changedC == 0);
+}
+
+TEST(real_suno_glitch_153s_reported_by_crackle_engine) {
+    // 153.3-154.2 s was first judged CORRUPTED by the producer (Artifact Genome HEM-AG-0001 region), later judged
+    // not worth repairing. The crackle engine must find it, and (being stereo-coincident and dense) report it as
+    // protected, consistent with the report-only decision for HEM-AG-0001.
+    auto w = readWav(std::string(CW_TEST_DATA_DIR) + "/real_suno/fyi_zc_tick_glitch_152.5-155.0s.wav");
+    CHECK(w.has_value());
+    if (!w) return;
+    decrackle::DecrackleEngine ce;
+    (void)ce.configure(w->audio.sampleRate(), w->audio.channels());
+    const auto det = ce.detect(w->audio);
+    std::size_t inGlitch = 0, repairable = 0;
+    for (const auto& e : det.events) {
+        const double t = 152.5 + static_cast<double>(e.start) / w->audio.sampleRate();
+        inGlitch += t >= 153.3 && t <= 154.2;
+        repairable += e.kind == "crackle";
+    }
+    INFO("crackle engine on 152.5-155 s: %zu events, %zu inside the corrupted 153.3-154.2 s, %zu left repairable",
+         det.events.size(), inGlitch, repairable);
+    CHECK(inGlitch >= 10);
+    CHECK(inGlitch * 2 >= det.events.size()); // most of what it finds is in the corrupted part
+    CHECK(repairable * 4 <= det.events.size());
+}
+
+TEST(crackle_independent_per_channel_is_not_protected) {
+    const auto clean = lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 4.0, 71);
+    auto dirty = clean;
+    lab::CrackleSpec spec;
+    spec.perSecond = 200.0;
+    (void)lab::injectCrackle(dirty, spec, 72);
+    decrackle::DecrackleEngine ce;
+    (void)ce.configure(kFs, 2);
+    const auto det = ce.detect(dirty);
+    std::size_t prot = 0;
+    for (const auto& e : det.events) prot += e.kind == "protected-transient";
+    INFO("independent crackle: %zu events, %zu protected", det.events.size(), prot);
+    CHECK(prot * 10 <= det.events.size());
+}

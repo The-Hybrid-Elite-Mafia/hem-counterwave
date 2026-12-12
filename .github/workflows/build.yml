@@ -63,7 +63,7 @@ jobs:
           path: studio_smoke.ppm
       - name: Sanitizer build (ASan + UBSan)
         run: |
-          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCW_ENABLE_SANITIZERS=ON
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCW_ENABLE_SANITIZERS=ON
           cmake --build build-asan
           ./build-asan/counterwave_tests
           ./build-asan/studio_tests

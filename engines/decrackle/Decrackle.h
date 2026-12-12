@@ -1,0 +1,90 @@
+#pragma once
+// HEM CounterWave Decrackle: removal of dense crackle (many tiny clicks, 1-6 samples each, often hundreds per second).
+//
+// Why a separate engine: the click detector (engines/declick) is tuned for sparse, loud events. Its threshold
+// (8 robust sigmas) and per-event padding make it miss crackle, which is quiet, frequent and short.
+//
+// Method (iterative AR scheme after Vaseghi & Rayner 1990 and Godsill & Rayner 1998, ch. 5, adapted for density):
+//  1. Per channel, blocks of ~46 ms with margins. Fit a Burg AR(p) model to each window, excluding samples
+//     already marked as crackle (so crackle cannot bias the model it is detected against).
+//  2. Forward and backward prediction errors ef, eb. Each is scaled by a LOCAL robust sigma: 1.4826 x median |e|,
+//     the largest of the median around the sample, just before it and just after it (~11 ms each). Medians are not
+//     inflated by crackle (which marks well under half the samples); they rise inside noisy music (hi-hats, breath),
+//     and the louder side protects the onset of a pluck or a hit.
+//  3. Candidate samples: min(|ef|/sf, |eb|/sb) > K. Candidates are grouped into runs (gaps <= 2 merge). Runs longer
+//     than maxRun samples are not crackle (they are clicks or music) and are left alone.
+//  4. Steps 1-3 repeat (passes), each refit excluding everything marked so far.
+//  5. Blocks where more than maxDensity of the samples would be marked are abstained (left untouched): at that
+//     density the "crackle" is more likely music the AR model cannot describe.
+//  6. Burst protection (engine level): a dense burst (>= 8 events, gaps <= 100 ms) that is mostly stereo-coincident
+//     (within 0.3 ms) is a roll or strum, reported as "protected-transient" and never repaired.
+//  7. Repair: joint least-squares AR interpolation (LSAR, Janssen et al. 1986) of ALL marked samples of a window
+//     at once, so neighbouring crackles do not corrupt each other's context. Every unmarked sample is returned
+//     bit-identical.
+#include "core/audio/AudioBuffer.h"
+#include "core/engine/Engine.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <string>
+#include <vector>
+
+namespace cw::decrackle {
+
+struct CrackleConfig {
+    double thresholdK = 5.0;          // local robust-sigma multiples
+    std::size_t arOrder = 48;
+    std::size_t blockSamples = 2048;
+    std::size_t localSamples = 1024;  // span of the local median scale
+    std::size_t maxRun = 6;           // longest crackle run (samples); longer is left to the click engine
+    double maxDensity = 0.10;         // abstain from a block when more than this share of samples are crackle candidates
+    int passes = 3;
+    std::size_t padSamples = 0;       // extra samples on each side of a detected run (hysteresis already follows the tail)
+    double minEventPeak = 0.0003;     // -70 dBFS: crackle on samples quieter than this is not reported
+};
+
+struct ChannelCrackle {
+    std::vector<unsigned char> mask;  // 1 = repaired sample
+    std::size_t runs = 0;             // crackle events (runs of marked samples)
+    std::size_t samplesMarked = 0;
+    std::size_t blocksAbstained = 0;
+    std::size_t blocks = 0;
+};
+
+// Detection only (the mask of what would be repaired).
+ChannelCrackle detectCrackle(const std::vector<double>& x, const CrackleConfig& cfg);
+// Detection + repair. 'out' gets x with every marked sample replaced by its joint LSAR estimate.
+ChannelCrackle decrackleChannel(const std::vector<double>& x, const CrackleConfig& cfg, std::vector<double>& out);
+
+// Joint LSAR: estimates every masked sample of x[w0, w1) from the unmasked ones with AR coefficients a.
+// Masked samples closer than p to the window edges are left as they are. Returns false if the solve failed.
+bool jointLsar(std::vector<double>& x, const std::vector<unsigned char>& mask, std::size_t w0, std::size_t w1,
+               const std::vector<double>& a);
+
+class DecrackleEngine final : public IEngine {
+public:
+    DecrackleEngine();
+    EngineCapabilities capabilities() const override;
+    std::expected<void, std::string> configure(double sampleRateHz, int channels) override;
+    std::expected<void, std::string> setParameter(const std::string& id, double value) override;
+    std::expected<double, std::string> parameter(const std::string& id) const override;
+    bool bypassed() const override { return bypassed_; }
+    void setBypassed(bool b) override { bypassed_ = b; }
+    DetectionResult detect(const AudioBuffer& in) const override;
+    std::expected<ProcessReport, std::string> process(const AudioBuffer& in, const DetectionResult& approved,
+                                                      AudioBuffer& out) const override;
+    std::size_t latencySamples() const override { return 0; }
+    void reset() override;
+    std::string serialize() const override;
+    std::expected<void, std::string> deserialize(const std::string& state) override;
+    CrackleConfig config() const;
+
+private:
+    ParameterSet params_;
+    bool bypassed_ = true; // zero-state rule
+    double sampleRate_ = 44100.0;
+    int channels_ = 0;
+};
+
+} // namespace cw::decrackle
