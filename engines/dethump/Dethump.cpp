@@ -1,0 +1,396 @@
+#include "engines/dethump/Dethump.h"
+
+#include "core/numerics/AutoRegressive.h"
+#include "engines/declick/ArInterpolators.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <span>
+
+namespace cw::dethump {
+
+PulseConfig configForRate(double sampleRate) {
+    PulseConfig c;
+    const double s = sampleRate > 0 ? sampleRate / 44100.0 : 1.0;
+    for (auto& L : c.lengths) L = std::max<std::size_t>(2, static_cast<std::size_t>(std::lround(static_cast<double>(L) * s)));
+    c.blockSamples = std::max<std::size_t>(8 * c.arOrder, static_cast<std::size_t>(2048.0 * s));
+    return c;
+}
+
+namespace {
+
+std::vector<double> halfSine(std::size_t L) {
+    std::vector<double> d(L);
+    for (std::size_t i = 0; i < L; ++i) d[i] = std::sin(std::numbers::pi * (static_cast<double>(i) + 0.5) / static_cast<double>(L));
+    return d;
+}
+
+double robustSigma(const std::vector<double>& e, std::size_t from, std::size_t to) {
+    std::vector<double> m;
+    for (std::size_t i = from; i < to; ++i) m.push_back(std::fabs(e[i]));
+    if (m.empty()) return 0.0;
+    auto mid = m.begin() + static_cast<std::ptrdiff_t>(m.size() / 2);
+    std::nth_element(m.begin(), mid, m.end());
+    return 1.4826 * *mid;
+}
+
+} // namespace
+
+namespace {
+std::vector<PulseEvent> detectCore(const std::vector<double>& x, const std::vector<std::size_t>& lengths, std::size_t refineMax,
+                                   const PulseConfig& cfg) {
+    const std::size_t N = x.size(), p = cfg.arOrder;
+    const std::size_t Lmax = std::max(refineMax, *std::max_element(lengths.begin(), lengths.end()));
+    // refinement grid: every length from 3 to refineMax. In the whitened domain a smooth pulse's evidence sits in
+    // its onset and end kinks, so the length has to be exact for both kinks to line up (measured: a 10% length
+    // error loses most of the second kink).
+    std::vector<std::size_t> grid;
+    for (std::size_t L = 3; L <= refineMax; ++L) grid.push_back(L);
+    const std::size_t width = std::max<std::size_t>(2 * p, 64);
+    const std::size_t margin = 2 * p + Lmax + width;
+    std::vector<std::vector<double>> shapes;
+    for (auto L : lengths) shapes.push_back(halfSine(L));
+
+    std::vector<unsigned char> flagged(N, 0);
+    std::vector<PulseEvent> events;
+    std::vector<double> e, pre, best, bestAmp;
+    std::vector<std::size_t> bestL;
+    for (std::size_t b0 = 0; b0 < N; b0 += cfg.blockSamples) {
+        const std::size_t b1 = std::min(N, b0 + cfg.blockSamples);
+        const std::size_t w0 = b0 >= margin ? b0 - margin : 0, w1 = std::min(N, b1 + margin);
+        const std::size_t len = w1 - w0;
+        if (len < 4 * p + Lmax) continue;
+        std::span<const double> win(x.data() + w0, len);
+        double energy = 0.0;
+        for (double v : win) energy += v * v;
+        if (!(energy > 1e-20 * static_cast<double>(len))) continue;
+
+        std::vector<PulseEvent> blockEvents;
+        for (int pass = 0; pass < cfg.passes; ++pass) {
+            std::vector<std::span<const double>> segs;
+            std::size_t run = 0;
+            for (std::size_t i = 0; i <= len; ++i)
+                if (i == len || flagged[w0 + i]) { if (i > run) segs.emplace_back(win.data() + run, i - run); run = i + 1; }
+            auto model = ar::burg(segs, p);
+            if (!model.ok) break;
+            e.assign(len, 0.0);
+            ar::forwardError(win, model.a, e);
+            const double sg = robustSigma(e, p, len);
+            if (!(sg > 0.0)) break;
+            pre.assign(len + 1, 0.0);
+            for (std::size_t i = 0; i < len; ++i) pre[i + 1] = pre[i] + std::fabs(e[i]);
+            auto meanAbs = [&](std::size_t lo, std::size_t hi) { return hi > lo ? (pre[hi] - pre[lo]) / static_cast<double>(hi - lo) : 0.0; };
+
+            best.assign(len, 0.0);
+            bestAmp.assign(len, 0.0);
+            bestL.assign(len, 0);
+            const std::size_t c0 = b0 - w0, c1 = b1 - w0;
+            for (std::size_t si = 0; si < shapes.size(); ++si) {
+                const auto& d = shapes[si];
+                const std::size_t L = d.size();
+                // whitened template h = a * d (full convolution, length L + p)
+                std::vector<double> h(L + p, 0.0);
+                for (std::size_t k = 0; k <= p; ++k)
+                    for (std::size_t j = 0; j < L; ++j) h[k + j] += model.a[k] * d[j];
+                double hn = 0.0;
+                for (double v : h) hn += v * v;
+                hn = std::sqrt(hn);
+                if (!(hn > 0.0)) continue;
+                for (std::size_t t = std::max(c0, p); t < c1 && t + L + p <= len; ++t) {
+                    // file edges: one-sided evidence only, not scored
+                    if ((w0 == 0 && t < 2 * p) || (w1 == N && t + L + 2 * p >= len)) continue;
+                    double acc = 0.0;
+                    for (std::size_t k = 0; k < h.size(); ++k) acc += e[t + k] * h[k];
+                    // local scale: larger of the two sides around the pulse's footprint in e
+                    const std::size_t lhi = t > p / 2 ? t - p / 2 : 0;
+                    const std::size_t llo = lhi > width ? lhi - width : 0;
+                    const std::size_t rlo = std::min(len, t + L + p + p / 2), rhi = std::min(len, rlo + width);
+                    const double side = cfg.sideWeight * 1.2533 * std::max(meanAbs(llo, lhi), meanAbs(rlo, rhi));
+                    const double sigma = std::max(sg, side);
+                    const double z = std::fabs(acc) / (sigma * hn);
+                    if (z > best[t]) { best[t] = z; bestL[t] = L; bestAmp[t] = acc / (hn * hn); }
+                }
+            }
+            // local maxima above threshold, non-max suppression over each pulse's span
+            std::vector<std::size_t> cand;
+            for (std::size_t t = c0; t < c1; ++t)
+                if (best[t] > cfg.thresholdK) cand.push_back(t);
+            std::sort(cand.begin(), cand.end(), [&](std::size_t a, std::size_t b) { return best[a] > best[b]; });
+            std::vector<unsigned char> taken(len, 0);
+            bool added = false;
+            for (std::size_t t0 : cand) {
+                if (taken[t0]) continue;
+                // Refine the extent: a detection often fires on the pulse's onset or end kink with a short template.
+                // Search start offsets around it and the fine length grid for the best whitened least-squares fit,
+                // so the event covers the whole pulse (leftover pulse edges would stay in the LSAR context).
+                std::size_t t = t0, L = bestL[t0];
+                double bestFit = -1.0, amp = bestAmp[t0];
+                const std::size_t reach = std::max<std::size_t>(8, refineMax);
+                for (std::size_t Lg : grid) {
+                    const auto d = halfSine(Lg);
+                    std::vector<double> h(Lg + p, 0.0);
+                    for (std::size_t k = 0; k <= p; ++k)
+                        for (std::size_t j = 0; j < Lg; ++j) h[k + j] += model.a[k] * d[j];
+                    double hn2 = 0.0;
+                    for (double v : h) hn2 += v * v;
+                    if (!(hn2 > 0.0)) continue;
+                    const std::size_t s0 = t0 > reach ? t0 - reach : 0;
+                    for (std::size_t ts = std::max(s0, p); ts <= t0 + 8 && ts + h.size() <= len; ++ts) {
+                        double acc = 0.0;
+                        for (std::size_t k = 0; k < h.size(); ++k) acc += e[ts + k] * h[k];
+                        // the candidate must reach the detection point (give or take a few samples)
+                        if (ts + Lg + 8 < t0) continue;
+                        const double fit = acc * acc / hn2;
+                        if (fit > bestFit) { bestFit = fit; t = ts; L = Lg; amp = acc / hn2; }
+                    }
+                }
+                bool clash = false;
+                for (std::size_t k = t; k < std::min(len, t + L) && !clash; ++k) clash = taken[k] != 0;
+                if (clash) continue;
+                for (std::size_t k = (t > 2 ? t - 2 : 0); k < std::min(len, t + L + 2); ++k) taken[k] = 1;
+                const std::size_t gs = w0 + t, ge = std::min(N, gs + L);
+                double pk = 0.0;
+                for (std::size_t k = gs; k < ge; ++k) pk = std::max(pk, std::fabs(x[k]));
+                if (pk < cfg.minEventPeak) continue;
+                bool dup = false;
+                for (const auto& ev : blockEvents) dup = dup || (gs < ev.start + ev.length && ev.start < ge);
+                if (dup) continue;
+                const std::size_t ext = cfg.padSamples + L / 8;
+                PulseEvent ev;
+                ev.start = gs >= ext ? gs - ext : 0;
+                ev.length = std::min(N, ge + ext) - ev.start;
+                ev.templateLength = L;
+                ev.score = best[t0];
+                ev.amplitude = amp;
+                blockEvents.push_back(ev);
+                for (std::size_t k = ev.start; k < ev.start + ev.length; ++k) flagged[k] = 1;
+                added = true;
+            }
+            if (!added) break;
+        }
+        events.insert(events.end(), blockEvents.begin(), blockEvents.end());
+    }
+    std::sort(events.begin(), events.end(), [](const PulseEvent& a, const PulseEvent& b) { return a.start < b.start; });
+    // merge overlaps across block borders
+    std::vector<PulseEvent> merged;
+    for (const auto& ev : events) {
+        if (!merged.empty() && ev.start <= merged.back().start + merged.back().length) {
+            auto& m = merged.back();
+            const std::size_t end = std::max(m.start + m.length, ev.start + ev.length);
+            m.length = end - m.start;
+            if (ev.score > m.score) { m.score = ev.score; m.templateLength = ev.templateLength; m.amplitude = ev.amplitude; }
+        } else {
+            merged.push_back(ev);
+        }
+    }
+    return merged;
+}
+
+// Zero-phase windowed-sinc low-pass + decimation by D (output sample k = input sample k*D).
+std::vector<double> decimate(const std::vector<double>& x, std::size_t D) {
+    const int half = static_cast<int>(12 * D);
+    const double fc = 0.8 * 0.5 / static_cast<double>(D); // cycles per input sample
+    std::vector<double> h(static_cast<std::size_t>(2 * half + 1));
+    double sum = 0.0;
+    for (int k = -half; k <= half; ++k) {
+        const double t = static_cast<double>(k);
+        const double sinc = k == 0 ? 2.0 * fc : std::sin(2.0 * std::numbers::pi * fc * t) / (std::numbers::pi * t);
+        const double w = 0.42 + 0.5 * std::cos(std::numbers::pi * t / (half + 1)) + 0.08 * std::cos(2.0 * std::numbers::pi * t / (half + 1));
+        h[static_cast<std::size_t>(k + half)] = sinc * w;
+        sum += sinc * w;
+    }
+    for (auto& v : h) v /= sum;
+    const std::size_t n = x.size() / D;
+    std::vector<double> y(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto c = static_cast<long long>(i * D);
+        double acc = 0.0;
+        for (int k = -half; k <= half; ++k) {
+            const long long j = c + k;
+            if (j >= 0 && j < static_cast<long long>(x.size())) acc += h[static_cast<std::size_t>(k + half)] * x[static_cast<std::size_t>(j)];
+        }
+        y[i] = acc;
+    }
+    return y;
+}
+} // namespace
+
+// Two rates: short templates on the full-rate signal; long templates on a 4x decimated low-pass copy, where the
+// broadband part of the music (hi-hats, breath, cymbals) that hides a smooth pulse is filtered away.
+std::vector<PulseEvent> detectPulses(const std::vector<double>& x, const PulseConfig& cfg) {
+    constexpr std::size_t D = 4;
+    std::vector<std::size_t> shortL, longL;
+    for (auto L : cfg.lengths) (L >= 4 * D ? longL : shortL).push_back(L);
+    std::vector<PulseEvent> all;
+    const std::size_t Lall = *std::max_element(cfg.lengths.begin(), cfg.lengths.end());
+    const std::size_t refineFull = Lall + Lall / 2;
+    if (!shortL.empty()) all = detectCore(x, shortL, refineFull, cfg);
+    if (!longL.empty() && x.size() > 64 * D) {
+        const auto y = decimate(x, D);
+        std::vector<std::size_t> lens;
+        for (auto L : longL) lens.push_back(L / D);
+        PulseConfig dc = cfg;
+        dc.blockSamples = std::max<std::size_t>(8 * cfg.arOrder, cfg.blockSamples / D * 2);
+        dc.padSamples = 1;
+        for (auto e : detectCore(y, lens, refineFull / D, dc)) {
+            e.start *= D;
+            e.length = std::min(x.size() - std::min(x.size(), e.start), e.length * D);
+            e.templateLength *= D;
+            // the pulse amplitude check of detectCore ran on the filtered copy; re-check on the real signal
+            double pk = 0.0;
+            for (std::size_t k = e.start; k < e.start + e.length; ++k) pk = std::max(pk, std::fabs(x[k]));
+            if (pk >= cfg.minEventPeak && e.length > 0) all.push_back(e);
+        }
+    }
+    std::sort(all.begin(), all.end(), [](const PulseEvent& a, const PulseEvent& b) { return a.start < b.start; });
+    std::vector<PulseEvent> merged;
+    for (const auto& ev : all) {
+        if (!merged.empty() && ev.start <= merged.back().start + merged.back().length) {
+            auto& m = merged.back();
+            const std::size_t end = std::max(m.start + m.length, ev.start + ev.length);
+            m.length = end - m.start;
+            if (ev.score > m.score) { m.score = ev.score; m.templateLength = ev.templateLength; m.amplitude = ev.amplitude; }
+        } else {
+            merged.push_back(ev);
+        }
+    }
+    return merged;
+}
+
+// ------------------------------------------------------------------ engine wrapper
+
+namespace {
+std::vector<ParameterSpec> makeSpecs() {
+    return {
+        {"strength", "Correction strength", Unit::Percent, 0.0, 100.0, 0.0,
+         "Weight w of the correction y = x + w(s_hat - x). 0% leaves audio bit-identical."},
+        {"sensitivity_k", "Detection threshold", Unit::Ratio, 4.0, 60.0, 12.0,
+         "Matched-filter statistic a pulse must exceed (higher = fewer detections)."},
+        {"ar_order", "AR model order", Unit::Count, 8.0, 96.0, 32.0, "Order p of the autoregressive model."},
+        {"context_ms", "AR context per side", Unit::Milliseconds, 2.0, 100.0, 12.0,
+         "Clean audio used on each side of a pulse to estimate the AR model for the repair."},
+    };
+}
+} // namespace
+
+DethumpEngine::DethumpEngine() : params_(makeSpecs()) {}
+
+EngineCapabilities DethumpEngine::capabilities() const {
+    EngineCapabilities c;
+    c.id = "cw.dethump";
+    c.name = "CounterWave Pulse / Thump";
+    c.version = "0.1.0";
+    c.algorithm = "Matched-filter GLRT for half-sine pulse templates in the Burg AR-whitened domain with two-sided local "
+                  "scaling; LSAR (Janssen 1986) reconstruction of each pulse region";
+    c.modifiesAudio = true;
+    c.estimatesMissingData = true;
+    c.parameters = params_.specs();
+    return c;
+}
+
+std::expected<void, std::string> DethumpEngine::configure(double sr, int ch) {
+    if (!(sr >= 8000.0 && sr <= 768000.0)) return std::unexpected("unsupported sample rate");
+    if (ch < 1 || ch > 64) return std::unexpected("unsupported channel count");
+    sampleRate_ = sr;
+    channels_ = ch;
+    return {};
+}
+std::expected<void, std::string> DethumpEngine::setParameter(const std::string& id, double v) {
+    if (id == "ar_order" && v != std::floor(v)) return std::unexpected("parameter 'ar_order' must be a whole number");
+    return params_.set(id, v);
+}
+std::expected<double, std::string> DethumpEngine::parameter(const std::string& id) const { return params_.get(id); }
+void DethumpEngine::reset() { params_.resetToNeutral(); bypassed_ = true; }
+std::string DethumpEngine::serialize() const { return params_.serialize(); }
+std::expected<void, std::string> DethumpEngine::deserialize(const std::string& s) { return params_.deserialize(s); }
+
+PulseConfig DethumpEngine::config() const {
+    PulseConfig c = configForRate(sampleRate_);
+    c.thresholdK = params_.at("sensitivity_k");
+    c.arOrder = static_cast<std::size_t>(params_.at("ar_order"));
+    c.blockSamples = std::max(c.blockSamples, 8 * c.arOrder);
+    return c;
+}
+
+DetectionResult DethumpEngine::detect(const AudioBuffer& in) const {
+    DetectionResult r;
+    r.engineId = "cw.dethump";
+    const auto cfg = config();
+    for (int c = 0; c < in.channels(); ++c)
+        for (const auto& p : detectPulses(in.channel(c), cfg)) {
+            DetectedEvent ev;
+            ev.channel = c;
+            ev.start = p.start;
+            ev.length = p.length;
+            ev.peakScore = p.score;
+            ev.confidence = std::clamp(1.0 - cfg.thresholdK / p.score, 0.0, 1.0);
+            ev.kind = "pulse";
+            r.events.push_back(ev);
+        }
+    // Roll protection: real thumps and pops are isolated. Five or more pulse events of one channel within 0.5 s are a
+    // musical pattern (a hi-hat or snare roll, a fast picked figure). Found on a real Suno song on 2026-12-12: the
+    // producer's clean 7.9-8.4 s roll in "FUCK YOUR INDUSTRY" fired 20 pulse events. Such clusters are reported as
+    // "protected-transient" and never repaired.
+    const auto win = static_cast<std::size_t>(0.5 * in.sampleRate());
+    std::size_t protectedCount = 0;
+    for (int c = 0; c < in.channels(); ++c) {
+        std::vector<std::size_t> idx;
+        for (std::size_t i = 0; i < r.events.size(); ++i) if (r.events[i].channel == c) idx.push_back(i);
+        std::vector<unsigned char> prot(idx.size(), 0);
+        std::size_t lo = 0;
+        for (std::size_t hi = 0; hi < idx.size(); ++hi) {
+            while (r.events[idx[hi]].start > r.events[idx[lo]].start + win) ++lo;
+            if (hi - lo + 1 >= 5) for (std::size_t k = lo; k <= hi; ++k) prot[k] = 1;
+        }
+        for (std::size_t k = 0; k < idx.size(); ++k)
+            if (prot[k]) { r.events[idx[k]].kind = "protected-transient"; ++protectedCount; }
+    }
+    r.diagnostics["pulse_events"] = static_cast<double>(r.events.size() - protectedCount);
+    r.diagnostics["protected_transients"] = static_cast<double>(protectedCount);
+    return r;
+}
+
+std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+                                                                 AudioBuffer& out) const {
+    out = in;
+    ProcessReport rep;
+    const double w = params_.at("strength") / 100.0;
+    if (bypassed_ || w == 0.0) { rep.notes.push_back("bypassed: output is bit-identical to input"); return rep; }
+    const std::size_t p = static_cast<std::size_t>(params_.at("ar_order"));
+    const std::size_t ctx = std::max<std::size_t>(4 * p, toSamples(Milliseconds{params_.at("context_ms")}, Hertz{sampleRate_}));
+    for (int c = 0; c < in.channels(); ++c) {
+        const auto& x = in.channel(c);
+        std::vector<unsigned char> mask(x.size(), 0);
+        for (const auto& e : approved.events)
+            if (e.channel == c && e.kind == "pulse")
+                for (std::size_t k = e.start; k < std::min(x.size(), e.start + e.length); ++k) mask[k] = 1;
+        auto& y = out.channel(c);
+        for (const auto& e : approved.events) {
+            if (e.channel != c || e.kind != "pulse") continue;
+            declick::GapRequest req;
+            req.start = e.start;
+            req.length = e.length;
+            req.arOrder = p;
+            req.contextSamples = ctx;
+            auto g = declick::reconstructGap(x, mask, req, declick::Method::Lsar);
+            if (!g.ok) { ++rep.eventsSkipped; rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": " + g.failureReason); continue; }
+            // Plausibility: the estimate must stay within the level of the surrounding music. Long gaps in bright,
+            // unpredictable passages can make LSAR overshoot; then the pulse is left alone rather than made worse.
+            double around = 0.0, est = 0.0;
+            const std::size_t lo = e.start > e.length ? e.start - e.length : 0, hi = std::min(x.size(), e.start + 2 * e.length);
+            for (std::size_t k = lo; k < hi; ++k) if (k < e.start || k >= e.start + e.length) around = std::max(around, std::fabs(x[k]));
+            for (double v : g.estimate) est = std::max(est, std::fabs(v));
+            if (!(est <= 1.5 * around + 1e-6)) { ++rep.eventsSkipped; rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": estimate implausible"); continue; }
+            for (std::size_t k = 0; k < e.length; ++k) {
+                const double v = x[e.start + k] + w * (g.estimate[k] - x[e.start + k]);
+                if (v != y[e.start + k]) { y[e.start + k] = v; ++rep.samplesModified; }
+            }
+            rep.samplesEstimated += e.length;
+            ++rep.eventsRepaired;
+        }
+    }
+    return rep;
+}
+
+} // namespace cw::dethump
