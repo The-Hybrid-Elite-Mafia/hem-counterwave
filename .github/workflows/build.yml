@@ -23,11 +23,18 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Check the programs need no Visual C++ Redistributable
+        shell: pwsh
+        run: |
+          foreach ($exe in "build/HEM_CounterWave_Studio.exe", "build/counterwave_cli.exe") {
+            $deps = dumpbin /dependents $exe | Out-String
+            if ($deps -match "VCRUNTIME|MSVCP") { Write-Error "$exe depends on the VC++ runtime DLLs"; exit 1 }
+          }
       - name: Package Windows x64 binaries
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force pkg | Out-Null
-          Copy-Item build/counterwave_cli.exe, build/counterwave_tests.exe pkg/
+          Copy-Item build/HEM_CounterWave_Studio.exe, build/counterwave_cli.exe, build/counterwave_tests.exe, build/studio_tests.exe pkg/
           Copy-Item README.md, docs/STATUS.md, tools/GENTLE_CLEAN.bat, tools/DEEP_CLEAN.bat pkg/
           Compress-Archive -Path pkg/* -DestinationPath HEM_CounterWave_windows_x64.zip
       - uses: actions/upload-artifact@v4
@@ -39,12 +46,24 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build python3-numpy python3-scipy
+      - run: >
+          sudo apt-get update && sudo apt-get install -y ninja-build python3-numpy python3-scipy
+          libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libgl1-mesa-dri xvfb
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: Studio window smoke test (software OpenGL, silent audio)
+        run: |
+          xvfb-run -a -s "-screen 0 1600x940x24" ./build/HEM_CounterWave_Studio --open tests/data/studio/tone_440_660.wav \
+            --null-audio --wait-renders --select 2 --play --frames 10 --size 1600 940 --screenshot studio_smoke.ppm
+          test -s studio_smoke.ppm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio_smoke_screenshot
+          path: studio_smoke.ppm
       - name: Sanitizer build (ASan + UBSan)
         run: |
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCW_ENABLE_SANITIZERS=ON
           cmake --build build-asan
           ./build-asan/counterwave_tests
+          ./build-asan/studio_tests

@@ -1,8 +1,18 @@
 # HEM CounterWave — Omega Continuum
-**Hybrid Elite Mafia Audio Sciences** · core version 0.1.0 (first build pass: Phases F, G, H foundation)
+**Hybrid Elite Mafia Audio Sciences** · version 0.2.0 (Phases F, G, H foundation + Continuum auto-chain + first studio window)
 
-A standalone C++23 audio restoration lab for AI-generated music. This first pass gives you the
-real engine core and a command-line tool. The HEM desktop interface comes in a later phase.
+A standalone C++23 audio restoration lab for AI-generated music: the engine core, a command-line tool and
+**HEM CounterWave Studio**, the desktop window.
+
+## HEM CounterWave Studio (Windows: `HEM_CounterWave_Studio.exe`)
+1. Double-click the program, then drop a song (WAV, FLAC or MP3) onto the window, or press **OPEN SONG**.
+2. **Gentle Clean** and then **Deep Clean** render by themselves in the background (about a minute each for a
+   4-minute song). Press **SPACE** to listen to the original meanwhile.
+3. Press **1** BEFORE, **2** GENTLE, **3** DEEP to switch at the same spot in the song (click-free 10 ms crossfade).
+   **4** and **5** play only what each preset removed; the *Removed boost* slider makes that louder to hear.
+4. Shift-drag over the waveform to loop a section (**L** toggles the loop). Mouse wheel zooms, double-click shows the whole song.
+5. **SAVE FILES** writes `<song>_GENTLE_CLEAN.wav` (or DEEP), the `_DIFFERENCE.wav` file and the report next to the
+   song, exactly like the .bat tools. The original is never changed. Nothing goes online.
 
 ## What works today (built and tested)
 - **Lossless WAV in/out**: 16-bit, 24-bit, 32-bit integer and 32/64-bit float, 44.1–192 kHz, mono or stereo.
