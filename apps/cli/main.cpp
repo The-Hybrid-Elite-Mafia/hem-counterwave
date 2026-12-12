@@ -11,6 +11,8 @@
 #include "engines/clean/AutoChain.h"
 #include "engines/decrackle/Decrackle.h"
 #include "engines/air/Air.h"
+#include "engines/hum/HumNull.h"
+#include "engines/warble/Warble.h"
 #include "engines/declip/Declip.h"
 #include "engines/stereo/StereoPhase.h"
 #include "engines/defizz/Defizz.h"
@@ -49,6 +51,8 @@ int usage() {
         "  counterwave_cli declip    <in.wav> [<out.wav>] [--difference removed.wav]   (hard clipping, A-SPADE)\n"
         "  counterwave_cli stereo    <in.wav> [<out.wav>]   (polarity, channel delay, out-of-phase bass; width, mono loss)\n"
         "  counterwave_cli air       <in.wav> [<out.wav>] [--difference removed.wav] [--set level_db=-24-0]\n"
+        "  counterwave_cli hum       <in.wav> [<out.wav>] [--difference removed.wav]   (mains hum family, steady whines)\n"
+        "  counterwave_cli warble    <in.wav> [<out.wav>] [--difference removed.wav] [--set threshold_cents=0.5-20]\n"
         "'air' measures a hard treble cutoff (encoder low-pass). With an output it adds a SYNTHESISED high band above\n"
         "the cutoff (copied and tilted from the octave below; not recovered original audio). The difference file then\n"
         "holds minus the added band.\n"
@@ -56,6 +60,9 @@ int usage() {
         "tiny clicks; dethump: smooth pops and short thumps the click repair misses; denoise: a steady hiss/static floor,\n"
         "repaired only when it is confirmed stationary and audible between the notes; defizz: frame-to-frame flicker of\n"
         "high-frequency band energy). --set id=value sets any engine parameter.\n"
+        "'hum' finds tones that never stop and never move (mains hum with its harmonics, line whine) and subtracts only\n"
+        "the fitted tones. 'warble' finds held notes whose harmonics jitter independently of each other (watery codec\n"
+        "smear; vibrato is not counted) and smooths them; it is a partial repair, not a waveform restoration.\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -380,5 +387,7 @@ int main(int argc, char** argv) {
     if (cmd == "declip" && argc >= 3) { declip::DeclipEngine e; return cmdImpulseEngine(argc, argv, e, "hard clipping", nullptr); }
     if (cmd == "stereo" && argc >= 3) { stereo::StereoEngine e; (void)e.setParameter("apply_fixes", 1.0); return cmdImpulseEngine(argc, argv, e, "stereo/phase defects", nullptr); }
     if (cmd == "air" && argc >= 3) { air::AirEngine e; return cmdImpulseEngine(argc, argv, e, "band limit (lost air)", nullptr); }
+    if (cmd == "hum" && argc >= 3) { hum::HumEngine e; return cmdImpulseEngine(argc, argv, e, "steady tones (hum/whine)", nullptr); }
+    if (cmd == "warble" && argc >= 3) { warble::WarbleEngine e; return cmdImpulseEngine(argc, argv, e, "warble (harmonic integrity)", nullptr); }
     return usage();
 }

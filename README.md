@@ -50,6 +50,8 @@ counterwave_cli defizz  song.wav                                      # report h
 counterwave_cli declip  song.wav fixed.wav                            # hard clipping (A-SPADE); output may exceed 0 dBFS (32-bit float)
 counterwave_cli stereo  song.wav                                      # polarity / channel delay / out-of-phase bass, width, mono loss
 counterwave_cli air     song.wav                                      # report a hard treble cutoff; with an output, adds a SYNTHESISED top band
+counterwave_cli hum     song.wav fixed.wav --difference removed.wav   # mains hum / whine / steady generator tones, fitted and subtracted
+counterwave_cli warble  song.wav                                      # report "watery" harmonics on held notes (vibrato is not counted)
 counterwave_cli lab lab_output/                           # rerun the measured benchmark
 ```
 

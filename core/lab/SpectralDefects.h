@@ -36,6 +36,14 @@ AudioBuffer applyFizz(const AudioBuffer& clean, double depthDb, double loHz, std
 // band-limited signal.
 AudioBuffer applyLowpass(const AudioBuffer& clean, double cutoffHz);
 
+// Codec-style warble ("watery" held notes; multiplicative, returns the DEGRADED signal): every bin of a 1024-point
+// STFT (hop 256) gets its own random frequency offset (sd depthCents re the bin frequency) and its own random gain
+// (sd ampDb), both smoothed random processes with ~rateHz bandwidth, independent per bin and channel. Neighbouring bins
+// of one partial move differently, so partials jitter and flutter independently of each other (natural vibrato moves
+// all harmonics together). Regions: only samples inside [startSec, endSec) are affected (crossfaded over 20 ms).
+AudioBuffer applyWarble(const AudioBuffer& clean, double depthCents, double ampDb, double rateHz, double startSec, double endSec,
+                        std::uint64_t seed);
+
 // Energy (sum of squares over channels) of x inside [loHz, hiHz), via FFT of each channel.
 double bandEnergy(const AudioBuffer& x, double loHz, double hiHz);
 
