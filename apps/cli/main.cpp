@@ -4,6 +4,7 @@
 #include "apps/cli/AllocCounter.h"
 #include "core/analysis/SongAnalyzer.h"
 #include "core/competition/Competition.h"
+#include "core/residual/CounterWave.h"
 #include "core/audio/WavFile.h"
 #include "core/continuum/RestorationPlan.h"
 #include "core/lab/DegradationLab.h"
@@ -33,6 +34,8 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -51,6 +54,7 @@ int usage() {
         "  counterwave_cli lab <output-folder>\n"
         "  counterwave_cli compete <output-folder> [--quick] [--trials N]   (competitive algorithm laboratory)\n"
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
+        "                        [--ledger folder] [--reject 1,3] [--reject-class A-F]   (CounterWave Core: per-stage residuals, rollback)\n"
         "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
         "  counterwave_cli stems   <stem-folder> [--preset gentle|deep] [--out folder] [--mix full_mix.wav] [--ram-gb N] [--workers N]\n"
         "                          [--ai-rebuild all|vocals|guitar,bass,... [--ai-pack folder]]\n"
@@ -325,9 +329,54 @@ int cmdClean(int argc, char** argv, const std::string& in, const std::string& ou
     if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
     auto settings = clean::presetSettings(*preset);
     AudioBuffer cleaned;
-    auto rep = clean::runAutoChain(w->audio, settings, cleaned);
+    const std::string ledgerDir = argValue(argc, argv, "--ledger");
+    const std::string rejectStages = argValue(argc, argv, "--reject");
+    const std::string rejectClasses = argValue(argc, argv, "--reject-class");
+    const bool wantLedger = !ledgerDir.empty() || !rejectStages.empty() || !rejectClasses.empty();
+    std::optional<residual::CorrectionLedger> ledger;
+    if (wantLedger) ledger.emplace(w->audio);
+    auto rep = clean::runAutoChain(w->audio, settings, cleaned, ledger ? &*ledger : nullptr);
     if (!rep) { std::cerr << "error: " << rep.error() << "\n"; return 1; }
     std::fputs(clean::toPlainText(*rep).c_str(), stdout);
+    if (ledger) {
+        std::fputs(residual::toPlainText(*ledger).c_str(), stdout);
+        std::set<int> rejS;
+        std::set<char> rejC;
+        std::stringstream ss(rejectStages);
+        for (std::string tok; std::getline(ss, tok, ',');) {
+            if (tok.empty()) continue;
+            try {
+                const int k = std::stoi(tok);
+                if (k < 1 || k > static_cast<int>(ledger->stages().size())) throw std::out_of_range("stage");
+                rejS.insert(k);
+            } catch (...) { std::cerr << "bad --reject (use ledger stage numbers 1-" << ledger->stages().size() << ")\n"; return 2; }
+        }
+        for (char c : rejectClasses) {
+            if (c == ',' || c == ' ') continue;
+            auto pc = residual::parseProvenance(c);
+            if (!pc) { std::cerr << "bad --reject-class: " << pc.error() << "\n"; return 2; }
+            rejC.insert(residual::toLetter(*pc));
+        }
+        if (!rejS.empty() || !rejC.empty()) {
+            auto rb = ledger->rollback(rejS, rejC);
+            std::printf("Rollback: %s\n", rb.text.c_str());
+            cleaned = std::move(rb.audio);
+        }
+        if (!ledgerDir.empty()) {
+            std::filesystem::create_directories(ledgerDir);
+            EncodeOptions fo; fo.format = SampleFormat::Float32;
+            for (const auto& st : ledger->stages()) {
+                char nm[128];
+                std::snprintf(nm, sizeof nm, "/stage_%d_%s_RESIDUAL.wav", st.index, st.id.c_str());
+                (void)writeWav(ledgerDir + nm, ledger->stageResidual(st.index), fo);
+            }
+            (void)writeWav(ledgerDir + "/ADDED_CORRECTION.wav", ledger->addedCorrection(), fo);
+            (void)writeWav(ledgerDir + "/REMOVED_DIFFERENCE.wav", ledger->removedDifference(), fo);
+            writeText(ledgerDir + "/counterwave_ledger.json", residual::toJson(*ledger));
+            writeText(ledgerDir + "/counterwave_ledger.txt", residual::toPlainText(*ledger));
+            std::printf("CounterWave ledger (every stage's residual, check, overlaps) written to %s\n", ledgerDir.c_str());
+        }
+    }
     EncodeOptions eo; eo.format = SampleFormat::Float32; // keeps any restored peak above 0 dBFS; no normalisation, no dither
     if (auto r = writeWav(out, cleaned, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
     std::printf("cleaned: %s\n", out.c_str());

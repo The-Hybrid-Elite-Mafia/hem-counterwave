@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <sstream>
 
 namespace cw::clean {
@@ -88,7 +89,27 @@ const char* kStageNames[6] = {"", "Stem bleed removal", "Metallic shimmer & digi
                               "Dynamic resonance suppression", "Conservative declick / declip"};
 
 // Stages 2-5 on one buffer (stage 1 handled by the caller).
-ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded) {
+// Ledger stage ids/names for stages 2, 3, 4, 5a, 5b.
+const char* kLedgerIds[5] = {"haze_shimmer", "sibilance", "resonance", "declick", "declip"};
+const char* kLedgerNames[5] = {"Metallic shimmer & digital haze suppression", "Adaptive sibilance control", "Dynamic resonance suppression",
+                               "Conservative declick", "Conservative declip"};
+
+void ledgerAdd(residual::CorrectionLedger* L, ChainReport& r, int which, residual::Provenance p,
+               std::vector<std::pair<std::string, double>> params, const AudioBuffer& before, const AudioBuffer& after) {
+    if (!L) return;
+    auto ok = L->addStage(kLedgerIds[which], kLedgerNames[which], which < 3 ? "cw.clean" : which == 3 ? "cw.declick" : "cw.clean.declip",
+                          CW_VERSION, p, std::move(params), before, after);
+    if (!ok) r.notes.push_back("CounterWave ledger: " + ok.error());
+}
+
+ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
+                          residual::CorrectionLedger* ledger) {
+    if (ledger && !(ledger->current().sameShape(in) && [&] {
+            for (int c = 0; c < in.channels(); ++c)
+                if (ledger->current().channel(c) != in.channel(c)) return false;
+            return true;
+        }()))
+        ledger = nullptr; // not built from this input: recording would be wrong, so it is skipped (noted below)
     ChainReport r;
     r.preset = s.presetName;
     r.requestedStrength = s.strength;
@@ -104,8 +125,11 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
     StageStats st[3];
     const bool anyTf = s.enableStage[2] || s.enableStage[3] || s.enableStage[4];
     bool tfBypassed = !(anyTf && base > 0.0);
+    Field finalEach[3];
+    std::optional<TfCache> keptCache;
     if (!tfBypassed) {
-        const TfCache cache = buildCache(in);
+        keptCache.emplace(buildCache(in));
+        const TfCache& cache = *keptCache;
         const DifferenceProbe probe(in);
         for (int step = 0;; ++step) {
             Field each[3];
@@ -113,7 +137,11 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
             tfOut = applyGains(cache, in, g);
             auto chk = probe.check(tfOut, s.vocalBodyLimitDb, s.transientLimitDb);
             r.checks.push_back(chk);
-            if (chk.pass) break;
+            if (chk.pass) {
+                if (ledger)
+                    for (int k = 0; k < 3; ++k) finalEach[k] = std::move(each[k]);
+                break;
+            }
             if (step >= s.maxBackoffSteps) {
                 tfOut = in;
                 tfBypassed = true;
@@ -152,6 +180,7 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
             }
         }
     }
+    if (!ledger) keptCache.reset(); // free the spectrograms before stage 5, as before the ledger existed
     r.usedStrength = tfBypassed ? 0.0 : std::max({str[0], str[1], str[2]});
     for (int k = 0; k < 3; ++k) r.stageStrength[k] = tfBypassed ? 0.0 : str[k];
     for (int k = 2; k <= 4; ++k) {
@@ -165,6 +194,27 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
                           {"active_frame_fraction", st[k - 2].activeFraction}};
         }
         r.stages.push_back(sr);
+    }
+
+    // Ledger for stages 2-4: the same gain fields multiplied in the same order as tfGains, applied one more
+    // stage at a time; the last applied stage ends exactly on tfOut, so the bookkeeping matches the real output.
+    if (ledger) {
+        int lastApplied = -1;
+        if (!tfBypassed)
+            for (int k = 0; k < 3; ++k)
+                if (s.enableStage[k + 2] && str[k] > 0.0) lastApplied = k;
+        AudioBuffer prev = in;
+        Field cum(1, 1, 1.0);
+        if (keptCache) cum = Field(keptCache->mag.frames, keptCache->mag.bins, 1.0);
+        for (int k = 0; k < 3; ++k) {
+            const bool applied = !tfBypassed && s.enableStage[k + 2] && str[k] > 0.0;
+            std::vector<std::pair<std::string, double>> params{{"strength", tfBypassed ? 0.0 : str[k]}};
+            if (!applied) { ledgerAdd(ledger, r, k, residual::Provenance::Deterministic, params, prev, prev); continue; }
+            for (std::size_t i = 0; i < cum.v.size(); ++i) cum.v[i] *= finalEach[k].v[i];
+            AudioBuffer next = k == lastApplied ? tfOut : applyGains(*keptCache, in, cum);
+            ledgerAdd(ledger, r, k, residual::Provenance::Deterministic, params, prev, next);
+            prev = std::move(next);
+        }
     }
 
     // Stage 5: conservative declick (clicks only; zc-ticks are report-only) + declip.
@@ -190,6 +240,8 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
         AudioBuffer dc;
         auto pr = eng.process(tfOut, approved, dc);
         if (pr) out = dc;
+        ledgerAdd(ledger, r, 3, residual::Provenance::Statistical, {{"repair_threshold_k", repairK}}, tfOut, out);
+        const AudioBuffer afterDeclick = ledger ? out : AudioBuffer{};
         std::size_t prot = 0, zc = 0;
         for (const auto& e : det.events) { prot += e.kind == "protected-transient"; zc += e.kind == "zc-tick"; }
         std::size_t clipRuns = 0, clipFixed = 0, clipSamples = 0;
@@ -197,6 +249,7 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
             auto dr = declipRuns(out.channel(ch), static_cast<std::size_t>(0.002 * fs), 1.0);
             clipRuns += dr.runsFound; clipFixed += dr.runsRepaired; clipSamples += dr.samplesChanged;
         }
+        ledgerAdd(ledger, r, 4, residual::Provenance::Statistical, {{"max_run_ms", 2.0}}, afterDeclick, out);
         s5.status = "applied";
         s5.numbers = {{"clicks_repaired", pr ? static_cast<double>(pr->eventsRepaired) : 0.0},
                       {"click_samples_changed", pr ? static_cast<double>(pr->samplesModified) : 0.0},
@@ -205,6 +258,10 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
                       {"clip_runs_found", static_cast<double>(clipRuns)},
                       {"clip_runs_repaired", static_cast<double>(clipFixed)},
                       {"clip_samples_changed", static_cast<double>(clipSamples)}};
+    }
+    if (!s.enableStage[5]) {
+        ledgerAdd(ledger, r, 3, residual::Provenance::Statistical, {}, out, out);
+        ledgerAdd(ledger, r, 4, residual::Provenance::Statistical, {}, out, out);
     }
     r.stages.push_back(s5);
     double pk = 0.0;
@@ -347,7 +404,8 @@ PreservationResult checkDifference(const AudioBuffer& in, const AudioBuffer& out
     return DifferenceProbe(in).check(out, vocalLimitDb, transientLimitDb);
 }
 
-std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out) {
+std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out,
+                                                     residual::CorrectionLedger* ledger) {
     if (in.channels() < 1 || in.frames() < 4096) return std::unexpected("audio too short for the auto-chain (needs at least 4096 frames)");
     if (!(in.sampleRate() >= 22050.0)) return std::unexpected("sample rate below 22.05 kHz is not supported by the auto-chain");
     if (s.strength <= 0.0) { // exact bypass
@@ -356,13 +414,16 @@ std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, cons
         r.preset = s.presetName;
         for (int k = 1; k <= 5; ++k) r.stages.push_back({k, kStageNames[k], "bypassed: strength 0", {}});
         r.notes.push_back("Strength 0: output is bit-identical to the input.");
+        for (int k = 0; k < 5; ++k)
+            ledgerAdd(ledger, r, k, k < 3 ? residual::Provenance::Deterministic : residual::Provenance::Statistical, {}, in, in);
         return r;
     }
-    return runStages2to5(in, s, out, false);
+    return runStages2to5(in, s, out, false, ledger);
 }
 
-ChainReport runCleanupStages(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded) {
-    return runStages2to5(in, s, out, stemsLoaded);
+ChainReport runCleanupStages(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
+                             residual::CorrectionLedger* ledger) {
+    return runStages2to5(in, s, out, stemsLoaded, ledger);
 }
 
 std::expected<std::vector<std::vector<double>>, std::string> applyStemBleed(std::vector<AudioBuffer>& stems, const std::vector<bool>& use,
@@ -415,7 +476,7 @@ std::expected<std::vector<ChainReport>, std::string> runAutoChainStems(const std
     out.clear();
     for (std::size_t i = 0; i < stems.size(); ++i) {
         AudioBuffer o;
-        auto r = runStages2to5(stage1[i], s, o, true);
+        auto r = runStages2to5(stage1[i], s, o, true, nullptr);
         if (!bleedDb[i].empty())
             for (std::size_t j = 0; j < bleedDb[i].size(); ++j)
                 if (j != i) r.stages[0].numbers.push_back({"estimated_bleed_from_stem_" + std::to_string(j + 1) + "_db", bleedDb[i][j]});
