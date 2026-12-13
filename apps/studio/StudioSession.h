@@ -13,6 +13,7 @@
 #include "core/audio/AudioBuffer.h"
 #include "engines/clean/AutoChain.h"
 #include "engines/stems/StemSession.h"
+#include "engines/neural/VocalRebuild.h"
 
 #include <chrono>
 #include <expected>
@@ -49,6 +50,7 @@ struct RenderView {
     double outputPeakDbfs = -400.0;
     int backoffSteps = 0;
     bool differencePass = true;
+    std::string progressText;     // live step text while running (AI Vocal Rebuild steps), else empty
 };
 
 struct SongView {
@@ -71,6 +73,7 @@ struct StemRow {
     bool silent = false;
     double removedDb[2] = {-400.0, -400.0};  // gentle, deep: what cleaning took out, re stem (bleed + cleanup); -400 = not rendered / nothing
     std::string cleanPath[2];       // cleaned stem file per preset, once rendered
+    bool aiRebuilt[2] = {false, false}; // the AI Vocal Rebuild replaced this stem in that render
 };
 
 class StudioSession {
@@ -100,6 +103,23 @@ public:
     // Refused while a render is running. The audio callback must not be running.
     std::expected<void, std::string> focusStem(int index);
     bool rendering() const noexcept { return running() > 0 || gentle_.view.state == RenderState::Queued || deep_.view.state == RenderState::Queued; }
+
+    // AI Vocal Rebuild (optional, generative, OFF by default). Stem mode only: the lead Vocals stem is re-rendered by
+    // the AI models instead of the DSP chain (see engines/neural/VocalRebuild.h). The AI result does not depend on the
+    // preset, so it is computed once per song and shared by the Gentle and Deep renders; it is also saved to
+    // <folder>/HEM_AI_VOCAL_REBUILD/ with its DIFFERENCE file. Switching it clears the finished renders (they are
+    // re-rendered by startRender) and returns to the whole song. Refused while rendering, when no stem folder is open,
+    // when the folder has no Vocals stem, or (turning on) when the AI Vocal Pack is missing. The audio callback must
+    // not be running (same rule as openFile).
+    std::expected<void, std::string> setAiVocal(bool on);
+    bool aiVocal() const noexcept { return aiVocal_; }
+    // Empty when the AI Vocal Pack is ready; otherwise the plain-English reason it is not. Checked on demand.
+    std::string aiVocalProblem() const;
+    bool stemsHaveLeadVocal() const;
+    // Where to look for the pack (empty = the default search, see neural::findPackDir).
+    void setAiPackDir(const std::string& utf8Dir) { aiPackDir_ = utf8Dir; }
+    // Use these models instead of the pack on disk (tests).
+    void setAiLoader(neural::ModelLoader loader) { aiLoader_ = std::move(loader); }
 
     // Start a background render (no-op if already queued, running or ready for this song). Renders run one at a
     // time by default: a full-song render needs several GB of memory, so Deep waits for Gentle unless
@@ -155,6 +175,12 @@ private:
     std::string rebuiltPath_[2];       // REBUILT_MIX per preset
     std::vector<std::string> written_[2]; // files a stem render wrote
     int focus_ = -1;
+
+    struct AiCache;
+    bool aiVocal_ = false;
+    std::string aiPackDir_;
+    neural::ModelLoader aiLoader_;
+    std::shared_ptr<AiCache> aiCache_;
 };
 
 } // namespace cw::studio

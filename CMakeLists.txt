@@ -67,11 +67,50 @@ add_library(cw_core STATIC
   engines/hum/HumNull.cpp
   engines/warble/Warble.cpp
   engines/stems/StemSession.cpp
+  engines/neural/VocalRebuild.cpp
+  engines/neural/OrtModel.cpp
 )
 target_include_directories(cw_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(cw_core PUBLIC CW_VERSION="${PROJECT_VERSION}")
 find_package(Threads REQUIRED)
-target_link_libraries(cw_core PUBLIC Threads::Threads)
+target_link_libraries(cw_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+
+# ---------------------------------------------------------------- AI Vocal Rebuild (optional, off by default at run time)
+# Only the ONNX Runtime C API header is used at build time; the runtime library is loaded at run time from the
+# AI_VOCAL_PACK folder, so the programs never depend on it. Pinned official release (MIT), checked by SHA-256.
+option(CW_WITH_AI_VOCAL "Build the optional AI Vocal Rebuild (ONNX Runtime, loaded at run time)" ON)
+set(CW_ORT_VERSION 1.32.0)
+if(CW_WITH_AI_VOCAL)
+  if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(CW_ORT_URL https://github.com/microsoft/onnxruntime/releases/download/v${CW_ORT_VERSION}/onnxruntime-win-x64-${CW_ORT_VERSION}.zip)
+    set(CW_ORT_SHA256 aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127)
+    set(CW_ORT_LIBFILE onnxruntime.dll)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    set(CW_ORT_URL https://github.com/microsoft/onnxruntime/releases/download/v${CW_ORT_VERSION}/onnxruntime-linux-x64-${CW_ORT_VERSION}.tgz)
+    set(CW_ORT_SHA256 bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503)
+    set(CW_ORT_LIBFILE libonnxruntime.so.${CW_ORT_VERSION})
+  else()
+    message(STATUS "AI Vocal Rebuild: no pinned ONNX Runtime for this platform; building without it")
+  endif()
+  if(CW_ORT_URL)
+    include(FetchContent)
+    FetchContent_Declare(cw_ort URL ${CW_ORT_URL} URL_HASH SHA256=${CW_ORT_SHA256} DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(cw_ort)
+    target_include_directories(cw_core SYSTEM PRIVATE ${cw_ort_SOURCE_DIR}/include)
+    target_compile_definitions(cw_core PRIVATE CW_HAVE_ORT_HEADERS=1)
+    set(CW_ORT_RUNTIME ${cw_ort_SOURCE_DIR}/lib/${CW_ORT_LIBFILE})
+    # The runtime half of the AI Vocal Pack, next to the programs (the model files are added by tools/AI_VOCAL_PACK.md).
+    if(WIN32)
+      set(CW_ORT_PACK_NAME onnxruntime.dll)
+    else()
+      set(CW_ORT_PACK_NAME libonnxruntime.so)
+    endif()
+    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/AI_VOCAL_PACK)
+    file(COPY_FILE ${CW_ORT_RUNTIME} ${CMAKE_BINARY_DIR}/AI_VOCAL_PACK/${CW_ORT_PACK_NAME} ONLY_IF_DIFFERENT)
+    file(COPY_FILE ${cw_ort_SOURCE_DIR}/LICENSE ${CMAKE_BINARY_DIR}/AI_VOCAL_PACK/ONNXRUNTIME_LICENSE.txt ONLY_IF_DIFFERENT)
+    file(COPY_FILE ${cw_ort_SOURCE_DIR}/ThirdPartyNotices.txt ${CMAKE_BINARY_DIR}/AI_VOCAL_PACK/ONNXRUNTIME_ThirdPartyNotices.txt ONLY_IF_DIFFERENT)
+  endif()
+endif()
 
 # ---------------------------------------------------------------- apps
 add_executable(counterwave_cli apps/cli/main.cpp)

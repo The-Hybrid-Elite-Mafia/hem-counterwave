@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <map>
+#include <mutex>
 #include <thread>
 
 namespace cw::studio {
@@ -97,6 +100,13 @@ ColumnPeak overviewRange(const Overview& ov, std::size_t f0, std::size_t f1, con
 
 // ------------------------------------------------------------------ render jobs
 
+// AI Vocal Rebuild results of the open song, by source stem path: computed by whichever render reaches the stem first
+// (the other render waits on the mutex and reuses it).
+struct StudioSession::AiCache {
+    std::mutex m;
+    std::map<std::string, std::shared_ptr<const AudioBuffer>> done;
+};
+
 struct StudioSession::Job {
     enum : int { Running = 0, Done = 1, Failed = 2 };
     std::atomic<int> state{Running};
@@ -116,6 +126,23 @@ struct StudioSession::Job {
     stems::SessionResult stemResult;
     std::vector<std::string> cleanPaths, written;
     std::string rebuiltPath;
+    // AI Vocal Rebuild
+    bool aiVocal = false;
+    std::string stemFolder;
+    std::string aiPackDir;
+    neural::ModelLoader aiLoader;
+    std::shared_ptr<AiCache> aiCache;
+    std::vector<neural::RebuildReport> aiReports;
+    mutable std::mutex progressMutex;
+    std::string progress;
+    void setProgress(std::string t) {
+        std::lock_guard lock(progressMutex);
+        progress = std::move(t);
+    }
+    std::string progressText() const {
+        std::lock_guard lock(progressMutex);
+        return progress;
+    }
 };
 
 namespace {
@@ -149,8 +176,54 @@ void runStemJobImpl(J& job) {
         job.written.push_back(base + ".wav");
         job.stemsDone.fetch_add(1);
     };
+    stems::SessionOptions opts;
+    if (job.aiVocal) {
+        neural::ModelLoader loader = job.aiLoader;
+        if (!loader) {
+            auto pack = neural::openPack(neural::findPackDir(pathFromUtf8(job.aiPackDir)));
+            if (!pack) { job.error = "AI Vocal Rebuild: " + pack.error(); return; }
+            loader = std::move(*pack);
+        }
+        opts.aiVocal = [&job, loader](std::size_t i, const AudioBuffer& stem) -> std::expected<AudioBuffer, std::string> {
+            auto& cache = *job.aiCache;
+            std::lock_guard lock(cache.m);
+            const std::string key = job.stemPaths[i];
+            if (auto it = cache.done.find(key); it != cache.done.end() && it->second->sameShape(stem)) {
+                job.setProgress("AI Vocal Rebuild: reusing the " + job.labels[i] + " result from the other render");
+                return *it->second;
+            }
+            AudioBuffer out;
+            auto rep = neural::rebuildVocal(stem, loader, out, [&job](double f, const std::string& text) {
+                char b[32];
+                std::snprintf(b, sizeof b, " (%.0f%%)", f * 100.0);
+                job.setProgress(text + b);
+            });
+            if (!rep) return std::unexpected(rep.error());
+            // Save the AI vocal and everything it changed, once per song.
+            std::string safe = job.labels[i];
+            for (char& c : safe)
+                if (c == ' ' || c == '/' || c == '\\' || c == ':') c = '_';
+            const auto aiDir = pathFromUtf8(job.stemFolder) / "HEM_AI_VOCAL_REBUILD";
+            std::error_code aiEc;
+            std::filesystem::create_directories(aiDir, aiEc);
+            EncodeOptions aiEo;
+            aiEo.format = SampleFormat::Float32;
+            const std::string base = pathToUtf8(aiDir / pathFromUtf8(std::to_string(i + 1) + "_" + safe + "_AI_VOCAL"));
+            if (auto w = writeWavUtf8(base + ".wav", out, aiEo); w) job.written.push_back(base + ".wav");
+            AudioBuffer d(stem.channels(), stem.frames(), stem.sampleRate());
+            for (int c = 0; c < d.channels(); ++c)
+                for (std::size_t k = 0; k < d.frames(); ++k) d.channel(c)[k] = stem.channel(c)[k] - out.channel(c)[k];
+            if (auto w = writeWavUtf8(base + "_DIFFERENCE.wav", d, aiEo); w) job.written.push_back(base + "_DIFFERENCE.wav");
+            (void)writeTextUtf8(base + "_report.txt", neural::toPlainText(*rep));
+            (void)writeTextUtf8(base + "_report.json", neural::toJson(*rep));
+            job.aiReports.push_back(*rep);
+            cache.done[key] = std::make_shared<const AudioBuffer>(out);
+            job.setProgress("AI Vocal Rebuild done; cleaning the other stems");
+            return out;
+        };
+    }
     AudioBuffer rebuilt;
-    auto res = stems::runStemSession(in, job.mix.get(), settings, stems::SessionOptions{}, sink, &rebuilt);
+    auto res = stems::runStemSession(in, job.mix.get(), settings, opts, sink, &rebuilt);
     if (!res) { job.error = res.error(); return; }
     if (!writeError.empty()) { job.error = "could not save a stem: " + writeError; return; }
     const std::string rb = pathToUtf8(dir / pathFromUtf8("REBUILT_MIX_" + tag));
@@ -164,7 +237,10 @@ void runStemJobImpl(J& job) {
         if (auto r = writeWavUtf8(rb + "_DIFFERENCE.wav", d, eo); r) job.written.insert(job.written.begin() + 1, rb + "_DIFFERENCE.wav");
     }
     const std::string rp = pathToUtf8(dir / pathFromUtf8("stem_session_report"));
-    (void)writeTextUtf8(rp + ".txt", stems::toPlainText(*res));
+    std::string txt = stems::toPlainText(*res);
+    for (const auto& r : job.aiReports) txt += neural::toPlainText(r);
+    job.aiReports.clear();
+    (void)writeTextUtf8(rp + ".txt", txt);
     (void)writeTextUtf8(rp + ".json", stems::toJson(*res));
     job.written.push_back(rp + ".txt");
     job.stemResult = std::move(*res);
@@ -207,6 +283,7 @@ void StudioSession::closeSong() {
     wholeSong_.reset();
     for (int k = 0; k < 2; ++k) { rebuiltPath_[k].clear(); written_[k].clear(); }
     focus_ = -1;
+    aiCache_.reset();
 }
 
 void StudioSession::setOriginal(std::shared_ptr<const AudioBuffer> a) {
@@ -284,6 +361,42 @@ std::expected<void, std::string> StudioSession::openStemFolder(const std::string
     song_.durationSeconds = whole->durationSeconds();
     song_.peakDbfs = toDb(pk);
     setOriginal(whole);
+    return {};
+}
+
+std::string StudioSession::aiVocalProblem() const {
+    if (aiLoader_) return {};
+    return neural::packProblem(neural::findPackDir(pathFromUtf8(aiPackDir_)));
+}
+
+bool StudioSession::stemsHaveLeadVocal() const {
+    for (const auto& r : stemRows_)
+        if (!r.silent && neural::isLeadVocalLabel(r.label)) return true;
+    return false;
+}
+
+std::expected<void, std::string> StudioSession::setAiVocal(bool on) {
+    if (on == aiVocal_) return {};
+    if (rendering()) return std::unexpected("wait until the renders have finished");
+    if (on) {
+        if (!stemMode_) return std::unexpected("AI Vocal Rebuild works on a stem folder (it needs the Vocals stem on its own)");
+        if (!stemsHaveLeadVocal()) return std::unexpected("this stem folder has no Vocals stem");
+        if (auto p = aiVocalProblem(); !p.empty()) return std::unexpected(p);
+    }
+    aiVocal_ = on;
+    if (!stemMode_) return {};
+    // The finished renders were made with the other setting: clear them and go back to the whole song.
+    for (int s = 0; s < kSlotCount; ++s) engine_.publish(static_cast<Slot>(s), nullptr);
+    resetLanes();
+    for (auto& r : stemRows_)
+        for (int k = 0; k < 2; ++k) {
+            r.removedDb[k] = -400.0;
+            r.cleanPath[k].clear();
+            r.aiRebuilt[k] = false;
+        }
+    for (int k = 0; k < 2; ++k) { rebuiltPath_[k].clear(); written_[k].clear(); }
+    focus_ = -1;
+    if (wholeSong_) setOriginal(wholeSong_);
     return {};
 }
 
@@ -406,6 +519,14 @@ void StudioSession::launch(clean::Preset p) {
         for (const auto& r : stemRows_) { job->stemPaths.push_back(r.path); job->labels.push_back(r.label); }
         if (!stemMixPath_.empty()) job->mix = wholeSong_;
         job->outDir = pathToUtf8(pathFromUtf8(stemFolder_) / pathFromUtf8(std::string("HEM_") + presetTag(p) + "_CLEAN_STEMS"));
+        job->stemFolder = stemFolder_;
+        if (aiVocal_) {
+            if (!aiCache_) aiCache_ = std::make_shared<AiCache>();
+            job->aiVocal = true;
+            job->aiPackDir = aiPackDir_;
+            job->aiLoader = aiLoader_;
+            job->aiCache = aiCache_;
+        }
     }
     std::thread([job] {
         try {
@@ -438,8 +559,10 @@ bool StudioSession::poll() {
         const int st = l.job->state.load(std::memory_order_acquire);
         if (st == Job::Running) {
             l.view.elapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - l.job->start).count();
+            l.view.progressText = l.job->progressText();
             continue;
         }
+        l.view.progressText.clear();
         auto job = std::move(l.job);
         l.view.elapsedSeconds = job->seconds.load();
         changed = true;
@@ -457,7 +580,8 @@ bool StudioSession::poll() {
                 const auto& row = sr.stems[i];
                 const double e = (row.bleedRemovedReStemDb > -390.0 ? std::pow(10.0, row.bleedRemovedReStemDb / 10.0) : 0.0) +
                                  (row.cleanupRemovedReStemDb > -390.0 ? std::pow(10.0, row.cleanupRemovedReStemDb / 10.0) : 0.0);
-                stemRows_[i].removedDb[k] = e > 0.0 ? 10.0 * std::log10(e) : -400.0;
+                stemRows_[i].removedDb[k] = row.aiRebuilt ? row.aiChangedReStemDb : (e > 0.0 ? 10.0 * std::log10(e) : -400.0);
+                stemRows_[i].aiRebuilt[k] = row.aiRebuilt;
                 stemRows_[i].cleanPath[k] = i < job->cleanPaths.size() ? job->cleanPaths[i] : std::string();
             }
             rebuiltPath_[k] = job->rebuiltPath;
@@ -466,6 +590,8 @@ bool StudioSession::poll() {
             l.view.backoffSteps = 0;
             l.view.differencePass = true;
             l.view.reportText = stems::toPlainText(sr);
+            if (job->aiVocal)
+                l.view.reportText += "  AI Vocal Rebuild files: " + pathToUtf8(pathFromUtf8(stemFolder_) / "HEM_AI_VOCAL_REBUILD") + "\n";
             l.view.reportJson = stems::toJson(sr);
             l.view.state = RenderState::Ready;
             continue;
