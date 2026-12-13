@@ -30,10 +30,18 @@ jobs:
             $deps = dumpbin /dependents $exe | Out-String
             if ($deps -match "VCRUNTIME|MSVCP") { Write-Error "$exe depends on the VC++ runtime DLLs"; exit 1 }
           }
+      - name: AI pack runtime loads (ONNX Runtime + the Visual C++ runtime DLLs next to it)
+        shell: pwsh
+        run: |
+          $crt = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
+          Copy-Item "$($crt.FullName)\msvcp140.dll", "$($crt.FullName)\msvcp140_1.dll", "$($crt.FullName)\vcruntime140.dll", "$($crt.FullName)\vcruntime140_1.dll" build/AI_PACK/
+          ./build/counterwave_cli.exe ai-check --ai-pack build/AI_PACK
+          if ($LASTEXITCODE -ne 0) { Write-Error "ONNX Runtime did not load"; exit 1 }
       - name: Package Windows x64 binaries
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force pkg | Out-Null
+          Copy-Item -Recurse build/AI_PACK pkg/AI_PACK
           Copy-Item build/HEM_CounterWave_Studio.exe, build/counterwave_cli.exe, build/counterwave_tests.exe, build/studio_tests.exe pkg/
           Copy-Item README.md, docs/STATUS.md, tools/GENTLE_CLEAN.bat, tools/DEEP_CLEAN.bat, tools/STEMS_GENTLE_CLEAN.bat, tools/STEMS_DEEP_CLEAN.bat pkg/
           Compress-Archive -Path pkg/* -DestinationPath HEM_CounterWave_windows_x64.zip
@@ -52,6 +60,8 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: AI pack runtime loads
+        run: ./build/counterwave_cli ai-check --ai-pack build/AI_PACK
       - name: Studio window smoke test (software OpenGL, silent audio)
         run: |
           xvfb-run -a -s "-screen 0 1600x940x24" ./build/HEM_CounterWave_Studio --open tests/data/studio/tone_440_660.wav \

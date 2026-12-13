@@ -51,6 +51,7 @@ int usage() {
         "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
         "  counterwave_cli stems   <stem-folder> [--preset gentle|deep] [--out folder] [--mix full_mix.wav] [--ram-gb N] [--workers N]\n"
         "                          [--ai-rebuild all|vocals|guitar,bass,... [--ai-pack folder]]\n"
+        "  counterwave_cli ai-check [--ai-pack folder]   (is the AI pack there, which stem types can it rebuild)\n"
         "  counterwave_cli ai-rebuild <stem.wav> [<out.wav>] [--type auto|vocals|guitar|bass|keys|synth|orchestral|drums|percussion]\n"
         "                          [--ai-pack folder] [--threads N] [--difference d.wav] [--report r.json]\n"
         "  counterwave_cli decrackle <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 3-20]\n"
@@ -360,6 +361,20 @@ std::expected<neural::ModelLoader, std::string> openAiPack(int argc, char** argv
     return pack;
 }
 
+int cmdAiCheck(int argc, char** argv) {
+    const auto dir = neural::findPackDir(std::filesystem::path(argValue(argc, argv, "--ai-pack")));
+    std::printf("AI pack folder: %s\n", dir.string().c_str());
+    auto pack = neural::openPack(dir);
+    if (!pack) { std::printf("ONNX Runtime: NOT READY - %s\n", pack.error().c_str()); return 1; }
+    std::printf("ONNX Runtime: loaded\n");
+    const auto avail = neural::availableRecipes(dir);
+    for (const auto& r : neural::recipes()) {
+        const bool ok = std::find(avail.begin(), avail.end(), &r) != avail.end();
+        std::printf("  %-11s %s\n", r.name.c_str(), ok ? "ready" : neural::packProblem(dir, &r).c_str());
+    }
+    return 0;
+}
+
 int cmdAiRebuild(int argc, char** argv, const std::string& forcedType) {
     namespace fs = std::filesystem;
     const std::string in = argv[2];
@@ -386,6 +401,12 @@ int cmdAiRebuild(int argc, char** argv, const std::string& forcedType) {
     auto rep = neural::rebuildStem(w->audio, *recipe, *pack, rebuilt, cliProgress());
     if (!rep) { std::cerr << "error: " << rep.error() << "\n"; return 1; }
     std::fputs(neural::toPlainText(*rep).c_str(), stdout);
+    const std::string repPath0 = argValue(argc, argv, "--report");
+    if (rep->rejected) {
+        writeText(repPath0.empty() ? (fs::path(out).parent_path() / (fs::path(out).stem().string() + "_report.json")).string() : repPath0, neural::toJson(*rep));
+        std::fprintf(stderr, "AI Rebuild rejected for this stem: no audio written (use the normal cleaning instead).\n");
+        return 4;
+    }
     EncodeOptions eo; eo.format = SampleFormat::Float32;
     if (auto r = writeWav(out, rebuilt, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
     std::printf("AI rebuilt stem: %s\n", out.c_str());
@@ -470,6 +491,10 @@ int cmdStems(int argc, char** argv) {
             auto rep = neural::rebuildStem(stem, *r, loader, out, cliProgress());
             if (!rep) return std::unexpected(rep.error());
             aiReports.push_back(*rep);
+            if (rep->rejected) {
+                std::printf("  AI Rebuild REJECTED for %s (the model removed it); normal cleaning used\n", label.c_str());
+                return std::optional<AudioBuffer>{};
+            }
             return std::optional<AudioBuffer>(std::move(out));
         };
     }
@@ -575,6 +600,7 @@ int main(int argc, char** argv) {
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
     if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
     if (cmd == "stems" && argc >= 3) return cmdStems(argc, argv);
+    if (cmd == "ai-check") return cmdAiCheck(argc, argv);
     if (cmd == "ai-rebuild" && argc >= 3) return cmdAiRebuild(argc, argv, "");
     if (cmd == "ai-vocal" && argc >= 3) return cmdAiRebuild(argc, argv, "vocals");
     if (cmd == "decrackle" && argc >= 3) { decrackle::DecrackleEngine e; return cmdImpulseEngine(argc, argv, e, "crackle", "3"); }

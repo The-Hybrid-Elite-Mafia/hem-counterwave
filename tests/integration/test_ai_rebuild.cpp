@@ -238,12 +238,15 @@ TEST(ai_instrument_recipes_mono_input_and_errors) {
     INFO("synth recipe on mono 44.1k (via 48k) vs 0.4 x input: %.1f dB", e);
     CHECK(e < -70.0);
     CHECK(rep->recipe == "Synth" && rep->steps.size() == 3);
-    // A model that silences everything: reported, not hidden.
+    // A model that wipes the stem out (as the Keys model did with the Fingertips harp-like keyboard): safety catch.
     auto rep0 = neural::rebuildStem(mono, *syn, gainLoader({{"syn_mss.onnx", 0.0f}}), out);
-    CHECK(rep0.has_value());
-    bool warned = false;
-    for (const auto& n : rep0->notes) warned = warned || n.find("WARNING") != std::string::npos;
-    CHECK(warned);
+    CHECK(rep0.has_value() && rep0->rejected);
+    CHECK(neural::toPlainText(*rep0).find("REJECTED") != std::string::npos);
+    CHECK(neural::toJson(*rep0).find("\"rejected\": true") != std::string::npos);
+    // 9 dB quieter is still accepted, 11 dB is not.
+    CHECK(!neural::rebuildStem(mono, *syn, gainLoader({{"syn_mss.onnx", 0.355f}}), out)->rejected);
+    CHECK(neural::rebuildStem(mono, *syn, gainLoader({{"syn_mss.onnx", 0.28f}}), out)->rejected);
+    CHECK(!rep->rejected);
     // Errors.
     CHECK(!neural::rebuildStem(AudioBuffer(3, 1000, 48000.0), *syn, gainLoader({}), out).has_value());
     CHECK(!neural::rebuildStem(AudioBuffer(2, 0, 48000.0), *syn, gainLoader({}), out).has_value());

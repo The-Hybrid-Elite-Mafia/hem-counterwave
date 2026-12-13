@@ -1,5 +1,7 @@
 # Phase M: optional neural reconstruction, investigation (2026-12-13)
 
+> **Update 2026-12-13:** after hearing the vocal result Steven chose to keep it as an option, then asked for instruments too. It is now built in as the optional **AI Rebuild** (off by default); see `phase_M2_ai_rebuild.md`. The "stays pure DSP" decision below still holds for the default chain.
+
 Spec Section 35, Phase M: "Investigate optional neural inverse-problem reconstruction." Neural repair must stay optional and off by default,
 must run locally with no cloud, and anything it synthesizes must be labelled as synthesized (Sections 22, 30, 38).
 

@@ -302,11 +302,15 @@ namespace {
 // Fake AI pack for the studio: every model scales the spectrum by 0.5 and counts how often a model is loaded.
 class HalfModel final : public neural::ISpectralModel {
 public:
+    explicit HalfModel(float g = 0.5f) : g_(g) {}
     std::expected<void, std::string> run(const std::vector<float>& spec, std::size_t, std::vector<float>& out) override {
         out.resize(spec.size());
-        for (std::size_t i = 0; i < spec.size(); ++i) out[i] = 0.5f * spec[i];
+        for (std::size_t i = 0; i < spec.size(); ++i) out[i] = g_ * spec[i];
         return {};
     }
+
+private:
+    float g_;
 };
 } // namespace
 
@@ -318,9 +322,10 @@ TEST(session_ai_rebuild_switch_renders_ai_stems_once_for_both_presets) {
     // Not in stem mode: refused.
     CHECK(!s.setAiRebuild(true).has_value());
     auto loads = std::make_shared<std::atomic<int>>(0);
-    s.setAiLoader([loads](const std::string&) -> std::expected<std::unique_ptr<neural::ISpectralModel>, std::string> {
+    // The guitar model wipes its stem out: the safety catch must hand that stem back to the normal cleaning.
+    s.setAiLoader([loads](const std::string& file) -> std::expected<std::unique_ptr<neural::ISpectralModel>, std::string> {
         loads->fetch_add(1);
-        return std::unique_ptr<neural::ISpectralModel>(new HalfModel());
+        return std::unique_ptr<neural::ISpectralModel>(new HalfModel(file == "gtr_mss.onnx" ? 0.0f : 0.8f));
     });
     CHECK(s.openStemFolder(pathToUtf8(dir)).has_value());
     CHECK(s.aiRebuildProblem().empty());
@@ -337,16 +342,21 @@ TEST(session_ai_rebuild_switch_renders_ai_stems_once_for_both_presets) {
     const auto g = s.render(clean::Preset::GentleClean), d = s.render(clean::Preset::DeepClean);
     CHECK(g.state == RenderState::Ready && d.state == RenderState::Ready);
     if (g.state != RenderState::Ready) { INFO("%s", g.error.c_str()); return; }
-    // drums 3 steps, guitar 2, vocals 3 = 8 model loads, once for both renders (the second reuses the results)
+    // drums 3 steps, guitar 2, vocals 3 = 8 model loads, once for both renders (the second reuses the results and the
+    // guitar verdict)
     INFO("model loads: %d", loads->load());
     CHECK(loads->load() == 8);
-    for (const auto& row : s.stems()) CHECK(row.aiRebuilt[0] && row.aiRebuilt[1]);
+    CHECK(s.stems()[0].aiRebuilt[0] && s.stems()[0].aiRebuilt[1]);
+    CHECK(!s.stems()[1].aiRebuilt[0] && !s.stems()[1].aiRebuilt[1]); // guitar: rejected, normally cleaned
+    CHECK(std::filesystem::exists(pathFromUtf8(s.stems()[1].cleanPath[0])));
+    CHECK(s.stems()[2].aiRebuilt[0] && s.stems()[2].aiRebuilt[1]);
+    CHECK(!std::filesystem::exists(dir / "HEM_AI_REBUILD" / "2_Guitar_AI_REBUILD.wav"));
     const auto ai = dir / "HEM_AI_REBUILD";
     CHECK(std::filesystem::exists(ai / "3_Vocals_AI_REBUILD.wav"));
     CHECK(std::filesystem::exists(ai / "3_Vocals_AI_REBUILD_DIFFERENCE.wav"));
-    CHECK(std::filesystem::exists(ai / "2_Guitar_AI_REBUILD_report.txt"));
+    CHECK(std::filesystem::exists(ai / "1_Drums_AI_REBUILD_report.txt"));
     CHECK(g.reportText.find("AI REBUILD") != std::string::npos);
-    // Vocal recipe = three 0.5 models (de-noise, rebuild, de-reverb; -6 dB is within the de-reverb guard): 0.125 x vocal.
+    // Vocal recipe = three 0.8 models (de-noise, rebuild, de-reverb; within both guards): 0.512 x vocal.
     auto v = decodeSongFile(pathToUtf8(ai / "3_Vocals_AI_REBUILD.wav"));
     CHECK(v.has_value());
     if (v) {
@@ -355,16 +365,17 @@ TEST(session_ai_rebuild_switch_renders_ai_stems_once_for_both_presets) {
         for (int c = 0; c < 2; ++c) {
             const auto band = neural::resample(neural::resample(src[0].channel(c), 48000, 44100), 44100, 48000); // src order: Vocals, Guitar, Drums
             for (std::size_t k = 4800; k + 4800 < v->audio.frames(); ++k) {
-                const double want = 0.125 * band[k];
+                const double want = 0.512 * band[k];
                 ee += (v->audio.channel(c)[k] - want) * (v->audio.channel(c)[k] - want);
                 r += want * want;
             }
         }
         const double errDb = 10.0 * std::log10(ee / r + 1e-300);
-        INFO("AI vocal vs 0.125 x vocal: %.1f dB", errDb);
+        INFO("AI vocal vs 0.512 x vocal: %.1f dB", errDb);
         CHECK(errDb < -30.0);
     }
-    CHECK(std::fabs(s.stems()[2].removedDb[0] - 20.0 * std::log10(0.875)) < 0.05); // change = 0.875 x vocal
+    INFO("vocal row change %.3f dB (0.488 x vocal = %.3f dB; plus the lab voice partials above 20.9 kHz)", s.stems()[2].removedDb[0], 20.0 * std::log10(0.488));
+    CHECK(std::fabs(s.stems()[2].removedDb[0] - 20.0 * std::log10(0.488)) < 0.5);
     // Switching off clears the renders and returns to the whole song.
     CHECK(s.focusStem(2).has_value());
     CHECK(s.setAiRebuild(false).has_value());

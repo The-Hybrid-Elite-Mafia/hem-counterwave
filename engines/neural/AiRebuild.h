@@ -106,6 +106,9 @@ struct RebuildReport {
     double outputRmsDbfs = -400.0;
     std::vector<StepReport> steps;
     double totalChangeReInputDb = -400.0; // output - input, relative to the input (what the AI changed)
+    // Safety catch: the output is more than kRejectQuieterDb quieter than the input (the model did not recognise its
+    // instrument and removed it). Callers must then NOT use `out` (the stem session falls back to the DSP chain).
+    bool rejected = false;
     double seconds = 0.0;
     std::vector<std::string> notes;
 };
@@ -113,7 +116,7 @@ struct RebuildReport {
 // progress(fraction 0..1, text)
 using RebuildProgress = std::function<void(double fraction, const std::string& text)>;
 
-// `in`: mono or stereo stem, any integer sample rate. `out`: same channels, rate and length.
+// `in`: mono or stereo stem, any integer sample rate. `out`: same channels, rate and length. Check report.rejected.
 std::expected<RebuildReport, std::string> rebuildStem(const AudioBuffer& in, const Recipe& recipe, const ModelLoader& loader, AudioBuffer& out,
                                                       const RebuildProgress& progress = {});
 

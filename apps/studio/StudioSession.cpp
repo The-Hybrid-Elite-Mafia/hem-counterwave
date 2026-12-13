@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <mutex>
 #include <thread>
 
@@ -106,6 +107,7 @@ ColumnPeak overviewRange(const Overview& ov, std::size_t f0, std::size_t f1, con
 struct StudioSession::AiCache {
     std::mutex m;
     std::map<std::string, std::shared_ptr<const AudioBuffer>> done;
+    std::set<std::string> rejected; // stems whose AI result failed the safety catch
 };
 
 struct StudioSession::Job {
@@ -193,6 +195,7 @@ void runStemJobImpl(J& job) {
             auto& cache = *job.aiCache;
             std::lock_guard lock(cache.m);
             const std::string key = job.stemPaths[i];
+            if (cache.rejected.count(key)) return std::optional<AudioBuffer>{};
             if (auto it = cache.done.find(key); it != cache.done.end() && it->second->sameShape(stem)) {
                 job.setProgress("AI Rebuild: reusing the " + label + " result from the other render");
                 return std::optional<AudioBuffer>(*it->second);
@@ -204,6 +207,13 @@ void runStemJobImpl(J& job) {
                 job.setProgress(label + " stem - " + text + b);
             });
             if (!rep) return std::unexpected(rep.error());
+            if (rep->rejected) {
+                // The model removed the stem: keep the normal cleaning for it, remember the verdict for the other render.
+                job.aiReports.push_back(*rep);
+                cache.rejected.insert(key);
+                job.setProgress("AI Rebuild: " + label + " rejected (the model removed it); normal cleaning used");
+                return std::optional<AudioBuffer>{};
+            }
             // Save the AI stem and everything it changed, once per song.
             std::string safe = label;
             for (char& c : safe)

@@ -480,8 +480,13 @@ std::expected<RebuildReport, std::string> rebuildStem(const AudioBuffer& in, con
     const double nOut = static_cast<double>(ch) * static_cast<double>(in.frames());
     rep.outputRmsDbfs = eOut > 0.0 ? toDb(eOut / nOut) : -400.0;
     rep.totalChangeReInputDb = eSrc > 0.0 ? toDb(eDiff / eSrc) : -400.0;
-    if (eSrc > 0.0 && eOut <= eSrc * 1e-6)
-        rep.notes.push_back("WARNING: the AI output is more than 60 dB quieter than the input (the models did not hear their instrument).");
+    if (eSrc > 0.0 && eOut < eSrc * std::pow(10.0, -kRejectQuieterDb / 10.0)) {
+        rep.rejected = true;
+        char b[220];
+        std::snprintf(b, sizeof b, "REJECTED: the AI output is %.1f dB quieter than the input (limit %.0f dB): the model did not recognise this stem as %s. "
+                                   "The AI result is not used.", eOut > 0.0 ? 10.0 * std::log10(eSrc / eOut) : 400.0, kRejectQuieterDb, recipe.name.c_str());
+        rep.notes.push_back(b);
+    }
     rep.notes.push_back("Generative: the AI re-renders the stem. The DIFFERENCE file shows everything it changed.");
     rep.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     say(1.0, "done");
@@ -491,7 +496,7 @@ std::expected<RebuildReport, std::string> rebuildStem(const AudioBuffer& in, con
 std::string toPlainText(const RebuildReport& r) {
     std::ostringstream o;
     char b[256];
-    o << "HEM AI REBUILD - " << r.recipe << " (generative, optional)\n";
+    o << "HEM AI REBUILD - " << r.recipe << " (generative, optional)" << (r.rejected ? " - REJECTED, normal cleaning used" : "") << "\n";
     std::snprintf(b, sizeof b, "  Input rms %.1f dBFS, output rms %.1f dBFS\n", r.inputRmsDbfs, r.outputRmsDbfs);
     o << b;
     o << "  Step changes (re each step's input):";
@@ -516,7 +521,7 @@ std::string toJson(const RebuildReport& r) {
     for (std::size_t i = 0; i < r.steps.size(); ++i)
         o << (i ? ", " : "") << "{\"label\": \"" << esc(r.steps[i].label) << "\", \"change_db\": " << r.steps[i].changeDb
           << ", \"rejected\": " << (r.steps[i].rejected ? "true" : "false") << "}";
-    o << "],\n  \"total_change_re_input_db\": " << r.totalChangeReInputDb << ",\n  \"seconds\": " << r.seconds << ",\n  \"notes\": [";
+    o << "],\n  \"rejected\": " << (r.rejected ? "true" : "false") << ",\n  \"total_change_re_input_db\": " << r.totalChangeReInputDb << ",\n  \"seconds\": " << r.seconds << ",\n  \"notes\": [";
     for (std::size_t i = 0; i < r.notes.size(); ++i) o << (i ? ", " : "") << "\"" << esc(r.notes[i]) << "\"";
     o << "]\n}\n";
     return o.str();
