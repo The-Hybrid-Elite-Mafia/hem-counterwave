@@ -18,11 +18,13 @@
 #include "engines/defizz/Defizz.h"
 #include "engines/denoise/Denoise.h"
 #include "engines/dethump/Dethump.h"
+#include "engines/stems/StemSession.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
 #include <cstring>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -44,6 +46,7 @@ int usage() {
         "  counterwave_cli lab <output-folder>\n"
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
         "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
+        "  counterwave_cli stems   <stem-folder> [--preset gentle|deep] [--out folder] [--mix full_mix.wav] [--ram-gb N] [--workers N]\n"
         "  counterwave_cli decrackle <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 3-20]\n"
         "  counterwave_cli dethump   <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 4-60]\n"
         "  counterwave_cli denoise   <in.wav> [<out.wav>] [--difference removed.wav] [--set reduction_db=3-30] [--set force=1]\n"
@@ -63,6 +66,12 @@ int usage() {
         "'hum' finds tones that never stop and never move (mains hum with its harmonics, line whine) and subtracts only\n"
         "the fitted tones. 'warble' finds held notes whose harmonics jitter independently of each other (watery codec\n"
         "smear; vibrato is not counted) and smooths them; it is a partial repair, not a waveform restoration.\n"
+        "'stems' loads a whole song as separated stems (12-13 typical, up to 16 WAVs in one folder, Suno names like\n"
+        "'Song (Vocals).wav' become the stem labels). The full mix is found automatically ('Song.wav' next to the stems or a\n"
+        "file starting with MIX) unless --mix is given. Silent stems pass through unchanged; several stems are cleaned at once\n"
+        "within a RAM budget (half the installed RAM unless --ram-gb). Writes each cleaned stem, the REBUILT_MIX (the original\n"
+        "mix minus exactly what cleaning took out of the stems; plain stem sum when there is no mix), the\n"
+        "REBUILT_MIX_DIFFERENCE (what was removed), STEM_SUM (cleaned stems added up) and a stem session report.\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -319,6 +328,113 @@ int cmdCleanStems(int argc, char** argv) {
     return 0;
 }
 
+std::string upper(std::string t) {
+    for (char& c : t) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return t;
+}
+
+int cmdStems(int argc, char** argv) {
+    namespace fs = std::filesystem;
+    const fs::path folder = argv[2];
+    std::error_code ec;
+    if (!fs::is_directory(folder, ec)) { std::cerr << "error: " << folder.string() << " is not a folder\n"; return 1; }
+    auto preset = clean::parsePreset(argValue(argc, argv, "--preset", "gentle"));
+    if (!preset) { std::cerr << "error: " << preset.error() << "\n"; return 2; }
+    const auto settings = clean::presetSettings(*preset);
+    const std::string tag = *preset == clean::Preset::DeepClean ? "DEEP_CLEAN" : "GENTLE_CLEAN";
+    const fs::path outDir = argValue(argc, argv, "--out").empty() ? folder / ("HEM_" + tag + "_STEMS") : fs::path(argValue(argc, argv, "--out"));
+
+    std::vector<fs::path> wavs;
+    for (const auto& e : fs::directory_iterator(folder, ec)) {
+        if (!e.is_regular_file()) continue;
+        std::string ext = e.path().extension().string();
+        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".wav") wavs.push_back(e.path());
+    }
+    std::sort(wavs.begin(), wavs.end());
+    // Full mix: --mix, else a file starting with MIX, else "Song.wav" where the stems are "Song (Label).wav".
+    fs::path mixPath = argValue(argc, argv, "--mix");
+    if (mixPath.empty()) {
+        for (const auto& w : wavs)
+            if (upper(w.stem().string()).rfind("MIX", 0) == 0) { mixPath = w; break; }
+    }
+    if (mixPath.empty()) {
+        for (const auto& w : wavs) {
+            const std::string st = w.stem().string();
+            if (st.find('(') != std::string::npos) continue;
+            int matches = 0;
+            for (const auto& o : wavs)
+                if (o.stem().string().rfind(st + " (", 0) == 0) ++matches;
+            if (matches >= 2) { mixPath = w; break; }
+        }
+    }
+    std::vector<stems::StemInput> in;
+    std::vector<fs::path> stemPaths;
+    for (const auto& w : wavs) {
+        if (!mixPath.empty() && fs::equivalent(w, mixPath, ec)) continue;
+        stemPaths.push_back(w);
+    }
+    if (stemPaths.size() < 2) { std::cerr << "error: found " << stemPaths.size() << " stem WAV file(s) in " << folder.string() << "; need at least 2\n"; return 1; }
+    if (stemPaths.size() > stems::kMaxStems) { std::cerr << "error: " << stemPaths.size() << " stems found; the limit is " << stems::kMaxStems << "\n"; return 1; }
+    std::printf("HEM CounterWave stem session (%s): %zu stems in %s\n", settings.presetName.c_str(), stemPaths.size(), folder.string().c_str());
+    for (const auto& p : stemPaths) {
+        auto w = readWav(p.string());
+        if (!w) { std::cerr << "error reading " << p.string() << ": " << w.error() << "\n"; return 1; }
+        in.push_back({stems::labelFromFilename(p.string()), std::move(w->audio)});
+        std::printf("  stem %2zu: %-16s  %s\n", in.size(), in.back().label.c_str(), p.filename().string().c_str());
+    }
+    AudioBuffer mix;
+    bool haveMix = false;
+    if (!mixPath.empty()) {
+        auto w = readWav(mixPath.string());
+        if (!w) { std::cerr << "error reading mix " << mixPath.string() << ": " << w.error() << "\n"; return 1; }
+        mix = std::move(w->audio);
+        haveMix = true;
+        std::printf("  full mix: %s\n", mixPath.filename().string().c_str());
+    } else {
+        std::printf("  full mix: none found (the recombine check compares against the stem sum only)\n");
+    }
+    fs::create_directories(outDir, ec);
+    stems::SessionOptions o;
+    if (const auto r = argValue(argc, argv, "--ram-gb"); !r.empty()) o.ramBytesOverride = static_cast<std::uint64_t>(std::stod(r) * 1024.0 * 1024.0 * 1024.0);
+    if (const auto r = argValue(argc, argv, "--workers"); !r.empty()) o.maxWorkers = std::max(1, std::stoi(r));
+    EncodeOptions eo;
+    eo.format = SampleFormat::Float32;
+    std::string writeError;
+    std::vector<std::string> outNames(in.size());
+    auto sink = [&](std::size_t i, const AudioBuffer& out, const clean::ChainReport& rep) {
+        std::string safe = in[i].label;
+        for (char& c : safe)
+            if (c == ' ' || c == '/' || c == '\\' || c == ':') c = '_';
+        const fs::path op = outDir / (std::to_string(i + 1) + "_" + safe + "_" + tag + ".wav");
+        outNames[i] = op.filename().string();
+        if (samePath(stemPaths[i].string(), op.string())) { writeError = "refused: would overwrite " + op.string(); return; }
+        if (auto r = writeWav(op.string(), out, eo); !r && writeError.empty()) writeError = r.error();
+        writeText((outDir / (std::to_string(i + 1) + "_" + safe + "_" + tag + "_report.json")).string(), clean::toJson(rep));
+        std::printf("  done: %s\n", op.filename().string().c_str());
+        std::fflush(stdout);
+    };
+    AudioBuffer rebuilt, stemSum;
+    auto res = stems::runStemSession(in, haveMix ? &mix : nullptr, settings, o, sink, &rebuilt, haveMix ? &stemSum : nullptr);
+    if (!res) { std::cerr << "error: " << res.error() << "\n"; return 1; }
+    if (!writeError.empty()) { std::cerr << "error writing: " << writeError << "\n"; return 1; }
+    const fs::path rp = outDir / ("REBUILT_MIX_" + tag + ".wav");
+    if (auto r = writeWav(rp.string(), rebuilt, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
+    if (haveMix) {
+        AudioBuffer d(mix.channels(), mix.frames(), mix.sampleRate());
+        for (int c = 0; c < d.channels(); ++c)
+            for (std::size_t k = 0; k < d.frames(); ++k) d.channel(c)[k] = mix.channel(c)[k] - rebuilt.channel(c)[k];
+        (void)writeWav((outDir / ("REBUILT_MIX_" + tag + "_DIFFERENCE.wav")).string(), d, eo);
+        (void)writeWav((outDir / ("STEM_SUM_" + tag + ".wav")).string(), stemSum, eo);
+    }
+    const std::string txt = stems::toPlainText(*res);
+    writeText((outDir / "stem_session_report.txt").string(), txt);
+    writeText((outDir / "stem_session_report.json").string(), stems::toJson(*res));
+    std::fputs(txt.c_str(), stdout);
+    std::printf("Written to %s\n", outDir.string().c_str());
+    return 0;
+}
+
 // Shared runner for the crackle and pulse engines: report always; repair only when an output path is given.
 int cmdImpulseEngine(int argc, char** argv, IEngine& eng, const char* what, const char* sensMin) {
     const std::string in = argv[2];
@@ -380,6 +496,7 @@ int main(int argc, char** argv) {
     if (cmd == "lab" && argc >= 3) return cmdLab(argv[2]);
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
     if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
+    if (cmd == "stems" && argc >= 3) return cmdStems(argc, argv);
     if (cmd == "decrackle" && argc >= 3) { decrackle::DecrackleEngine e; return cmdImpulseEngine(argc, argv, e, "crackle", "3"); }
     if (cmd == "dethump" && argc >= 3) { dethump::DethumpEngine e; return cmdImpulseEngine(argc, argv, e, "pulses/thumps", "4"); }
     if (cmd == "denoise" && argc >= 3) { denoise::DenoiseEngine e; return cmdImpulseEngine(argc, argv, e, "noise floor", nullptr); }

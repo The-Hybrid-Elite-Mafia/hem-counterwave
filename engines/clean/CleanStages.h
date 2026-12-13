@@ -18,6 +18,8 @@
 namespace cw::clean {
 
 // Frame-major real field (frames x bins).
+struct FieldF; // float magnitude store, used by the stem session to keep 12-16 full-length stems in memory
+
 struct Field {
     std::size_t frames = 0, bins = 0;
     std::vector<double> v;
@@ -25,6 +27,16 @@ struct Field {
     Field(std::size_t f, std::size_t b, double init) : frames(f), bins(b), v(f * b, init) {}
     double& at(std::size_t f, std::size_t k) { return v[f * bins + k]; }
     double at(std::size_t f, std::size_t k) const { return v[f * bins + k]; }
+};
+
+// Same layout as Field, single precision (half the memory). Used for large multi-stem magnitude stores.
+struct FieldF {
+    std::size_t frames = 0, bins = 0;
+    std::vector<float> v;
+    FieldF() = default;
+    FieldF(std::size_t f, std::size_t b, float init) : frames(f), bins(b), v(f * b, init) {}
+    float& at(std::size_t f, std::size_t k) { return v[f * bins + k]; }
+    float at(std::size_t f, std::size_t k) const { return v[f * bins + k]; }
 };
 
 // Median-filter harmonic/percussive estimates (Fitzgerald 2010): H = median across time, P = median across frequency.
@@ -71,6 +83,10 @@ Field resonanceGains(const Field& mag, double sampleRate, std::size_t fftSize, d
 // Returns one gain field per stem. 'mags' are the magnitude fields of all stems (same channel).
 std::vector<Field> stemBleedGains(const std::vector<Field>& mags, double sampleRate, std::size_t fftSize, double strength,
                                   std::vector<double>* bleedEstimateDb = nullptr);
+// One stem at a time, from single-precision magnitudes: the gain field for stem i only, so a session never holds more
+// than one gain field. Same estimate as stemBleedGains. use[j] = false leaves stem j out as a bleed source (silent stems).
+Field stemBleedGainFor(std::size_t i, const std::vector<FieldF>& mags, const std::vector<bool>& use, double sampleRate, std::size_t fftSize,
+                       double strength, std::vector<double>* bleedEstimateRowDb = nullptr);
 
 // Stage 5b. Conservative declip: runs of >= 3 samples at or above 99.9% of the file's peak, where that peak is
 // >= 0.98 full scale, are reconstructed with LSAR and then forced to stay at least at the clip level with the same

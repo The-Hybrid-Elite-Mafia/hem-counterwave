@@ -442,76 +442,107 @@ Field resonanceGains(const Field& mag, double fs, std::size_t n, double strength
     return g;
 }
 
-std::vector<Field> stemBleedGains(const std::vector<Field>& mags, double fs, std::size_t n, double strength,
-                                  std::vector<double>* bleedEstimateDb) {
-    const std::size_t S = mags.size();
-    std::vector<Field> gains;
-    for (std::size_t i = 0; i < S; ++i) gains.emplace_back(mags[i].frames, mags[i].bins, 1.0);
-    if (S < 2) return gains;
-    const std::size_t F = mags[0].frames, B = mags[0].bins;
-    // 1/3-octave band edges from 40 Hz.
+namespace {
+std::vector<std::size_t> bleedBandEdges(double fs, std::size_t n, std::size_t B) {
     std::vector<std::size_t> edges{0};
     for (double hz = 40.0; hz < fs / 2.0; hz *= std::pow(2.0, 1.0 / 3.0)) {
         const std::size_t k = hzToBin(hz, fs, n, B);
         if (k > edges.back()) edges.push_back(k);
     }
     edges.push_back(B);
-    if (bleedEstimateDb) bleedEstimateDb->assign(S * S, -400.0);
-    for (std::size_t i = 0; i < S; ++i) {
-        Field leak(F, B, 0.0); // estimated leakage power into stem i
-        for (std::size_t j = 0; j < S; ++j) {
-            if (j == i) continue;
-            double worst = -400.0;
-            // Per band: ratios |own|/|other| in bins where the other stem is strong (frames where it is loud). Where
-            // this stem's own source is absent, the ratio is the pure leakage, so a low percentile estimates it.
-            std::vector<double> bandC(edges.size(), -1.0), all;
-            for (std::size_t e = 0; e + 1 < edges.size(); ++e) {
-                const std::size_t a = edges[e], b = edges[e + 1];
-                std::vector<double> ej(F), ratio;
-                for (std::size_t f = 0; f < F; ++f) {
-                    double s = 0.0;
-                    for (std::size_t k = a; k < b; ++k) s += mags[j].at(f, k) * mags[j].at(f, k);
-                    ej[f] = s;
-                }
-                const double loud = percentile(ej, 0.7);
-                if (!(loud > 0.0)) continue;
-                for (std::size_t f = 0; f < F; ++f) {
-                    if (ej[f] < loud) continue;
-                    for (std::size_t k = a; k < b; ++k) {
-                        const double mj = mags[j].at(f, k);
-                        if (mj * mj * static_cast<double>(b - a) < 0.1 * ej[f]) continue; // only bins where the other stem is strong
-                        ratio.push_back(mags[i].at(f, k) / (mj + kEps));
-                    }
-                }
-                if (ratio.empty()) continue;
-                bandC[e] = percentile(ratio, 0.05);
-                all.insert(all.end(), ratio.begin(), ratio.end());
+    return edges;
+}
+
+// Gain field for stem i (shared by the double and the float magnitude stores). `use[j]` = false leaves stem j out
+// as a bleed source. estRow (size S) receives the worst-band bleed estimate per source stem, in dB.
+template <class M>
+Field bleedGainFor(std::size_t i, const std::vector<M>& mags, const std::vector<bool>& use, const std::vector<std::size_t>& edges,
+                   double strength, double* estRow) {
+    const std::size_t S = mags.size();
+    const std::size_t F = mags[i].frames, B = mags[i].bins;
+    Field gain(F, B, 1.0);
+    Field leak(F, B, 0.0); // estimated leakage power into stem i
+    for (std::size_t j = 0; j < S; ++j) {
+        if (j == i || !use[j]) continue;
+        double worst = -400.0;
+        // Per band: ratios |own|/|other| in bins where the other stem is strong (frames where it is loud). Where
+        // this stem's own source is absent, the ratio is the pure leakage, so a low percentile estimates it.
+        std::vector<double> bandC(edges.size(), -1.0), all;
+        for (std::size_t e = 0; e + 1 < edges.size(); ++e) {
+            const std::size_t a = edges[e], b = edges[e + 1];
+            std::vector<double> ej(F), ratio;
+            for (std::size_t f = 0; f < F; ++f) {
+                double s = 0.0;
+                for (std::size_t k = a; k < b; ++k) s += static_cast<double>(mags[j].at(f, k)) * static_cast<double>(mags[j].at(f, k));
+                ej[f] = s;
             }
-            if (all.empty()) continue;
-            // In a band where this stem's own source never stops (a sustained part), the percentile sees the source,
-            // not the leakage. Bleed is limited to twice the broadband estimate and never above -6 dB.
-            const double broad = percentile(all, 0.05);
-            for (std::size_t e = 0; e + 1 < edges.size(); ++e) {
-                if (bandC[e] < 0.0) continue;
-                const double c = std::min({bandC[e], 2.0 * broad, 0.5});
-                worst = std::max(worst, linToDb(c));
-                for (std::size_t f = 0; f < F; ++f)
-                    for (std::size_t k = edges[e]; k < edges[e + 1]; ++k) {
-                        const double l = c * mags[j].at(f, k);
-                        leak.at(f, k) += l * l;
-                    }
+            const double loud = percentile(ej, 0.7);
+            if (!(loud > 0.0)) continue;
+            for (std::size_t f = 0; f < F; ++f) {
+                if (ej[f] < loud) continue;
+                for (std::size_t k = a; k < b; ++k) {
+                    const double mj = mags[j].at(f, k);
+                    if (mj * mj * static_cast<double>(b - a) < 0.1 * ej[f]) continue; // only bins where the other stem is strong
+                    ratio.push_back(static_cast<double>(mags[i].at(f, k)) / (mj + kEps));
+                }
             }
-            if (bleedEstimateDb) (*bleedEstimateDb)[i * S + j] = worst;
+            if (ratio.empty()) continue;
+            bandC[e] = percentile(ratio, 0.05);
+            all.insert(all.end(), ratio.begin(), ratio.end());
         }
-        for (std::size_t f = 0; f < F; ++f)
-            for (std::size_t k = 0; k < B; ++k) {
-                const double own = mags[i].at(f, k) * mags[i].at(f, k) + kEps;
-                const double gain = std::sqrt(std::max(0.0, 1.0 - strength * leak.at(f, k) / own));
-                gains[i].at(f, k) = std::clamp(gain, dbToLin(-18.0), 1.0);
-            }
-        smoothGains(gains[i]);
+        if (all.empty()) continue;
+        // In a band where this stem's own source never stops (a sustained part), the percentile sees the source,
+        // not the leakage. Bleed is limited to twice the broadband estimate and never above -6 dB.
+        const double broad = percentile(all, 0.05);
+        for (std::size_t e = 0; e + 1 < edges.size(); ++e) {
+            if (bandC[e] < 0.0) continue;
+            const double c = std::min({bandC[e], 2.0 * broad, 0.5});
+            worst = std::max(worst, linToDb(c));
+            for (std::size_t f = 0; f < F; ++f)
+                for (std::size_t k = edges[e]; k < edges[e + 1]; ++k) {
+                    const double l = c * mags[j].at(f, k);
+                    leak.at(f, k) += l * l;
+                }
+        }
+        if (estRow) estRow[j] = worst;
     }
+    for (std::size_t f = 0; f < F; ++f)
+        for (std::size_t k = 0; k < B; ++k) {
+            const double m = mags[i].at(f, k);
+            const double own = m * m + kEps;
+            const double g = std::sqrt(std::max(0.0, 1.0 - strength * leak.at(f, k) / own));
+            gain.at(f, k) = std::clamp(g, dbToLin(-18.0), 1.0);
+        }
+    smoothGains(gain);
+    return gain;
+}
+} // namespace
+
+std::vector<Field> stemBleedGains(const std::vector<Field>& mags, double fs, std::size_t n, double strength,
+                                  std::vector<double>* bleedEstimateDb) {
+    const std::size_t S = mags.size();
+    std::vector<Field> gains;
+    if (S < 2) {
+        for (std::size_t i = 0; i < S; ++i) gains.emplace_back(mags[i].frames, mags[i].bins, 1.0);
+        return gains;
+    }
+    const auto edges = bleedBandEdges(fs, n, mags[0].bins);
+    if (bleedEstimateDb) bleedEstimateDb->assign(S * S, -400.0);
+    const std::vector<bool> use(S, true);
+    for (std::size_t i = 0; i < S; ++i)
+        gains.push_back(bleedGainFor(i, mags, use, edges, strength, bleedEstimateDb ? bleedEstimateDb->data() + i * S : nullptr));
     return gains;
+}
+
+Field stemBleedGainFor(std::size_t i, const std::vector<FieldF>& mags, const std::vector<bool>& use, double fs, std::size_t n,
+                       double strength, std::vector<double>* bleedEstimateRowDb) {
+    const std::size_t S = mags.size();
+    if (bleedEstimateRowDb) bleedEstimateRowDb->assign(S, -400.0);
+    std::size_t others = 0;
+    for (std::size_t j = 0; j < S; ++j) others += (j != i && use[j]) ? 1 : 0;
+    if (others == 0) return Field(mags[i].frames, mags[i].bins, 1.0);
+    const auto edges = bleedBandEdges(fs, n, mags[i].bins);
+    return bleedGainFor(i, mags, use, edges, strength, bleedEstimateRowDb ? bleedEstimateRowDb->data() : nullptr);
 }
 
 DeclipReport declipRuns(std::vector<double>& x, std::size_t maxRun, double strength) {

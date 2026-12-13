@@ -91,6 +91,14 @@ std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, cons
 std::expected<std::vector<ChainReport>, std::string> runAutoChainStems(const std::vector<AudioBuffer>& stems, const ChainSettings& s,
                                                                        std::vector<AudioBuffer>& out);
 
+// Stages 2-5 on one buffer (the stem session runs these per stem, several stems at a time).
+ChainReport runCleanupStages(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded);
+// Stage 1 in place across all stems. use[i] = false leaves stem i untouched and out of the bleed estimate (silent stems).
+// Memory: single-precision magnitudes of the active stems for one channel at a time plus one spectrogram and one gain field.
+// Returns per stem the estimated bleed from every other stem in dB (worst 1/3-octave band, -400 = none; empty = stage not run).
+std::expected<std::vector<std::vector<double>>, std::string> applyStemBleed(std::vector<AudioBuffer>& stems, const std::vector<bool>& use,
+                                                                            const ChainSettings& s);
+
 std::string toJson(const ChainReport& r);
 std::string toPlainText(const ChainReport& r);
 

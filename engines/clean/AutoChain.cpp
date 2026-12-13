@@ -361,36 +361,56 @@ std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, cons
     return runStages2to5(in, s, out, false);
 }
 
-std::expected<std::vector<ChainReport>, std::string> runAutoChainStems(const std::vector<AudioBuffer>& stems, const ChainSettings& s,
-                                                                       std::vector<AudioBuffer>& out) {
+ChainReport runCleanupStages(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded) {
+    return runStages2to5(in, s, out, stemsLoaded);
+}
+
+std::expected<std::vector<std::vector<double>>, std::string> applyStemBleed(std::vector<AudioBuffer>& stems, const std::vector<bool>& use,
+                                                                            const ChainSettings& s) {
     if (stems.empty()) return std::unexpected("no stems");
+    if (use.size() != stems.size()) return std::unexpected("one use flag per stem is required");
     for (const auto& st : stems)
         if (!st.sameShape(stems[0]) || st.sampleRate() != stems[0].sampleRate())
             return std::unexpected("all stems must have the same length, channel count and sample rate");
-    std::vector<AudioBuffer> stage1 = stems;
-    std::vector<std::vector<double>> bleedDb(stems.size());
-    if (s.enableStage[1] && stems.size() >= 2 && s.strength > 0.0) {
-        const double fs = stems[0].sampleRate();
-        const std::size_t n = fftSizeFor(fs);
-        for (int ch = 0; ch < stems[0].channels(); ++ch) {
-            std::vector<stft::Spectrogram> sp;
-            std::vector<Field> mags;
-            for (const auto& st : stems) {
-                sp.push_back(stft::analyze(st.channel(ch), fs, n, n / 4));
-                Field m(sp.back().frames, sp.back().bins, 0.0);
-                for (std::size_t i = 0; i < m.v.size(); ++i) m.v[i] = std::abs(sp.back().X[i]);
-                mags.push_back(std::move(m));
-            }
-            std::vector<double> est;
-            auto gains = stemBleedGains(mags, fs, n, std::clamp(s.strength, 0.0, 1.0), &est);
-            for (std::size_t i = 0; i < stems.size(); ++i) {
-                for (std::size_t k = 0; k < sp[i].X.size(); ++k) sp[i].X[k] *= gains[i].v[k];
-                stage1[i].channel(ch) = stft::synthesize(sp[i]);
-                if (ch == 0) bleedDb[i] = std::vector<double>(est.begin() + static_cast<std::ptrdiff_t>(i * stems.size()),
-                                                              est.begin() + static_cast<std::ptrdiff_t>((i + 1) * stems.size()));
-            }
+    const std::size_t S = stems.size();
+    std::vector<std::vector<double>> bleedDb(S);
+    std::size_t active = 0;
+    for (bool u : use) active += u ? 1 : 0;
+    if (!s.enableStage[1] || active < 2 || !(s.strength > 0.0)) return bleedDb;
+    const double fs = stems[0].sampleRate();
+    const std::size_t n = fftSizeFor(fs);
+    const double strength = std::clamp(s.strength, 0.0, 1.0);
+    for (int ch = 0; ch < stems[0].channels(); ++ch) {
+        // Single-precision magnitudes of every active stem (about 4 bytes x 2 per sample per stem); spectra are
+        // recomputed per stem when the gain is applied, so only one complex spectrogram exists at a time.
+        std::vector<FieldF> mags(S);
+        for (std::size_t i = 0; i < S; ++i) {
+            if (!use[i]) continue;
+            const auto sp = stft::analyze(stems[i].channel(ch), fs, n, n / 4);
+            FieldF m(sp.frames, sp.bins, 0.0f);
+            for (std::size_t k = 0; k < m.v.size(); ++k) m.v[k] = static_cast<float>(std::abs(sp.X[k]));
+            mags[i] = std::move(m);
+        }
+        std::vector<double> est;
+        for (std::size_t i = 0; i < S; ++i) {
+            if (!use[i]) continue;
+            Field g = stemBleedGainFor(i, mags, use, fs, n, strength, &est);
+            if (ch == 0) bleedDb[i] = est;
+            auto sp = stft::analyze(stems[i].channel(ch), fs, n, n / 4);
+            for (std::size_t k = 0; k < sp.X.size(); ++k) sp.X[k] *= g.v[k];
+            stems[i].channel(ch) = stft::synthesize(sp);
         }
     }
+    return bleedDb;
+}
+
+std::expected<std::vector<ChainReport>, std::string> runAutoChainStems(const std::vector<AudioBuffer>& stems, const ChainSettings& s,
+                                                                       std::vector<AudioBuffer>& out) {
+    if (stems.empty()) return std::unexpected("no stems");
+    std::vector<AudioBuffer> stage1 = stems;
+    auto bleed = applyStemBleed(stage1, std::vector<bool>(stems.size(), true), s);
+    if (!bleed) return std::unexpected(bleed.error());
+    const auto& bleedDb = *bleed;
     std::vector<ChainReport> reps;
     out.clear();
     for (std::size_t i = 0; i < stems.size(); ++i) {
