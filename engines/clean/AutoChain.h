@@ -14,6 +14,7 @@
 // the shared strength is multiplied by 0.7 and the stages are recomputed, until the difference passes
 // or strength falls below 5% (then stages 2-4 are bypassed and the input passes through them unchanged).
 #include "core/audio/AudioBuffer.h"
+#include "core/residual/CounterWave.h"
 
 #include <expected>
 #include <string>
@@ -86,13 +87,17 @@ struct ChainReport {
 };
 
 // Mix mode (stage 1 is skipped).
-std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out);
+// Optional 'ledger' (constructed from 'in'): records each stage's residual (Phase O, CounterWave Core). The output is
+// bit-identical with or without a ledger; recording costs two extra resyntheses and the residuals' memory.
+std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out,
+                                                     residual::CorrectionLedger* ledger = nullptr);
 // Stem mode: stage 1 across all stems, then stages 2-5 on each stem. Reports are per stem.
 std::expected<std::vector<ChainReport>, std::string> runAutoChainStems(const std::vector<AudioBuffer>& stems, const ChainSettings& s,
                                                                        std::vector<AudioBuffer>& out);
 
 // Stages 2-5 on one buffer (the stem session runs these per stem, several stems at a time).
-ChainReport runCleanupStages(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded);
+ChainReport runCleanupStages(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
+                             residual::CorrectionLedger* ledger = nullptr);
 // Stage 1 in place across all stems. use[i] = false leaves stem i untouched and out of the bleed estimate (silent stems).
 // Memory: single-precision magnitudes of the active stems for one channel at a time plus one spectrogram and one gain field.
 // Returns per stem the estimated bleed from every other stem in dB (worst 1/3-octave band, -400 = none; empty = stage not run).

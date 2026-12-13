@@ -39,6 +39,10 @@ A standalone C++23 audio restoration lab for AI-generated music: the engine core
   In the Studio: open a stem folder and switch **AI REBUILD** on. A stem the AI wipes out is caught and gets the normal
   cleaning instead. See `reports/phase_M2_ai_rebuild.md` (models trained on non-commercial data: check before selling).
 - **Ground-truth lab** that makes clean test music, injects known clicks, and scores the repair against the clean original.
+- **CounterWave Core** (`clean ... --ledger folder`): records what every cleaning stage changed as its own audio file,
+  proves the stages add up exactly to the total change, flags stages that undo or repeat each other's work, and can
+  reject a stage or a whole class of change (`--reject 2`, `--reject-class D`). Output unchanged. See
+  `reports/phase_O_counterwave_core.md`.
 - **Competition lab** (`counterwave_cli compete`): six gap-repair methods, three click detectors and a per-click referee
   compete on the ground-truth lab under objectives fixed before the run; the simplest method that meets them all wins,
   or the lab abstains. First result: nobody qualified, LSAR and the AR detector stay. The referee (`restore --method
@@ -66,6 +70,7 @@ counterwave_cli air     song.wav                                      # report a
 counterwave_cli hum     song.wav fixed.wav --difference removed.wav   # mains hum / whine / steady generator tones, fitted and subtracted
 counterwave_cli warble  song.wav                                      # report "watery" harmonics on held notes (vibrato is not counted)
 counterwave_cli lab lab_output/                           # rerun the measured benchmark
+counterwave_cli clean song.wav out.wav --preset deep --ledger ledger/   # plus one residual WAV per stage
 counterwave_cli compete compete_output/ [--quick]          # competition lab: methods vs ground truth, raw JSON/CSV + report
 ```
 

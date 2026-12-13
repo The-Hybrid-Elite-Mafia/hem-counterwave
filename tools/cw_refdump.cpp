@@ -6,6 +6,9 @@
 #include "core/numerics/Fft.h"
 #include "engines/declick/ArInterpolators.h"
 #include "engines/declick/OutlierDetectors.h"
+#include "core/lab/SpectralDefects.h"
+#include "core/residual/CounterWave.h"
+#include "engines/clean/AutoChain.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -115,6 +118,34 @@ int main(int argc, char** argv) {
         std::vector<double> ev;
         for (const auto& e : declick::detectHampel(y, 0, oc)) { ev.push_back(static_cast<double>(e.start)); ev.push_back(static_cast<double>(e.length)); }
         dump(d + "/pn_hampel_events.f64", ev);
+    }
+    // 8) Phase O CounterWave Core: Deep Clean on 3 s of mono lab mix with clicks + haze + sibilance, with a ledger.
+    {
+        AudioBuffer m(1, 0, 44100.0);
+        auto mx = lab::makeClean(lab::Material::Mix, 44100.0, 3.0, 99);
+        m = AudioBuffer(1, mx.size(), 44100.0);
+        m.channel(0) = mx;
+        (void)lab::injectClicks(m, lab::ClickSpec{}, 8);
+        lab::addInto(m, lab::makeHaze(m, -30.0, 21));
+        lab::addInto(m, lab::makeSibilance(m, -18.0, 22, nullptr));
+        residual::CorrectionLedger L(m);
+        AudioBuffer y;
+        if (!clean::runAutoChain(m, clean::presetSettings(clean::Preset::DeepClean), y, &L)) { std::fprintf(stderr, "chain failed\n"); return 1; }
+        dump(d + "/cw_x.f64", m.channel(0));
+        dump(d + "/cw_y.f64", y.channel(0));
+        std::vector<double> rs;
+        for (const auto& st : L.stages()) { auto sr = L.stageResidual(st.index); rs.insert(rs.end(), sr.channel(0).begin(), sr.channel(0).end()); }
+        dump(d + "/cw_residuals.f64", rs);
+        dump(d + "/cw_rollback_B.f64", L.rollback({}, {'B'}).audio.channel(0));
+        // conflicts as a dense table: for each pair a<b, [a, b, undo_fraction, repeat_fraction]
+        std::vector<double> cf;
+        for (const auto& c : L.conflicts()) {
+            cf.push_back(c.stageA);
+            cf.push_back(c.stageB);
+            cf.push_back(c.kind == residual::ConflictKind::Undo ? 0.0 : 1.0);
+            cf.push_back(c.sharedTileFraction);
+        }
+        dump(d + "/cw_conflicts.f64", cf);
     }
     std::printf("reference dump written to %s\n", d.c_str());
     return 0;

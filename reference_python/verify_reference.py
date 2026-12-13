@@ -173,6 +173,49 @@ def hampel_events_reference(y, K=8.0, half=16, pad=2, merge=8, max_click=96, min
     return events
 
 
+def conflicts_reference(x, residuals, n=2048, thr_db=-60.0):
+    """Independent tile-overlap count: Hann frames fully inside the signal (last one aligned to the end),
+    numpy.fft.rfft, tiles where a stage acted, and the direction of two stages' changes there."""
+    N = len(x)
+    hop = n // 2
+    starts = list(range(0, N - n + 1, hop))
+    if starts[-1] != N - n:
+        starts.append(N - n)
+    w = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(n) / n)
+    S = len(residuals)
+    thr = 10 ** (thr_db / 10)
+    acted_b = np.zeros((S, S)); undo = np.zeros((S, S)); rep = np.zeros((S, S))
+    e_undo = np.zeros((S, S)); e_rep = np.zeros((S, S))
+    in_e = 0.0
+    for st in starts:
+        X = np.fft.rfft(x[st:st + n] * w)
+        fe = np.sum(np.abs(X) ** 2)
+        in_e += fe
+        R = [np.fft.rfft(r[st:st + n] * w) for r in residuals]
+        xe = np.maximum(np.abs(X) ** 2, 1e-8 * fe / len(X) + 1e-30)
+        for b in range(1, S):
+            eb = np.abs(R[b]) ** 2
+            ab = eb > thr * xe
+            for a in range(b):
+                ea = np.abs(R[a]) ** 2
+                acted_b[a, b] += np.sum(ab)
+                both = ab & (ea > thr * xe)
+                cosv = np.real(R[a] * np.conj(R[b]))[both] / np.sqrt(ea[both] * eb[both])
+                undo[a, b] += np.sum(cosv < -0.5); e_undo[a, b] += np.sum(eb[both][cosv < -0.5])
+                rep[a, b] += np.sum(cosv > 0.5); e_rep[a, b] += np.sum(eb[both][cosv > 0.5])
+    out = []
+    for a in range(S):
+        for b in range(a + 1, S):
+            if acted_b[a, b] <= 0:
+                continue
+            for kind, cnt, en in ((0, undo[a, b], e_undo[a, b]), (1, rep[a, b], e_rep[a, b])):
+                frac = cnt / acted_b[a, b]
+                edb = 10 * np.log10(en / in_e) if en > 0 else -400.0
+                if frac >= 0.01 and edb >= -70.0:
+                    out.append((a + 1, b + 1, kind, frac))
+    return out
+
+
 def main():
     exe, work = sys.argv[1], Path(sys.argv[2])
     work.mkdir(parents=True, exist_ok=True)
@@ -266,6 +309,20 @@ def main():
     ev_ref = hampel_events_reference(load(work, "pn_spiky.f64"))
     ev_cpp = [tuple(int(v) for v in pair) for pair in load(work, "pn_hampel_events.f64").reshape(-1, 2)]
     check("hampel_events", ev_ref == ev_cpp, f"python {ev_ref} vs C++ {ev_cpp}")
+
+    # 9) Phase O CounterWave Core: residual arithmetic, rollback and conflict counts
+    cx, cy = load(work, "cw_x.f64"), load(work, "cw_y.f64")
+    res = load(work, "cw_residuals.f64").reshape(-1, len(cx))
+    err = np.max(np.abs(cx + res.sum(axis=0) - cy))
+    check("counterwave_residual_sum", err <= 1e-12 * max(1.0, np.max(np.abs(cx))), f"max |x + sum r - y| = {err:.2e} over {res.shape[0]} stages")
+    rb = load(work, "cw_rollback_B.f64")
+    err = np.max(np.abs(rb - (cx + res[0] + res[1] + res[2])))
+    check("counterwave_rollback_class_B", err <= 1e-12, f"max abs err {err:.2e}")
+    ref = conflicts_reference(cx, list(res))
+    got = [tuple(v) for v in load(work, "cw_conflicts.f64").reshape(-1, 4)]
+    same = len(ref) == len(got) and all(int(r[0]) == int(g[0]) and int(r[1]) == int(g[1]) and int(r[2]) == int(g[2]) and abs(r[3] - g[3]) < 1e-9
+                                        for r, g in zip(ref, got))
+    check("counterwave_conflicts", same, f"python {[(a, b, k, round(float(f), 4)) for a, b, k, f in ref]} vs C++ {[(int(a), int(b), int(k), round(float(f), 4)) for a, b, k, f in got]}")
 
     (work / "python_reference_results.json").write_text(json.dumps(
         {"numpy": np.__version__, "results": RESULTS}, indent=2))
