@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -89,6 +90,49 @@ std::string labelFromFilename(const std::string& path) {
         return stem.substr(open + 1, close - open - 1);
     std::replace(stem.begin(), stem.end(), '_', ' ');
     return stem;
+}
+
+std::expected<StemFolder, std::string> scanStemFolder(const std::filesystem::path& folder, const std::filesystem::path& mixOverride) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_directory(folder, ec)) return std::unexpected("not a folder: " + folder.string());
+    std::vector<fs::path> wavs;
+    for (const auto& e : fs::directory_iterator(folder, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        std::string ext = e.path().extension().string();
+        for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (ext == ".wav") wavs.push_back(e.path());
+    }
+    if (ec) return std::unexpected("could not read the folder: " + ec.message());
+    std::sort(wavs.begin(), wavs.end());
+    StemFolder sf;
+    sf.mix = mixOverride;
+    if (sf.mix.empty()) {
+        for (const auto& w : wavs) {
+            std::string st = w.stem().string();
+            for (char& ch : st) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            if (st.rfind("MIX", 0) == 0) { sf.mix = w; break; }
+        }
+    }
+    if (sf.mix.empty()) {
+        for (const auto& w : wavs) {
+            const std::string st = w.stem().string();
+            if (st.find('(') != std::string::npos) continue;
+            int matches = 0;
+            for (const auto& o : wavs)
+                if (o.stem().string().rfind(st + " (", 0) == 0) ++matches;
+            if (matches >= 2) { sf.mix = w; break; }
+        }
+    }
+    for (const auto& w : wavs) {
+        if (!sf.mix.empty() && fs::equivalent(w, sf.mix, ec)) continue;
+        sf.stems.push_back(w);
+    }
+    if (sf.stems.size() < 2)
+        return std::unexpected("found " + std::to_string(sf.stems.size()) + " stem WAV file(s) in " + folder.string() + "; need at least 2");
+    if (sf.stems.size() > kMaxStems)
+        return std::unexpected(std::to_string(sf.stems.size()) + " stems found; the limit is " + std::to_string(kMaxStems));
+    return sf;
 }
 
 std::uint64_t physicalMemoryBytes() {

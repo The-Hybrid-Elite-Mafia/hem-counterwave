@@ -5,7 +5,7 @@
 // SAVE FILES writes the same files as the GENTLE_CLEAN.bat / DEEP_CLEAN.bat tools, next to the song.
 //
 // Everything runs locally. Optional automation flags (used by the build checks, harmless for users):
-//   --open <song>  --select <1-5>  --seek <seconds>  --zoom <start> <end>  --loop <start> <end>
+//   --open <song or stem folder>  --stem <n> (stem mode: listen to stem n alone)  --select <1-5>  --seek <seconds>  --zoom <start> <end>  --loop <start> <end>
 //   --boost <dB>  --wait-renders  --null-audio  --screenshot <file.ppm>  --frames <n>  --size <w> <h>  --play
 #include "apps/studio/HemTheme.h"
 #include "apps/studio/Media.h"
@@ -72,6 +72,7 @@ double linToDb(double v) { return v > 0.0 ? 20.0 * std::log10(v) : -400.0; }
 struct Options {
     std::string open;
     int select = 0;
+    int stem = 0;
     double seek = -1.0;
     double zoomA = -1.0, zoomB = -1.0;
     double loopA = -1.0, loopB = -1.0;
@@ -91,6 +92,7 @@ Options parseArgs(int argc, char** argv) {
         auto next = [&](double& v) { if (i + 1 < argc) v = std::atof(argv[++i]); };
         if (a == "--open" && i + 1 < argc) o.open = argv[++i];
         else if (a == "--select" && i + 1 < argc) o.select = std::atoi(argv[++i]);
+        else if (a == "--stem" && i + 1 < argc) o.stem = std::atoi(argv[++i]);
         else if (a == "--seek") next(o.seek);
         else if (a == "--zoom") { next(o.zoomA); next(o.zoomB); }
         else if (a == "--loop") { next(o.loopA); next(o.loopB); }
@@ -163,6 +165,7 @@ public:
     }
 
     void applyAutomationView() {
+        if (opt_.stem >= 1 && session_.stemMode()) focusStem(opt_.stem - 1);
         if (opt_.select >= 1 && opt_.select <= kSourceCount) engine_.selectSource(static_cast<Source>(opt_.select - 1));
         if (opt_.zoomA >= 0.0 && opt_.zoomB > opt_.zoomA) { viewStart_ = opt_.zoomA; viewLen_ = opt_.zoomB - opt_.zoomA; }
         if (opt_.loopA >= 0.0 && opt_.loopB > opt_.loopA) setLoop(true, opt_.loopA, opt_.loopB);
@@ -180,6 +183,7 @@ public:
 
     void frame() {
         handlePendingOpen();
+        if (pendingFocus_ != kNoFocus) { const int f = pendingFocus_; pendingFocus_ = kNoFocus; focusStem(f); }
         session_.poll();
         announceRenders();
         handleKeys();
@@ -242,6 +246,8 @@ private:
     }
 
     void openSong(const std::string& path) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(pathFromUtf8(path), ec)) { openStems(path); return; }
         engine_.pause();
         output_.close(); // the audio callback must be stopped while tracks are swapped
         auto r = session_.openFile(path);
@@ -260,6 +266,54 @@ private:
         session_.startRender(Preset::GentleClean);
         session_.startRender(Preset::DeepClean);
         status("Loaded " + session_.song().name + ". Gentle Clean, then Deep Clean, render in the background; press SPACE to listen to the original now.", false);
+    }
+
+    void openStems(const std::string& folder) {
+        engine_.pause();
+        output_.close(); // the audio callback must be stopped while tracks are swapped
+        auto r = session_.openStemFolder(folder);
+        if (!r) {
+            status("Could not open the stem folder: " + r.error(), true);
+            if (session_.song().loaded) openOutput();
+            return;
+        }
+        engine_.selectSource(Source::Before);
+        engine_.setFadeMilliseconds(10.0);
+        engine_.setLoop(false, 0.0, 0.0);
+        loopOn_ = false;
+        viewStart_ = 0.0;
+        viewLen_ = session_.song().durationSeconds;
+        openOutput();
+        session_.startRender(Preset::GentleClean);
+        session_.startRender(Preset::DeepClean);
+        status("Loaded " + std::to_string(session_.stems().size()) + " stems. Gentle Clean, then Deep Clean, clean every stem in the background; press SPACE to hear the song now.", false);
+    }
+
+    void focusStem(int index) {
+        if (index == session_.focusedStem()) return;
+        const bool wasPlaying = engine_.isPlaying();
+        const double pos = engine_.positionSeconds();
+        const Source src = engine_.requestedSource();
+        engine_.pause();
+        output_.close(); // tracks are swapped: the audio callback must not run
+        auto r = session_.focusStem(index);
+        openOutput();
+        if (!r) { status("Could not switch stems: " + r.error(), true); return; }
+        engine_.selectSource(engine_.sourceAvailable(src) ? src : Source::Before);
+        engine_.seekSeconds(pos);
+        if (wasPlaying) engine_.play();
+        status(index < 0 ? std::string("Listening to the whole song.")
+                         : "Listening to the " + session_.stems()[static_cast<std::size_t>(index)].label + " stem only: 1 BEFORE, 2 GENTLE, 3 DEEP, 4/5 what was removed.", false);
+    }
+
+    void openFolderDialog() {
+#ifdef _WIN32
+        const std::string p = platform::openFolderDialog(glfwGetWin32Window(win_));
+#else
+        const std::string p = platform::openFolderDialog(nullptr);
+#endif
+        if (!p.empty()) pendingOpen_ = p;
+        else if (!session_.song().loaded) status("Drag a folder of stems onto this window to open it.", false);
     }
 
     void openOutput() {
@@ -414,16 +468,24 @@ private:
         ImGui::BeginChild("##song", ImVec2(w, h), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
         ImGui::SetCursorPos(ImVec2(10 * s_, (h - 34 * s_) * 0.5f));
         if (hemButton("OPEN SONG", ImVec2(130 * s_, 34 * s_), false)) openDialog();
+        ImGui::SameLine(0, 8 * s_);
+        if (hemButton("OPEN STEMS", ImVec2(130 * s_, 34 * s_), session_.stemMode())) openFolderDialog();
         ImGui::SameLine(0, 18 * s_);
         const SongView& sv = session_.song();
         ImGui::SetCursorPosY((h - big_->FontSize) * 0.5f - 2 * s_);
         if (!sv.loaded) {
             ImGui::PushFont(big_);
-            ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", openingFrames_ > 0 ? "Opening..." : "Drop a WAV, FLAC or MP3 here, or press OPEN SONG");
+            ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", openingFrames_ > 0 ? "Opening..." : "Drop a song (WAV, FLAC, MP3) or a folder of stems here");
             ImGui::PopFont();
         } else {
             ImGui::PushFont(big_);
             ImGui::TextUnformatted(sv.name.c_str());
+            if (session_.stemMode() && session_.focusedStem() >= 0) {
+                ImGui::SameLine(0, 12 * s_);
+                std::string st = session_.stems()[static_cast<std::size_t>(session_.focusedStem())].label;
+                for (char& c : st) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                ImGui::TextColored(hem::toVec(hem::kAmber), "\xC2\xB7  %s STEM ONLY", st.c_str());
+            }
             ImGui::PopFont();
             ImGui::SameLine(0, 20 * s_);
             ImGui::SetCursorPosY((h - small_->FontSize) * 0.5f);
@@ -468,7 +530,11 @@ private:
             if (session_.song().loaded && hemButton(gentle ? "RENDER##g" : "RENDER##d", ImVec2(-1, 30 * s_), false)) session_.startRender(p);
             break;
         case RenderState::Running: {
-            ImGui::TextColored(hem::toVec(hem::kCyan), "Rendering...  %s", fmtTime(v.elapsedSeconds).c_str());
+            if (session_.stemMode())
+                ImGui::TextColored(hem::toVec(hem::kCyan), "Cleaning stems: %d of %zu done  %s", session_.stemsDone(p), session_.stems().size(),
+                                   fmtTime(v.elapsedSeconds).c_str());
+            else
+                ImGui::TextColored(hem::toVec(hem::kCyan), "Rendering...  %s", fmtTime(v.elapsedSeconds).c_str());
             // indeterminate sweep
             const ImVec2 a = ImGui::GetCursorScreenPos();
             const float bw = ImGui::GetContentRegionAvail().x, bh = 6 * s_;
@@ -479,7 +545,8 @@ private:
             dl->AddRectFilled(ImVec2(std::max(a.x, x0), a.y), ImVec2(std::min(a.x + bw, x0 + bw * 0.3f), a.y + bh), hem::kCyan, 3.0f);
             ImGui::Dummy(ImVec2(bw, bh));
             ImGui::PushFont(small_);
-            ImGui::TextColored(hem::toVec(hem::kTextDim), "About a minute for a 4-minute song. Keep listening meanwhile.");
+            ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", session_.stemMode() ? "About a minute per stem, several at once on a big machine. Keep listening meanwhile."
+                                                                                  : "About a minute for a 4-minute song. Keep listening meanwhile.");
             ImGui::PopFont();
             break;
         }
@@ -504,7 +571,14 @@ private:
             if (hemButton(gentle ? "LISTEN  [2]" : "LISTEN  [3]", ImVec2(bw, 30 * s_), cur == listen)) selectSource(listen);
             ImGui::SameLine();
             if (hemButton(gentle ? "REMOVED  [4]" : "REMOVED  [5]", ImVec2(bw, 30 * s_), cur == removed, true, hem::kAmber)) selectSource(removed);
-            if (hemButton(gentle ? "SAVE FILES##g" : "SAVE FILES##d", ImVec2(-1, 30 * s_), false)) saveFiles(p);
+            if (session_.stemMode()) {
+                if (hemButton(gentle ? "SHOW STEM FILES##g" : "SHOW STEM FILES##d", ImVec2(-1, 30 * s_), false)) {
+                    auto f = session_.exportResult(p);
+                    if (f && !f->empty()) platform::revealInFolder(f->front());
+                }
+            } else if (hemButton(gentle ? "SAVE FILES##g" : "SAVE FILES##d", ImVec2(-1, 30 * s_), false)) {
+                saveFiles(p);
+            }
             break;
         }
         }
@@ -822,7 +896,55 @@ private:
     }
 
     // ------------------------------------------------------------ report + status
+    void drawStemList(float w, float h) {
+        ImGui::BeginChild("##stems", ImVec2(w, h), ImGuiChildFlags_Borders);
+        const bool busy = session_.rendering();
+        panelTitle(busy ? "STEMS  \xC2\xB7  click a stem to hear it alone once cleaning is done" : "STEMS  \xC2\xB7  click a stem to hear it alone");
+        ImGui::PushFont(small_);
+        const auto& rows = session_.stems();
+        const int focus = session_.focusedStem();
+        if (ImGui::BeginTable("##stemtable", 4, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("STEM", ImGuiTableColumnFlags_WidthStretch, 2.2f);
+            ImGui::TableSetupColumn("PEAK", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("GENTLE TOOK", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+            ImGui::TableSetupColumn("DEEP TOOK", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+            ImGui::TableHeadersRow();
+            auto took = [](double db) { return db <= -200.0 ? std::string("-") : fmtDb(db); };
+            for (int i = -1; i < static_cast<int>(rows.size()); ++i) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                const bool sel = i == focus;
+                std::string label = i < 0 ? std::string("WHOLE SONG (all stems)") : rows[static_cast<std::size_t>(i)].label;
+                if (i >= 0 && rows[static_cast<std::size_t>(i)].silent) label += "  (silent, skipped)";
+                label += "##stem" + std::to_string(i);
+                ImGui::PushStyleColor(ImGuiCol_Text, hem::toVec(sel ? hem::kCyan : (i >= 0 && rows[static_cast<std::size_t>(i)].silent) ? hem::kTextDim : hem::kText));
+                ImGui::BeginDisabled(busy);
+                if (ImGui::Selectable(label.c_str(), sel, ImGuiSelectableFlags_SpanAllColumns)) pendingFocus_ = i;
+                ImGui::EndDisabled();
+                ImGui::PopStyleColor();
+                if (i < 0) continue;
+                const auto& r = rows[static_cast<std::size_t>(i)];
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", fmtDb(r.peakDbfs).c_str());
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextColored(hem::toVec(hem::kCyan), "%s", took(r.removedDb[0]).c_str());
+                ImGui::TableSetColumnIndex(3);
+                ImGui::TextColored(hem::toVec(hem::kAmber), "%s", took(r.removedDb[1]).c_str());
+            }
+            ImGui::EndTable();
+        }
+        ImGui::PopFont();
+        ImGui::EndChild();
+    }
+
     void drawReport(float w, float h) {
+        if (session_.stemMode()) {
+            const float sw = std::min(520.0f * s_, w * 0.45f);
+            drawStemList(sw, h);
+            ImGui::SameLine(0, 8 * s_);
+            w -= sw + 8 * s_;
+        }
         ImGui::BeginChild("##report", ImVec2(w, h), ImGuiChildFlags_Borders);
         if (ImGui::BeginTabBar("##tabs")) {
             for (auto p : {Preset::GentleClean, Preset::DeepClean}) {
@@ -847,6 +969,9 @@ private:
                     "3. Press 1 BEFORE, 2 GENTLE, 3 DEEP to compare at the same spot. 4 and 5 play only what each one removed.\n"
                     "4. Shift-drag over the waveform to loop a section; L turns the loop on/off. Mouse wheel zooms, double-click shows the whole song.\n"
                     "5. SAVE FILES writes <song>_GENTLE_CLEAN.wav (or DEEP), the DIFFERENCE file and a report next to your song. Your original is never changed.\n"
+                    "STEMS: drop a folder holding one song's stems (12-13 WAVs, e.g. Suno's 'Song (Vocals).wav', plus 'Song.wav' if you have it) or press OPEN STEMS.\n"
+                    "   Every stem is cleaned and saved into HEM_GENTLE_CLEAN_STEMS / HEM_DEEP_CLEAN_STEMS inside that folder. GENTLE / DEEP play the rebuilt song\n"
+                    "   (your mix minus exactly what cleaning removed). Click a stem in the list to hear just that stem before and after.\n"
                     "Arrows jump 5 seconds. Home / Enter goes back to the start (or the loop start). Ctrl+O opens a song.");
                 ImGui::PopFont();
                 ImGui::EndChild();
@@ -864,7 +989,7 @@ private:
         dl->AddRectFilled(a, b, hem::kGunmetal);
         dl->AddLine(a, ImVec2(b.x, a.y), hem::kTitanium);
         dl->AddCircleFilled(ImVec2(a.x + 14 * s_, a.y + h * 0.5f), 4 * s_, statusError_ ? hem::kAmber : hem::kCyan);
-        const std::string msg = status_.empty() ? std::string("Ready. Drop a song to begin.") : status_;
+        const std::string msg = status_.empty() ? std::string("Ready. Drop a song or a folder of stems to begin.") : status_;
         dl->AddText(small_, small_->FontSize, ImVec2(a.x + 26 * s_, a.y + (h - small_->FontSize) * 0.5f), statusError_ ? hem::kAmber : hem::kText, msg.c_str());
         const char* keys = "SPACE play  \xC2\xB7  1-5 listen  \xC2\xB7  SHIFT-DRAG loop  \xC2\xB7  WHEEL zoom";
         const float kw = small_->CalcTextSizeA(small_->FontSize, 1e9f, 0, keys).x;
@@ -882,6 +1007,8 @@ private:
     AudioOutput output_;
 
     std::string pendingOpen_;
+    static constexpr int kNoFocus = -1000;
+    int pendingFocus_ = kNoFocus;
     int openingFrames_ = 0;
     std::string status_, audioInfo_, lastSaved_;
     bool statusError_ = false;

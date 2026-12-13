@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <utility>
@@ -37,6 +38,15 @@ struct StemInput {
 
 // "Fingertips (Backing Vocals).wav" -> "Backing Vocals" (Suno's naming); otherwise the file stem with '_' as spaces.
 std::string labelFromFilename(const std::string& path);
+
+// One song's stems in a folder. Every .wav in the folder (not sub-folders), sorted by name. The full mix is
+// `mixOverride` when given, else a file whose name starts with MIX, else "Song.wav" when at least two stems are named
+// "Song (Label).wav". Fails when fewer than 2 or more than kMaxStems stems are found.
+struct StemFolder {
+    std::vector<std::filesystem::path> stems;
+    std::filesystem::path mix; // empty = none
+};
+std::expected<StemFolder, std::string> scanStemFolder(const std::filesystem::path& folder, const std::filesystem::path& mixOverride = {});
 
 // Installed RAM in bytes (Windows: GlobalMemoryStatusEx, POSIX: sysconf). 0 if unknown.
 std::uint64_t physicalMemoryBytes();

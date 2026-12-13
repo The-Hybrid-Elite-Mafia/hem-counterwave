@@ -328,11 +328,6 @@ int cmdCleanStems(int argc, char** argv) {
     return 0;
 }
 
-std::string upper(std::string t) {
-    for (char& c : t) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return t;
-}
-
 int cmdStems(int argc, char** argv) {
     namespace fs = std::filesystem;
     const fs::path folder = argv[2];
@@ -344,38 +339,11 @@ int cmdStems(int argc, char** argv) {
     const std::string tag = *preset == clean::Preset::DeepClean ? "DEEP_CLEAN" : "GENTLE_CLEAN";
     const fs::path outDir = argValue(argc, argv, "--out").empty() ? folder / ("HEM_" + tag + "_STEMS") : fs::path(argValue(argc, argv, "--out"));
 
-    std::vector<fs::path> wavs;
-    for (const auto& e : fs::directory_iterator(folder, ec)) {
-        if (!e.is_regular_file()) continue;
-        std::string ext = e.path().extension().string();
-        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (ext == ".wav") wavs.push_back(e.path());
-    }
-    std::sort(wavs.begin(), wavs.end());
-    // Full mix: --mix, else a file starting with MIX, else "Song.wav" where the stems are "Song (Label).wav".
-    fs::path mixPath = argValue(argc, argv, "--mix");
-    if (mixPath.empty()) {
-        for (const auto& w : wavs)
-            if (upper(w.stem().string()).rfind("MIX", 0) == 0) { mixPath = w; break; }
-    }
-    if (mixPath.empty()) {
-        for (const auto& w : wavs) {
-            const std::string st = w.stem().string();
-            if (st.find('(') != std::string::npos) continue;
-            int matches = 0;
-            for (const auto& o : wavs)
-                if (o.stem().string().rfind(st + " (", 0) == 0) ++matches;
-            if (matches >= 2) { mixPath = w; break; }
-        }
-    }
+    auto scanned = stems::scanStemFolder(folder, fs::path(argValue(argc, argv, "--mix")));
+    if (!scanned) { std::cerr << "error: " << scanned.error() << "\n"; return 1; }
+    const std::vector<fs::path>& stemPaths = scanned->stems;
+    const fs::path mixPath = scanned->mix;
     std::vector<stems::StemInput> in;
-    std::vector<fs::path> stemPaths;
-    for (const auto& w : wavs) {
-        if (!mixPath.empty() && fs::equivalent(w, mixPath, ec)) continue;
-        stemPaths.push_back(w);
-    }
-    if (stemPaths.size() < 2) { std::cerr << "error: found " << stemPaths.size() << " stem WAV file(s) in " << folder.string() << "; need at least 2\n"; return 1; }
-    if (stemPaths.size() > stems::kMaxStems) { std::cerr << "error: " << stemPaths.size() << " stems found; the limit is " << stems::kMaxStems << "\n"; return 1; }
     std::printf("HEM CounterWave stem session (%s): %zu stems in %s\n", settings.presetName.c_str(), stemPaths.size(), folder.string().c_str());
     for (const auto& p : stemPaths) {
         auto w = readWav(p.string());

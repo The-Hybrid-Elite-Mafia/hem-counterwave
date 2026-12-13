@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <exception>
+#include <filesystem>
 #include <thread>
 
 namespace cw::studio {
@@ -106,7 +107,73 @@ struct StudioSession::Job {
     AudioBuffer out;
     clean::ChainReport report;
     std::string error;
+    // stem mode
+    bool stemMode = false;
+    std::vector<std::string> stemPaths, labels;
+    std::shared_ptr<const AudioBuffer> mix; // null = the folder has no full mix
+    std::string outDir;
+    std::atomic<int> stemsDone{0};
+    stems::SessionResult stemResult;
+    std::vector<std::string> cleanPaths, written;
+    std::string rebuiltPath;
 };
+
+namespace {
+// Stem render, on its own thread: load the stems, run the stem session, write every file as it is ready.
+template <class J>
+void runStemJobImpl(J& job) {
+    const auto settings = clean::presetSettings(job.preset);
+    const std::string tag = std::string(presetTag(job.preset)) + "_CLEAN";
+    std::vector<stems::StemInput> in;
+    for (std::size_t i = 0; i < job.stemPaths.size(); ++i) {
+        auto d = decodeSongFile(job.stemPaths[i]);
+        if (!d) { job.error = job.labels[i] + ": " + d.error(); return; }
+        in.push_back({job.labels[i], std::move(d->audio)});
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(pathFromUtf8(job.outDir), ec);
+    if (ec) { job.error = "could not create " + job.outDir + ": " + ec.message(); return; }
+    EncodeOptions eo;
+    eo.format = SampleFormat::Float32;
+    job.cleanPaths.assign(in.size(), std::string());
+    std::string writeError;
+    const auto dir = pathFromUtf8(job.outDir);
+    auto sink = [&](std::size_t i, const AudioBuffer& out, const clean::ChainReport& rep) {
+        std::string safe = job.labels[i];
+        for (char& c : safe)
+            if (c == ' ' || c == '/' || c == '\\' || c == ':') c = '_';
+        const std::string base = pathToUtf8(dir / pathFromUtf8(std::to_string(i + 1) + "_" + safe + "_" + tag));
+        if (auto r = writeWavUtf8(base + ".wav", out, eo); !r) { if (writeError.empty()) writeError = r.error(); return; }
+        (void)writeTextUtf8(base + "_report.json", clean::toJson(rep));
+        job.cleanPaths[i] = base + ".wav";
+        job.written.push_back(base + ".wav");
+        job.stemsDone.fetch_add(1);
+    };
+    AudioBuffer rebuilt;
+    auto res = stems::runStemSession(in, job.mix.get(), settings, stems::SessionOptions{}, sink, &rebuilt);
+    if (!res) { job.error = res.error(); return; }
+    if (!writeError.empty()) { job.error = "could not save a stem: " + writeError; return; }
+    const std::string rb = pathToUtf8(dir / pathFromUtf8("REBUILT_MIX_" + tag));
+    if (auto r = writeWavUtf8(rb + ".wav", rebuilt, eo); !r) { job.error = r.error(); return; }
+    job.rebuiltPath = rb + ".wav";
+    job.written.insert(job.written.begin(), rb + ".wav");
+    if (job.mix) {
+        AudioBuffer d(rebuilt.channels(), rebuilt.frames(), rebuilt.sampleRate());
+        for (int c = 0; c < d.channels(); ++c)
+            for (std::size_t k = 0; k < d.frames(); ++k) d.channel(c)[k] = job.mix->channel(c)[k] - rebuilt.channel(c)[k];
+        if (auto r = writeWavUtf8(rb + "_DIFFERENCE.wav", d, eo); r) job.written.insert(job.written.begin() + 1, rb + "_DIFFERENCE.wav");
+    }
+    const std::string rp = pathToUtf8(dir / pathFromUtf8("stem_session_report"));
+    (void)writeTextUtf8(rp + ".txt", stems::toPlainText(*res));
+    (void)writeTextUtf8(rp + ".json", stems::toJson(*res));
+    job.written.push_back(rp + ".txt");
+    job.stemResult = std::move(*res);
+    job.out = std::move(rebuilt);
+    job.mix.reset();
+}
+} // namespace
+
+void StudioSession::runStemJob(Job& job) { runStemJobImpl(job); }
 
 StudioSession::StudioSession(PlaybackEngine& engine) : engine_(engine) {}
 
@@ -133,6 +200,96 @@ void StudioSession::closeSong() {
     originalOverview_.reset();
     original_.reset();
     song_ = SongView{};
+    stemMode_ = false;
+    stemFolder_.clear();
+    stemMixPath_.clear();
+    stemRows_.clear();
+    wholeSong_.reset();
+    for (int k = 0; k < 2; ++k) { rebuiltPath_[k].clear(); written_[k].clear(); }
+    focus_ = -1;
+}
+
+void StudioSession::setOriginal(std::shared_ptr<const AudioBuffer> a) {
+    originalTrack_ = std::make_unique<Track>(toTrack(*a));
+    originalOverview_ = std::make_unique<Overview>(buildOverview(*originalTrack_));
+    original_ = std::move(a);
+    engine_.publish(Slot::Original, originalTrack_.get());
+}
+
+std::expected<void, std::string> StudioSession::openStemFolder(const std::string& utf8Folder) {
+    const auto dir = pathFromUtf8(utf8Folder);
+    auto sf = stems::scanStemFolder(dir);
+    if (!sf) return std::unexpected(sf.error());
+    std::vector<StemRow> rows;
+    std::shared_ptr<AudioBuffer> sum;
+    double fs = 0.0;
+    int ch = 0;
+    std::size_t frames = 0;
+    for (const auto& sp : sf->stems) {
+        const std::string u = pathToUtf8(sp);
+        auto d = decodeSongFile(u);
+        if (!d) return std::unexpected(pathToUtf8(sp.filename()) + ": " + d.error());
+        const AudioBuffer& a = d->audio;
+        if (rows.empty()) {
+            fs = a.sampleRate();
+            ch = a.channels();
+            frames = a.frames();
+            sum = std::make_shared<AudioBuffer>(ch, frames, fs);
+        } else if (a.sampleRate() != fs || a.channels() != ch || a.frames() != frames) {
+            return std::unexpected(pathToUtf8(sp.filename()) + " does not line up with the other stems (sample rate, channels or length differ)");
+        }
+        StemRow r;
+        r.label = stems::labelFromFilename(u);
+        r.path = u;
+        double pk = 0.0;
+        for (int c = 0; c < ch; ++c) {
+            const auto& x = a.channel(c);
+            auto& y = sum->channel(c);
+            for (std::size_t i = 0; i < frames; ++i) { pk = std::max(pk, std::fabs(x[i])); y[i] += x[i]; }
+        }
+        r.peakDbfs = toDb(pk);
+        r.silent = r.peakDbfs < stems::SessionOptions{}.silentPeakDbfs;
+        rows.push_back(std::move(r));
+    }
+    std::shared_ptr<const AudioBuffer> whole = sum;
+    std::string mixPath, label = "STEMS: " + std::to_string(rows.size()) + " stems, no full mix (BEFORE = stems added up)";
+    if (!sf->mix.empty()) {
+        mixPath = pathToUtf8(sf->mix);
+        auto d = decodeSongFile(mixPath);
+        if (!d) return std::unexpected("full mix " + pathToUtf8(sf->mix.filename()) + ": " + d.error());
+        if (d->audio.sampleRate() != fs || d->audio.channels() != ch || d->audio.frames() != frames)
+            return std::unexpected("the full mix " + pathToUtf8(sf->mix.filename()) + " does not line up with the stems");
+        whole = std::make_shared<const AudioBuffer>(std::move(d->audio));
+        label = "STEMS: " + std::to_string(rows.size()) + " stems + full mix " + pathToUtf8(sf->mix.filename());
+    }
+    sum.reset();
+    std::string folderName = pathToUtf8(dir.filename());
+    if (folderName.empty()) folderName = pathToUtf8(dir.parent_path().filename());
+    closeSong();
+    stemMode_ = true;
+    stemFolder_ = utf8Folder;
+    stemMixPath_ = mixPath;
+    stemRows_ = std::move(rows);
+    wholeSong_ = whole;
+    double pk = 0.0;
+    for (int c = 0; c < whole->channels(); ++c)
+        for (double v : whole->channel(c)) pk = std::max(pk, std::fabs(v));
+    song_.loaded = true;
+    song_.path = utf8Folder;
+    song_.name = folderName;
+    song_.formatLabel = label;
+    song_.lossless = true;
+    song_.channels = whole->channels();
+    song_.sampleRate = whole->sampleRate();
+    song_.durationSeconds = whole->durationSeconds();
+    song_.peakDbfs = toDb(pk);
+    setOriginal(whole);
+    return {};
+}
+
+int StudioSession::stemsDone(clean::Preset p) const noexcept {
+    const Lane& l = lane(p);
+    return l.job ? l.job->stemsDone.load() : 0;
 }
 
 std::expected<void, std::string> StudioSession::openFile(const std::string& utf8Path) {
@@ -163,7 +320,60 @@ void StudioSession::openBuffer(AudioBuffer audio, const std::string& displayPath
     engine_.publish(Slot::Original, originalTrack_.get());
 }
 
-int StudioSession::running() const {
+std::expected<void, std::string> StudioSession::focusStem(int index) {
+    if (!stemMode_) return std::unexpected("no stem folder is open");
+    if (rendering()) return std::unexpected("wait until the renders have finished");
+    if (index < -1 || index >= static_cast<int>(stemRows_.size())) return std::unexpected("no such stem");
+    std::shared_ptr<const AudioBuffer> src;
+    if (index < 0) {
+        src = wholeSong_;
+    } else {
+        auto d = decodeSongFile(stemRows_[static_cast<std::size_t>(index)].path);
+        if (!d) return std::unexpected(d.error());
+        src = std::make_shared<const AudioBuffer>(std::move(d->audio));
+    }
+    AudioBuffer cleaned[2];
+    for (int k = 0; k < 2; ++k) {
+        const auto p = k == 0 ? clean::Preset::GentleClean : clean::Preset::DeepClean;
+        if (lane(p).view.state != RenderState::Ready) continue;
+        const std::string path = index < 0 ? rebuiltPath_[k] : stemRows_[static_cast<std::size_t>(index)].cleanPath[k];
+        auto d = decodeSongFile(path);
+        if (!d) return std::unexpected(d.error());
+        if (!d->audio.sameShape(*src)) return std::unexpected(path + " does not match its source");
+        cleaned[k] = std::move(d->audio);
+    }
+    for (int s = 0; s < kSlotCount; ++s) engine_.publish(static_cast<Slot>(s), nullptr);
+    setOriginal(std::move(src));
+    for (int k = 0; k < 2; ++k) {
+        const auto p = k == 0 ? clean::Preset::GentleClean : clean::Preset::DeepClean;
+        if (lane(p).view.state == RenderState::Ready) adoptLane(p, std::move(cleaned[k]));
+    }
+    focus_ = index;
+    return {};
+}
+
+void StudioSession::adoptLane(clean::Preset p, AudioBuffer out) {
+    Lane& l = lane(p);
+    l.track = std::make_unique<Track>(toTrack(out));
+    out = AudioBuffer{}; // free the double copy now
+    l.overview = std::make_unique<Overview>(buildOverview(*l.track));
+    l.removed = std::make_unique<Overview>(buildDifferenceOverview(*originalTrack_, *l.track));
+    double es = 0.0, os = 0.0, dpk = 0.0;
+    for (int c = 0; c < original_->channels(); ++c) {
+        const auto& x = original_->channel(c);
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            const double d = x[i] - static_cast<double>(l.track->sample(i, c));
+            es += d * d;
+            os += x[i] * x[i];
+            dpk = std::max(dpk, std::fabs(d));
+        }
+    }
+    l.view.removedRmsDb = (os > 0.0 && es > 0.0) ? 10.0 * std::log10(es / os) : -400.0;
+    l.view.removedPeakDbfs = toDb(dpk);
+    engine_.publish(slotOf(p), l.track.get());
+}
+
+int StudioSession::running() const noexcept {
     return (gentle_.view.state == RenderState::Running ? 1 : 0) + (deep_.view.state == RenderState::Running ? 1 : 0);
 }
 
@@ -190,13 +400,24 @@ void StudioSession::launch(clean::Preset p) {
     l.job = job;
     l.view = RenderView{};
     l.view.state = RenderState::Running;
+    if (stemMode_) {
+        job->in.reset();
+        job->stemMode = true;
+        for (const auto& r : stemRows_) { job->stemPaths.push_back(r.path); job->labels.push_back(r.label); }
+        if (!stemMixPath_.empty()) job->mix = wholeSong_;
+        job->outDir = pathToUtf8(pathFromUtf8(stemFolder_) / pathFromUtf8(std::string("HEM_") + presetTag(p) + "_CLEAN_STEMS"));
+    }
     std::thread([job] {
         try {
-            auto rep = clean::runAutoChain(*job->in, clean::presetSettings(job->preset), job->out);
-            if (rep) {
-                job->report = std::move(*rep);
+            if (job->stemMode) {
+                runStemJob(*job);
             } else {
-                job->error = rep.error();
+                auto rep = clean::runAutoChain(*job->in, clean::presetSettings(job->preset), job->out);
+                if (rep) {
+                    job->report = std::move(*rep);
+                } else {
+                    job->error = rep.error();
+                }
             }
         } catch (const std::exception& e) {
             job->error = std::string("render stopped: ") + e.what();
@@ -228,29 +449,33 @@ bool StudioSession::poll() {
             l.view.error = job->error.empty() ? "the render returned audio of a different length" : job->error;
             continue;
         }
-        l.track = std::make_unique<Track>(toTrack(job->out));
-        job->out = AudioBuffer{}; // free the double copy now
-        l.overview = std::make_unique<Overview>(buildOverview(*l.track));
-        l.removed = std::make_unique<Overview>(buildDifferenceOverview(*originalTrack_, *l.track));
-        double es = 0.0, os = 0.0, dpk = 0.0;
-        for (int c = 0; c < original_->channels(); ++c) {
-            const auto& x = original_->channel(c);
-            for (std::size_t i = 0; i < x.size(); ++i) {
-                const double d = x[i] - static_cast<double>(l.track->sample(i, c));
-                es += d * d;
-                os += x[i] * x[i];
-                dpk = std::max(dpk, std::fabs(d));
+        adoptLane(p, std::move(job->out));
+        if (job->stemMode) {
+            const int k = p == clean::Preset::GentleClean ? 0 : 1;
+            const auto& sr = job->stemResult;
+            for (std::size_t i = 0; i < stemRows_.size() && i < sr.stems.size(); ++i) {
+                const auto& row = sr.stems[i];
+                const double e = (row.bleedRemovedReStemDb > -390.0 ? std::pow(10.0, row.bleedRemovedReStemDb / 10.0) : 0.0) +
+                                 (row.cleanupRemovedReStemDb > -390.0 ? std::pow(10.0, row.cleanupRemovedReStemDb / 10.0) : 0.0);
+                stemRows_[i].removedDb[k] = e > 0.0 ? 10.0 * std::log10(e) : -400.0;
+                stemRows_[i].cleanPath[k] = i < job->cleanPaths.size() ? job->cleanPaths[i] : std::string();
             }
+            rebuiltPath_[k] = job->rebuiltPath;
+            written_[k] = job->written;
+            l.view.outputPeakDbfs = sr.recombine.rebuiltPeakDbfs;
+            l.view.backoffSteps = 0;
+            l.view.differencePass = true;
+            l.view.reportText = stems::toPlainText(sr);
+            l.view.reportJson = stems::toJson(sr);
+            l.view.state = RenderState::Ready;
+            continue;
         }
-        l.view.removedRmsDb = (os > 0.0 && es > 0.0) ? 10.0 * std::log10(es / os) : -400.0;
-        l.view.removedPeakDbfs = toDb(dpk);
         l.view.outputPeakDbfs = job->report.outputPeakDbfs;
         l.view.backoffSteps = job->report.backoffSteps;
         l.view.differencePass = job->report.checks.empty() ? true : job->report.checks.back().pass;
         l.view.reportText = clean::toPlainText(job->report);
         l.view.reportJson = clean::toJson(job->report);
-        l.view.state = RenderState::Ready;
-        engine_.publish(slotOf(p), l.track.get()); // slot was empty: safe while playing
+        l.view.state = RenderState::Ready; // adoptLane published into the empty slot: safe while playing
     }
     if (changed) startQueued();
     return changed;
@@ -293,6 +518,13 @@ std::expected<std::vector<std::string>, std::string> StudioSession::exportResult
     const Lane& l = lane(p);
     if (!original_ || !l.track || l.view.state != RenderState::Ready)
         return std::unexpected(std::string(presetTag(p)) + " CLEAN has not been rendered yet");
+    if (stemMode_) {
+        // A stem render saves its files as it goes; nothing more to write.
+        (void)folderUtf8;
+        const auto& w = written_[p == clean::Preset::GentleClean ? 0 : 1];
+        if (w.empty()) return std::unexpected("the stem render wrote no files");
+        return w;
+    }
     const auto src = pathFromUtf8(song_.path);
     const auto dir = folderUtf8.empty() ? src.parent_path() : pathFromUtf8(folderUtf8);
     const std::string stem = pathToUtf8(src.stem().empty() ? std::filesystem::path("song") : src.stem());

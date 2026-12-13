@@ -180,3 +180,118 @@ TEST(session_parallel_renders_when_allowed) {
     CHECK(s.render(clean::Preset::GentleClean).state == RenderState::Ready);
     CHECK(s.render(clean::Preset::DeepClean).state == RenderState::Ready);
 }
+
+// ------------------------------------------------------------------ Phase L: stem mode
+
+namespace {
+// A three-stem song in a folder, Suno style: "Song (Label).wav" plus "Song.wav" (the full mix), 16-bit WAV.
+std::vector<AudioBuffer> writeStemFolder(const std::filesystem::path& dir, bool withMix, double seconds) {
+    const lab::Material mats[3] = {lab::Material::HarmonicVoice, lab::Material::PluckedString, lab::Material::HiHats};
+    const char* names[3] = {"Vocals", "Guitar", "Drums"};
+    std::vector<AudioBuffer> src;
+    for (int i = 0; i < 3; ++i) {
+        auto a = lab::makeCleanStereo(mats[i], kFs, seconds, 500 + static_cast<std::uint64_t>(i));
+        for (int c = 0; c < 2; ++c)
+            for (double& v : a.channel(c)) v = std::round(v * 0.5 * 32767.0) / 32768.0; // exact 16-bit values
+        src.push_back(std::move(a));
+    }
+    AudioBuffer mix(2, src[0].frames(), kFs);
+    for (const auto& a : src) lab::addInto(mix, a, 0.5);
+    EncodeOptions eo;
+    eo.format = SampleFormat::Pcm16;
+    for (int i = 0; i < 3; ++i) (void)writeWavUtf8(pathToUtf8(dir / (std::string("Song (") + names[i] + ").wav")), src[static_cast<std::size_t>(i)], eo);
+    if (withMix) (void)writeWavUtf8(pathToUtf8(dir / "Song.wav"), mix, eo);
+    return src;
+}
+
+double maxAbsDiff(const Track& t, const AudioBuffer& a) {
+    double m = 0.0;
+    for (int c = 0; c < a.channels(); ++c)
+        for (std::size_t i = 0; i < a.frames(); ++i) m = std::max(m, std::fabs(static_cast<double>(t.sample(i, c)) - a.channel(c)[i]));
+    return m;
+}
+} // namespace
+
+TEST(session_stem_folder_renders_and_focuses_stems) {
+    const auto dir = tempDir("cw_studio_stems");
+    const auto src = writeStemFolder(dir, true, 3.0);
+    PlaybackEngine e;
+    StudioSession s(e);
+    auto r = s.openStemFolder(pathToUtf8(dir));
+    CHECK(r.has_value());
+    if (!r) { INFO("%s", r.error().c_str()); return; }
+    CHECK(s.stemMode() && s.stems().size() == 3);
+    CHECK(s.stems()[0].label == "Drums" && s.stems()[1].label == "Guitar" && s.stems()[2].label == "Vocals"); // sorted by file name
+    auto mix = decodeSongFile(pathToUtf8(dir / "Song.wav"));
+    CHECK(mix.has_value());
+    if (!mix) return;
+    CHECK(maxAbsDiff(*s.track(Slot::Original), mix->audio) < 1e-7); // BEFORE = the full mix
+    CHECK(s.song().formatLabel.find("full mix") != std::string::npos);
+
+    s.startRender(clean::Preset::GentleClean);
+    CHECK(!s.focusStem(0).has_value()); // refused while rendering
+    CHECK(s.waitForRenders(600.0));
+    const auto v = s.render(clean::Preset::GentleClean);
+    CHECK(v.state == RenderState::Ready);
+    if (v.state != RenderState::Ready) { INFO("render: %s", v.error.c_str()); return; }
+    INFO("%s", v.reportText.c_str());
+    CHECK(v.reportText.find("STEM SESSION") != std::string::npos);
+    CHECK(e.sourceAvailable(Source::Gentle) && e.sourceAvailable(Source::GentleRemoved));
+    CHECK(s.stemsDone(clean::Preset::GentleClean) == 0); // job adopted
+    const auto out = dir / "HEM_GENTLE_CLEAN_STEMS";
+    CHECK(std::filesystem::exists(out / "REBUILT_MIX_GENTLE_CLEAN.wav"));
+    CHECK(std::filesystem::exists(out / "REBUILT_MIX_GENTLE_CLEAN_DIFFERENCE.wav"));
+    CHECK(std::filesystem::exists(out / "stem_session_report.txt"));
+    for (const auto& row : s.stems()) {
+        CHECK(std::filesystem::exists(pathFromUtf8(row.cleanPath[0])));
+        CHECK(row.removedDb[0] < -3.0 && row.removedDb[0] > -200.0);
+    }
+    auto files = s.exportResult(clean::Preset::GentleClean);
+    CHECK(files.has_value() && files->size() >= 6);
+
+    // Focus the Guitar stem: BEFORE = the stem file, GENTLE = its cleaned file.
+    CHECK(s.focusStem(1).has_value());
+    CHECK(s.focusedStem() == 1);
+    CHECK(maxAbsDiff(*s.track(Slot::Original), src[1]) < 1e-7);
+    auto cg = decodeSongFile(s.stems()[1].cleanPath[0]);
+    CHECK(cg.has_value() && maxAbsDiff(*s.track(Slot::Gentle), cg->audio) < 1e-6);
+    CHECK(e.sourceAvailable(Source::Gentle) && !e.sourceAvailable(Source::Deep));
+    CHECK(s.render(clean::Preset::GentleClean).removedRmsDb < -3.0);
+    // Back to the whole song.
+    CHECK(s.focusStem(-1).has_value());
+    CHECK(maxAbsDiff(*s.track(Slot::Original), mix->audio) < 1e-7);
+    auto rb = decodeSongFile(pathToUtf8(out / "REBUILT_MIX_GENTLE_CLEAN.wav"));
+    CHECK(rb.has_value() && maxAbsDiff(*s.track(Slot::Gentle), rb->audio) < 1e-6);
+    CHECK(!s.focusStem(3).has_value());
+    s.closeSong();
+    CHECK(!s.stemMode() && s.stems().empty());
+    std::filesystem::remove_all(dir);
+}
+
+TEST(session_stem_folder_without_mix_and_bad_folders) {
+    const auto dir = tempDir("cw_studio_stems_nomix");
+    const auto src = writeStemFolder(dir, false, 1.0);
+    PlaybackEngine e;
+    StudioSession s(e);
+    auto r = s.openStemFolder(pathToUtf8(dir));
+    CHECK(r.has_value());
+    if (!r) return;
+    AudioBuffer sum(2, src[0].frames(), kFs);
+    for (const auto& a : src) lab::addInto(sum, a);
+    CHECK(maxAbsDiff(*s.track(Slot::Original), sum) < 1e-6); // BEFORE = stems added up
+    CHECK(s.song().formatLabel.find("no full mix") != std::string::npos);
+
+    const auto one = tempDir("cw_studio_stems_one");
+    EncodeOptions eo;
+    (void)writeWavUtf8(pathToUtf8(one / "only.wav"), src[0], eo);
+    auto r1 = s.openStemFolder(pathToUtf8(one));
+    CHECK(!r1.has_value() && r1.error().find("need at least 2") != std::string::npos);
+    CHECK(s.stemMode()); // the open song stays when a folder is refused
+
+    const auto bad = tempDir("cw_studio_stems_bad");
+    (void)writeWavUtf8(pathToUtf8(bad / "a.wav"), src[0], eo);
+    (void)writeWavUtf8(pathToUtf8(bad / "b.wav"), lab::makeCleanStereo(lab::Material::HiHats, kFs, 0.5, 1), eo);
+    auto r2 = s.openStemFolder(pathToUtf8(bad));
+    CHECK(!r2.has_value() && r2.error().find("line up") != std::string::npos);
+    for (const auto& d : {dir, one, bad}) std::filesystem::remove_all(d);
+}
