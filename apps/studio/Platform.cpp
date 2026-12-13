@@ -12,6 +12,10 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <objbase.h>
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 #else
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +38,23 @@ std::string openSongDialog(void* nativeWindow) {
     return pathToUtf8(std::filesystem::path(file));
 }
 
+std::string openFolderDialog(void* nativeWindow) {
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    BROWSEINFOW bi{};
+    bi.hwndOwner = static_cast<HWND>(nativeWindow);
+    bi.lpszTitle = L"HEM CounterWave - choose the folder that holds one song's stems";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    std::string out;
+    if (PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi)) {
+        wchar_t path[MAX_PATH * 4] = {0};
+        if (SHGetPathFromIDListEx(pidl, path, static_cast<DWORD>(sizeof(path) / sizeof(path[0])), GPFIDL_DEFAULT))
+            out = pathToUtf8(std::filesystem::path(path));
+        CoTaskMemFree(pidl);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return out;
+}
+
 void revealInFolder(const std::string& utf8Path) {
     const std::wstring args = L"/select,\"" + pathFromUtf8(utf8Path).wstring() + L"\"";
     ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
@@ -42,6 +63,17 @@ void revealInFolder(const std::string& utf8Path) {
 std::string openSongDialog(void*) {
     FILE* p = popen("zenity --file-selection --title='HEM CounterWave - open a song' "
                     "--file-filter='Songs | *.wav *.WAV *.flac *.FLAC *.mp3 *.MP3' 2>/dev/null", "r");
+    if (!p) return {};
+    std::string out;
+    char buf[4096];
+    while (std::fgets(buf, sizeof(buf), p)) out += buf;
+    pclose(p);
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return out;
+}
+
+std::string openFolderDialog(void*) {
+    FILE* p = popen("zenity --file-selection --directory --title='HEM CounterWave - choose a folder of stems' 2>/dev/null", "r");
     if (!p) return {};
     std::string out;
     char buf[4096];

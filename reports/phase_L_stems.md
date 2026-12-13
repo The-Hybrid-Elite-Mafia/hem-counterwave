@@ -58,6 +58,18 @@ cleaning took out of the stems goes. `STEM_SUM` is still written for comparison.
 - Bad sets refused: length, sample rate, too many stems, mix shape, not enough RAM.
 - A 13-stem song (10 parts + 3 empty), 4 stems at a time; inputs freed after cleaning.
 
+## Part 2: stem mode in HEM CounterWave Studio
+
+OPEN STEMS (folder picker) or drop a folder on the window. BEFORE is the full mix (or the stems added up when the folder has none).
+Gentle, then Deep, run the stem session in the background ("Cleaning stems: 4 of 12 done") and save every file into
+`HEM_GENTLE_CLEAN_STEMS` / `HEM_DEEP_CLEAN_STEMS` inside the folder as they finish. GENTLE / DEEP play the rebuilt mix; REMOVED plays
+what was taken out. The STEMS list shows each stem's peak and what each preset took out; silent stems are marked. Clicking a stem
+(after cleaning) makes 1-5 play that stem alone: original, Gentle, Deep and what each removed, at the same spot in the song.
+
+Checked on a 30 s slice of the Fingertips stems (12 stems + mix, Suno names): both presets about 41 s each on a 4-core box, 7 active stems,
+stem focus switches cleanly (screenshots). Tests: `session_stem_folder_renders_and_focuses_stems`,
+`session_stem_folder_without_mix_and_bad_folders` (ASan + UBSan clean).
+
 ## Not done
 
-Stem mode in the studio GUI, per-stem preset choice, stems of different lengths (Suno stems always match).
+Per-stem preset choice, live mute/solo mixing across stems, stems of different lengths (Suno stems always match).

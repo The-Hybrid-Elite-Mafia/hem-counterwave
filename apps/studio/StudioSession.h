@@ -12,6 +12,7 @@
 #include "apps/studio/PlaybackEngine.h"
 #include "core/audio/AudioBuffer.h"
 #include "engines/clean/AutoChain.h"
+#include "engines/stems/StemSession.h"
 
 #include <chrono>
 #include <expected>
@@ -62,6 +63,16 @@ struct SongView {
     double peakDbfs = -400.0;
 };
 
+// Stem mode: one song as a folder of separated stems (12-13 typical).
+struct StemRow {
+    std::string label;
+    std::string path;               // source stem (UTF-8)
+    double peakDbfs = -400.0;
+    bool silent = false;
+    double removedDb[2] = {-400.0, -400.0};  // gentle, deep: what cleaning took out, re stem (bleed + cleanup); -400 = not rendered / nothing
+    std::string cleanPath[2];       // cleaned stem file per preset, once rendered
+};
+
 class StudioSession {
 public:
     explicit StudioSession(PlaybackEngine& engine);
@@ -74,6 +85,21 @@ public:
     // Same, from audio already in memory (tests, generated material).
     void openBuffer(AudioBuffer audio, const std::string& displayPath, const std::string& formatLabel, bool lossless);
     void closeSong();
+
+    // Stem mode. Opens every WAV in the folder as one song (see stems::scanStemFolder). BEFORE is the full mix when
+    // the folder has one, else the stems added up. Renders run the stem session and write their files straight into
+    // <folder>/HEM_<PRESET>_CLEAN_STEMS/ (each cleaned stem, REBUILT_MIX, its DIFFERENCE, reports); the GENTLE / DEEP
+    // sources play the rebuilt mix. The audio callback must not be running (same rule as openFile).
+    std::expected<void, std::string> openStemFolder(const std::string& utf8Folder);
+    bool stemMode() const noexcept { return stemMode_; }
+    const std::vector<StemRow>& stems() const noexcept { return stemRows_; }
+    int focusedStem() const noexcept { return focus_; }   // -1 = whole song
+    // Stems finished so far by a running render of this preset (stem mode), for progress display.
+    int stemsDone(clean::Preset p) const noexcept;
+    // Listen to one stem (-1 = the whole song): BEFORE becomes that stem, GENTLE / DEEP its cleaned versions.
+    // Refused while a render is running. The audio callback must not be running.
+    std::expected<void, std::string> focusStem(int index);
+    bool rendering() const noexcept { return running() > 0 || gentle_.view.state == RenderState::Queued || deep_.view.state == RenderState::Queued; }
 
     // Start a background render (no-op if already queued, running or ready for this song). Renders run one at a
     // time by default: a full-song render needs several GB of memory, so Deep waits for Gentle unless
@@ -107,8 +133,11 @@ private:
     const Lane& lane(clean::Preset p) const { return p == clean::Preset::GentleClean ? gentle_ : deep_; }
     void resetLanes();
     void launch(clean::Preset p);
-    int running() const;
+    int running() const noexcept;
     void startQueued();
+    static void runStemJob(Job& job);
+    void adoptLane(clean::Preset p, AudioBuffer out); // build track, overviews and removed level against original_
+    void setOriginal(std::shared_ptr<const AudioBuffer> a);
 
     PlaybackEngine& engine_;
     SongView song_;
@@ -117,6 +146,15 @@ private:
     std::unique_ptr<Overview> originalOverview_;
     Lane gentle_, deep_;
     int parallel_ = 1;
+
+    bool stemMode_ = false;
+    std::string stemFolder_;
+    std::string stemMixPath_;          // empty = no full mix in the folder
+    std::vector<StemRow> stemRows_;
+    std::shared_ptr<const AudioBuffer> wholeSong_; // BEFORE of the whole song (mix or stem sum)
+    std::string rebuiltPath_[2];       // REBUILT_MIX per preset
+    std::vector<std::string> written_[2]; // files a stem render wrote
+    int focus_ = -1;
 };
 
 } // namespace cw::studio
