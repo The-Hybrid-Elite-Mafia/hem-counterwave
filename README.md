@@ -33,6 +33,11 @@ A standalone C++23 audio restoration lab for AI-generated music: the engine core
   HEM-AG-0001 (a tick at both zero crossings of a sustained 808) is detected and reported; since the producer later
   judged the original fine it is not repaired by default. Dense rolls that match no known defect are listed as
   "protected-transient" and left untouched.
+- **AI Rebuild** (optional, generative, **off by default**, stems only): AI models re-render each stem that has one
+  (vocals, guitar, bass, keys, synth, strings/brass/woodwinds, drums, percussion): de-noise first, then the instrument's
+  restoration model. Needs the `AI_PACK` folder (about 4.3 GB of model files plus ONNX Runtime) next to the program.
+  In the Studio: open a stem folder and switch **AI REBUILD** on. A stem the AI wipes out is caught and gets the normal
+  cleaning instead. See `reports/phase_M2_ai_rebuild.md` (models trained on non-commercial data: check before selling).
 - **Ground-truth lab** that makes clean test music, injects known clicks, and scores the repair against the clean original.
 
 ## Quick use
@@ -44,6 +49,9 @@ counterwave_cli clean song.wav song_clean.wav --preset gentle --difference remov
 counterwave_cli clean song.wav song_clean.wav --preset deep  # stronger, for rough Suno tracks
 counterwave_cli clean-stems out_folder/ vocals.wav drums.wav bass.wav other.wav --preset gentle
 counterwave_cli stems   "Fingertips stems/" --preset gentle                # whole song as 12-13 stems (folder); or drag the folder onto STEMS_GENTLE_CLEAN.bat
+counterwave_cli stems   "Fingertips stems/" --ai-rebuild all            # same, AI Rebuild on every stem that has a model (needs AI_PACK)
+counterwave_cli ai-rebuild "Song (Guitar).wav"                          # AI Rebuild one stem; the model is picked from the name
+counterwave_cli ai-check                                                # is the AI pack there, which stem types can it do
 counterwave_cli decrackle song.wav                         # report dense crackle (add an output file to repair)
 counterwave_cli dethump song.wav fixed.wav --difference removed.wav  # smooth pops / short thumps
 counterwave_cli denoise song.wav                                      # report a steady hiss/static floor (repairs only a confirmed one)

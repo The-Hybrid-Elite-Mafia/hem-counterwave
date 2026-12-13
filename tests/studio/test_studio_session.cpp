@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <thread>
+#include <atomic>
+#include <memory>
 
 using namespace cw;
 using namespace cw::studio;
@@ -294,4 +296,106 @@ TEST(session_stem_folder_without_mix_and_bad_folders) {
     auto r2 = s.openStemFolder(pathToUtf8(bad));
     CHECK(!r2.has_value() && r2.error().find("line up") != std::string::npos);
     for (const auto& d : {dir, one, bad}) std::filesystem::remove_all(d);
+}
+
+namespace {
+// Fake AI pack for the studio: every model scales the spectrum by 0.5 and counts how often a model is loaded.
+class HalfModel final : public neural::ISpectralModel {
+public:
+    explicit HalfModel(float g = 0.5f) : g_(g) {}
+    std::expected<void, std::string> run(const std::vector<float>& spec, std::size_t, std::vector<float>& out) override {
+        out.resize(spec.size());
+        for (std::size_t i = 0; i < spec.size(); ++i) out[i] = g_ * spec[i];
+        return {};
+    }
+
+private:
+    float g_;
+};
+} // namespace
+
+TEST(session_ai_rebuild_switch_renders_ai_stems_once_for_both_presets) {
+    const auto dir = tempDir("cw_studio_ai");
+    const auto src = writeStemFolder(dir, true, 3.0); // Drums, Guitar, Vocals
+    PlaybackEngine e;
+    StudioSession s(e);
+    // Not in stem mode: refused.
+    CHECK(!s.setAiRebuild(true).has_value());
+    auto loads = std::make_shared<std::atomic<int>>(0);
+    // The guitar model wipes its stem out: the safety catch must hand that stem back to the normal cleaning.
+    s.setAiLoader([loads](const std::string& file) -> std::expected<std::unique_ptr<neural::ISpectralModel>, std::string> {
+        loads->fetch_add(1);
+        return std::unique_ptr<neural::ISpectralModel>(new HalfModel(file == "gtr_mss.onnx" ? 0.0f : 0.8f));
+    });
+    CHECK(s.openStemFolder(pathToUtf8(dir)).has_value());
+    CHECK(s.aiRebuildProblem().empty());
+    const auto targets = s.aiRebuildTargets();
+    CHECK(targets.size() == 3); // drums, guitar, vocals all have recipes
+    CHECK(!s.aiRebuild());
+    CHECK(s.setAiRebuild(true).has_value());
+    CHECK(s.aiRebuild());
+    s.setParallelRenders(1);
+    s.startRender(clean::Preset::GentleClean);
+    s.startRender(clean::Preset::DeepClean);
+    CHECK(!s.setAiRebuild(false).has_value()); // refused while rendering
+    CHECK(s.waitForRenders(900.0));
+    const auto g = s.render(clean::Preset::GentleClean), d = s.render(clean::Preset::DeepClean);
+    CHECK(g.state == RenderState::Ready && d.state == RenderState::Ready);
+    if (g.state != RenderState::Ready) { INFO("%s", g.error.c_str()); return; }
+    // drums 3 steps, guitar 2, vocals 3 = 8 model loads, once for both renders (the second reuses the results and the
+    // guitar verdict)
+    INFO("model loads: %d", loads->load());
+    CHECK(loads->load() == 8);
+    CHECK(s.stems()[0].aiRebuilt[0] && s.stems()[0].aiRebuilt[1]);
+    CHECK(!s.stems()[1].aiRebuilt[0] && !s.stems()[1].aiRebuilt[1]); // guitar: rejected, normally cleaned
+    CHECK(std::filesystem::exists(pathFromUtf8(s.stems()[1].cleanPath[0])));
+    CHECK(s.stems()[2].aiRebuilt[0] && s.stems()[2].aiRebuilt[1]);
+    CHECK(!std::filesystem::exists(dir / "HEM_AI_REBUILD" / "2_Guitar_AI_REBUILD.wav"));
+    const auto ai = dir / "HEM_AI_REBUILD";
+    CHECK(std::filesystem::exists(ai / "3_Vocals_AI_REBUILD.wav"));
+    CHECK(std::filesystem::exists(ai / "3_Vocals_AI_REBUILD_DIFFERENCE.wav"));
+    CHECK(std::filesystem::exists(ai / "1_Drums_AI_REBUILD_report.txt"));
+    CHECK(g.reportText.find("AI REBUILD") != std::string::npos);
+    // Vocal recipe = three 0.8 models (de-noise, rebuild, de-reverb; within both guards): 0.512 x vocal.
+    auto v = decodeSongFile(pathToUtf8(ai / "3_Vocals_AI_REBUILD.wav"));
+    CHECK(v.has_value());
+    if (v) {
+        // Up to the 44.1 kHz band limit of the models (the lab voice has partials above 20.9 kHz that the resampler drops).
+        double ee = 0.0, r = 0.0;
+        for (int c = 0; c < 2; ++c) {
+            const auto band = neural::resample(neural::resample(src[0].channel(c), 48000, 44100), 44100, 48000); // src order: Vocals, Guitar, Drums
+            for (std::size_t k = 4800; k + 4800 < v->audio.frames(); ++k) {
+                const double want = 0.512 * band[k];
+                ee += (v->audio.channel(c)[k] - want) * (v->audio.channel(c)[k] - want);
+                r += want * want;
+            }
+        }
+        const double errDb = 10.0 * std::log10(ee / r + 1e-300);
+        INFO("AI vocal vs 0.512 x vocal: %.1f dB", errDb);
+        CHECK(errDb < -30.0);
+    }
+    INFO("vocal row change %.3f dB (0.488 x vocal = %.3f dB; plus the lab voice partials above 20.9 kHz)", s.stems()[2].removedDb[0], 20.0 * std::log10(0.488));
+    CHECK(std::fabs(s.stems()[2].removedDb[0] - 20.0 * std::log10(0.488)) < 0.5);
+    // Switching off clears the renders and returns to the whole song.
+    CHECK(s.focusStem(2).has_value());
+    CHECK(s.setAiRebuild(false).has_value());
+    CHECK(!s.aiRebuild() && s.focusedStem() == -1);
+    CHECK(s.render(clean::Preset::GentleClean).state == RenderState::NotStarted);
+    CHECK(!e.sourceAvailable(Source::Gentle));
+    CHECK(s.stems()[0].cleanPath[0].empty() && !s.stems()[0].aiRebuilt[0]);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(session_ai_rebuild_reports_a_missing_pack) {
+    const auto dir = tempDir("cw_studio_ai_nopack");
+    (void)writeStemFolder(dir, false, 1.0);
+    PlaybackEngine e;
+    StudioSession s(e);
+    s.setAiPackDir(pathToUtf8(dir / "no_such_pack"));
+    CHECK(s.openStemFolder(pathToUtf8(dir)).has_value());
+    const auto p = s.aiRebuildProblem();
+    INFO("%s", p.c_str());
+    CHECK(p.find("AI_PACK") != std::string::npos);
+    CHECK(!s.setAiRebuild(true).has_value() && !s.aiRebuild());
+    std::filesystem::remove_all(dir);
 }

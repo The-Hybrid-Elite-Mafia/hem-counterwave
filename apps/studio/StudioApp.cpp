@@ -7,6 +7,7 @@
 // Everything runs locally. Optional automation flags (used by the build checks, harmless for users):
 //   --open <song or stem folder>  --stem <n> (stem mode: listen to stem n alone)  --select <1-5>  --seek <seconds>  --zoom <start> <end>  --loop <start> <end>
 //   --boost <dB>  --wait-renders  --null-audio  --screenshot <file.ppm>  --frames <n>  --size <w> <h>  --play
+//   --ai-rebuild (stem mode: turn the AI Rebuild on when the folder opens)  --ai-pack <folder>
 #include "apps/studio/HemTheme.h"
 #include "apps/studio/Media.h"
 #include "apps/studio/PlaybackEngine.h"
@@ -78,6 +79,8 @@ struct Options {
     double loopA = -1.0, loopB = -1.0;
     bool waitRenders = false;
     bool nullAudio = false;
+    bool aiRebuild = false;
+    std::string aiPack;
     bool play = false;
     double boost = 0.0;
     std::string screenshot;
@@ -98,6 +101,8 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--loop") { next(o.loopA); next(o.loopB); }
         else if (a == "--wait-renders") o.waitRenders = true;
         else if (a == "--null-audio") o.nullAudio = true;
+        else if (a == "--ai-rebuild") o.aiRebuild = true;
+        else if (a == "--ai-pack" && i + 1 < argc) o.aiPack = argv[++i];
         else if (a == "--play") o.play = true;
         else if (a == "--boost") next(o.boost);
         else if (a == "--screenshot" && i + 1 < argc) o.screenshot = argv[++i];
@@ -121,7 +126,9 @@ bool writePpm(const std::string& path, int w, int h) {
 
 class StudioApp {
 public:
-    StudioApp(GLFWwindow* w, float scale, Options opt) : win_(w), s_(scale), opt_(std::move(opt)) {}
+    StudioApp(GLFWwindow* w, float scale, Options opt) : win_(w), s_(scale), opt_(std::move(opt)) {
+        if (!opt_.aiPack.empty()) session_.setAiPackDir(opt_.aiPack);
+    }
 
     void loadFonts() {
         ImGuiIO& io = ImGui::GetIO();
@@ -184,6 +191,7 @@ public:
     void frame() {
         handlePendingOpen();
         if (pendingFocus_ != kNoFocus) { const int f = pendingFocus_; pendingFocus_ = kNoFocus; focusStem(f); }
+        if (pendingAi_ >= 0) { const bool on = pendingAi_ == 1; pendingAi_ = -1; switchAiRebuild(on); }
         session_.poll();
         announceRenders();
         handleKeys();
@@ -284,8 +292,19 @@ private:
         viewStart_ = 0.0;
         viewLen_ = session_.song().durationSeconds;
         openOutput();
+        std::string aiNote;
+        if (opt_.aiRebuild && !aiFromArgsDone_) {
+            aiFromArgsDone_ = true;
+            if (auto a = session_.setAiRebuild(true); !a) aiNote = " AI Rebuild could not start: " + a.error();
+        }
         session_.startRender(Preset::GentleClean);
         session_.startRender(Preset::DeepClean);
+        if (!aiNote.empty()) { status("Loaded " + std::to_string(session_.stems().size()) + " stems." + aiNote, true); return; }
+        if (session_.aiRebuild() && !session_.aiRebuildTargets().empty()) {
+            status("Loaded " + std::to_string(session_.stems().size()) + " stems. AI REBUILD is ON: the AI re-renders " + std::to_string(session_.aiRebuildTargets().size()) +
+                       " stems first (several minutes each), then the rest are cleaned.", false);
+            return;
+        }
         status("Loaded " + std::to_string(session_.stems().size()) + " stems. Gentle Clean, then Deep Clean, clean every stem in the background; press SPACE to hear the song now.", false);
     }
 
@@ -304,6 +323,64 @@ private:
         if (wasPlaying) engine_.play();
         status(index < 0 ? std::string("Listening to the whole song.")
                          : "Listening to the " + session_.stems()[static_cast<std::size_t>(index)].label + " stem only: 1 BEFORE, 2 GENTLE, 3 DEEP, 4/5 what was removed.", false);
+    }
+
+    void switchAiRebuild(bool on) {
+        const bool wasPlaying = engine_.isPlaying();
+        const double pos = engine_.positionSeconds();
+        engine_.pause();
+        output_.close(); // tracks are swapped: the audio callback must not run
+        auto r = session_.setAiRebuild(on);
+        openOutput();
+        engine_.selectSource(Source::Before);
+        engine_.seekSeconds(pos);
+        if (wasPlaying) engine_.play();
+        if (!r) { status("AI Rebuild: " + r.error(), true); return; }
+        session_.startRender(Preset::GentleClean);
+        session_.startRender(Preset::DeepClean);
+        status(on ? "AI REBUILD ON: the AI re-renders " + std::to_string(session_.aiRebuildTargets().size()) +
+                        " stems (several minutes each), then Gentle and Deep clean the rest. Keep listening meanwhile."
+                  : std::string("AI Rebuild OFF: re-rendering with the normal cleaning only."),
+               false);
+    }
+
+    void aiRebuildCard(float w) {
+        const bool on = session_.aiRebuild();
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, hem::toVec(on ? hem::rgb(0x22, 0x1A, 0x10) : hem::rgb(0x12, 0x15, 0x1A)));
+        ImGui::PushStyleColor(ImGuiCol_Border, hem::toVec(on ? hem::kAmber : hem::kTitanium));
+        ImGui::BeginChild("##airebuild", ImVec2(w, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+        ImGui::PushFont(big_);
+        ImGui::TextColored(hem::toVec(on ? hem::kAmber : hem::kText), "AI REBUILD");
+        ImGui::PopFont();
+        ImGui::PushFont(small_);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s",
+                           "Optional. AI re-renders each stem that has a model: vocals, guitar, bass, keys, synth, strings, drums, percussion. "
+                           "Generative: it can change the sound. Slow: minutes per stem.");
+        const double now = ImGui::GetTime();
+        if (now - aiCheckedAt_ > 2.0) {
+            aiProblem_ = session_.aiRebuildProblem();
+            aiTargets_ = session_.aiRebuildTargets();
+            aiCheckedAt_ = now;
+        }
+        if (aiProblem_.empty() && !aiTargets_.empty()) {
+            std::string t = "Will rebuild: ";
+            for (std::size_t i = 0; i < aiTargets_.size(); ++i) t += (i ? ", " : "") + aiTargets_[i];
+            ImGui::TextColored(hem::toVec(on ? hem::kAmber : hem::kTextDim), "%s", t.c_str());
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+        ImGui::Spacing();
+        const bool enabled = (on || aiProblem_.empty()) && !session_.rendering();
+        if (hemButton(on ? "AI REBUILD: ON##ai" : "AI REBUILD: OFF##ai", ImVec2(-1, 30 * s_), on, enabled, hem::kAmber)) pendingAi_ = on ? 0 : 1;
+        ImGui::PushFont(small_);
+        ImGui::PushTextWrapPos(0);
+        if (!aiProblem_.empty() && !on) ImGui::TextColored(hem::toVec(hem::kAmber), "%s", aiProblem_.c_str());
+        else if (session_.rendering()) ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", "Can be switched when the renders are done.");
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
     }
 
     void openFolderDialog() {
@@ -535,6 +612,13 @@ private:
                                    fmtTime(v.elapsedSeconds).c_str());
             else
                 ImGui::TextColored(hem::toVec(hem::kCyan), "Rendering...  %s", fmtTime(v.elapsedSeconds).c_str());
+            if (!v.progressText.empty()) {
+                ImGui::PushFont(small_);
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextColored(hem::toVec(hem::kAmber), "%s", v.progressText.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::PopFont();
+            }
             // indeterminate sweep
             const ImVec2 a = ImGui::GetCursorScreenPos();
             const float bw = ImGui::GetContentRegionAvail().x, bh = 6 * s_;
@@ -595,6 +679,10 @@ private:
         ImGui::Spacing();
         presetCard(Preset::DeepClean, inner);
         ImGui::Spacing();
+        if (session_.stemMode()) {
+            aiRebuildCard(inner);
+            ImGui::Spacing();
+        }
         if (!lastSaved_.empty()) {
             ImGui::PushFont(small_);
             ImGui::PushTextWrapPos(0);
@@ -917,6 +1005,7 @@ private:
                 const bool sel = i == focus;
                 std::string label = i < 0 ? std::string("WHOLE SONG (all stems)") : rows[static_cast<std::size_t>(i)].label;
                 if (i >= 0 && rows[static_cast<std::size_t>(i)].silent) label += "  (silent, skipped)";
+                if (i >= 0 && (rows[static_cast<std::size_t>(i)].aiRebuilt[0] || rows[static_cast<std::size_t>(i)].aiRebuilt[1])) label += "  (AI rebuilt)";
                 label += "##stem" + std::to_string(i);
                 ImGui::PushStyleColor(ImGuiCol_Text, hem::toVec(sel ? hem::kCyan : (i >= 0 && rows[static_cast<std::size_t>(i)].silent) ? hem::kTextDim : hem::kText));
                 ImGui::BeginDisabled(busy);
@@ -972,6 +1061,8 @@ private:
                     "STEMS: drop a folder holding one song's stems (12-13 WAVs, e.g. Suno's 'Song (Vocals).wav', plus 'Song.wav' if you have it) or press OPEN STEMS.\n"
                     "   Every stem is cleaned and saved into HEM_GENTLE_CLEAN_STEMS / HEM_DEEP_CLEAN_STEMS inside that folder. GENTLE / DEEP play the rebuilt song\n"
                     "   (your mix minus exactly what cleaning removed). Click a stem in the list to hear just that stem before and after.\n"
+                    "AI REBUILD (stems only, off unless you turn it on): the AI re-renders every stem it has a model for instead of the normal cleaning.\n"
+                    "   It needs the AI_PACK folder next to the program. Each AI stem and a DIFFERENCE file (everything the AI changed) go into HEM_AI_REBUILD.\n"
                     "Arrows jump 5 seconds. Home / Enter goes back to the start (or the loop start). Ctrl+O opens a song.");
                 ImGui::PopFont();
                 ImGui::EndChild();
@@ -1009,6 +1100,11 @@ private:
     std::string pendingOpen_;
     static constexpr int kNoFocus = -1000;
     int pendingFocus_ = kNoFocus;
+    int pendingAi_ = -1; // 0 = turn off, 1 = turn on (done at the start of the next frame)
+    bool aiFromArgsDone_ = false;
+    double aiCheckedAt_ = -10.0;
+    std::string aiProblem_;
+    std::vector<std::string> aiTargets_;
     int openingFrames_ = 0;
     std::string status_, audioInfo_, lastSaved_;
     bool statusError_ = false;

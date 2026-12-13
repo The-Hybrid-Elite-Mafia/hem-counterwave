@@ -23,6 +23,7 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -77,6 +78,8 @@ struct StemStatus {
     double bleedRemovedReStemDb = -400.0;   // energy taken out by stage 1, relative to the stem
     double cleanupRemovedReStemDb = -400.0; // energy taken out by stages 2-5, relative to the stem
     std::vector<std::pair<std::string, double>> bleedFromDb; // estimated bleed from each other active stem (label, dB)
+    bool aiRebuilt = false;                 // AI Rebuild replaced this stem's output
+    double aiChangedReStemDb = -400.0;      // what the AI changed, relative to the stem
 };
 
 struct RecombineReport {
@@ -95,6 +98,11 @@ struct SessionOptions {
     double budgetFraction = 0.5;   // share of installed RAM the session may plan for
     std::uint64_t ramBytesOverride = 0; // pretend this much RAM is installed (0 = ask the system)
     int maxWorkers = 0;            // 0 = half the hardware threads, at least 1
+    // Optional AI Rebuild (generative; unset = off, the default). Called before stage 1, one stem at a time, for every
+    // non-silent stem, with the original stem. Returning audio replaces that stem's cleaned output (the DSP chain is not
+    // run on it) and it goes into the rebuilt mix like any other cleaning change; returning nullopt leaves the stem to
+    // the normal chain. The stem's original audio still serves as the bleed reference for the other stems.
+    std::function<std::expected<std::optional<AudioBuffer>, std::string>(std::size_t index, const std::string& label, const AudioBuffer& stem)> aiRebuild;
 };
 
 struct SessionResult {
