@@ -33,7 +33,9 @@ Xeon, Linux/GCC 13 Release, commit ebb10544fd20 + this branch's working tree). T
   the ill-conditioned one), Hampel events identical. 22 of 22 reference checks pass.
 - `tests/integration/test_competition.cpp` (10 cases): Hermite exact on quadratics (< 1e-12); OMP rebuilds a gap in
   a signal made of three dictionary atoms at 288 dB SNR; tonal gaps (8 samples: LSAR 259, Janssen 257, sparse 41 dB;
-  48 samples: LSAR 104, Janssen 30, sparse 19 dB); Janssen unaffected by a masked corrupt region in its context;
+  48 samples: LSAR 104, Janssen 30, sparse 19 dB; on Windows/MSVC Janssen gave only 12 dB there, because its
+  near-singular model of three pure sines amplifies last-bit differences in `sin()`, so it is also the least stable
+  contender); Janssen unaffected by a masked corrupt region in its context;
   referee repairs a loud click and abstains on clean audio and on a click buried in noise; detectors find isolated
   spikes and nothing on a pure tone; zero-state and bypass stay bit-identical in compete mode; the lab is
   deterministic run to run.
