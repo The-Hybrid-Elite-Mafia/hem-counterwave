@@ -43,6 +43,7 @@ counterwave_cli bypass-check song.wav copy.wav           # proves the pass-throu
 counterwave_cli clean song.wav song_clean.wav --preset gentle --difference removed.wav --report r.json
 counterwave_cli clean song.wav song_clean.wav --preset deep  # stronger, for rough Suno tracks
 counterwave_cli clean-stems out_folder/ vocals.wav drums.wav bass.wav other.wav --preset gentle
+counterwave_cli stems   "Fingertips stems/" --preset gentle                # whole song as 12-13 stems (folder); or drag the folder onto STEMS_GENTLE_CLEAN.bat
 counterwave_cli decrackle song.wav                         # report dense crackle (add an output file to repair)
 counterwave_cli dethump song.wav fixed.wav --difference removed.wav  # smooth pops / short thumps
 counterwave_cli denoise song.wav                                      # report a steady hiss/static floor (repairs only a confirmed one)
