@@ -1,9 +1,9 @@
-// ONNX Runtime backend for the AI Vocal Rebuild.
+// ONNX Runtime backend for the AI Rebuild.
 //
-// The runtime library is loaded at run time from the AI Vocal Pack folder (LoadLibrary / dlopen), never linked: the
+// The runtime library is loaded at run time from the AI pack folder (LoadLibrary / dlopen), never linked: the
 // CounterWave programs start and work normally on a PC without the pack, and the option says plainly what is missing.
 // Only the C API header is needed at build time (fetched with the pinned ONNX Runtime release, see CMakeLists.txt).
-#include "engines/neural/VocalRebuild.h"
+#include "engines/neural/AiRebuild.h"
 
 #include <mutex>
 #include <string>
@@ -177,18 +177,22 @@ std::expected<std::unique_ptr<ISpectralModel>, std::string> loadModel(const Runt
 } // namespace
 
 std::expected<ModelLoader, std::string> openPack(const std::filesystem::path& dir, int threads) {
-    if (auto p = packProblem(dir); !p.empty()) return std::unexpected(p);
+    std::error_code ec;
+    if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return std::unexpected("AI pack folder not found (" + dir.string() + ")");
     Runtime& rt = runtimeFor(dir);
     if (!rt.api) return std::unexpected("ONNX Runtime: " + rt.error);
     const Runtime* rtp = &rt;
-    return ModelLoader([rtp, dir, threads](Stage s) { return loadModel(*rtp, dir / stageFile(s), threads); });
+    return ModelLoader([rtp, dir, threads](const std::string& file) -> std::expected<std::unique_ptr<ISpectralModel>, std::string> {
+        std::error_code e2;
+        if (!std::filesystem::is_regular_file(dir / file, e2)) return std::unexpected("the AI pack is missing " + file + " (" + dir.string() + ")");
+        return loadModel(*rtp, dir / file, threads);
+    });
 }
 
 #else
 
 std::expected<ModelLoader, std::string> openPack(const std::filesystem::path& dir, int) {
-    if (auto p = packProblem(dir); !p.empty()) return std::unexpected(p);
-    return std::unexpected(std::string("this build of CounterWave was made without AI Vocal Rebuild support (CW_WITH_AI_VOCAL=OFF)"));
+    return std::unexpected("this build of CounterWave was made without AI Rebuild support (CW_WITH_AI_REBUILD=OFF); folder " + dir.string());
 }
 
 #endif

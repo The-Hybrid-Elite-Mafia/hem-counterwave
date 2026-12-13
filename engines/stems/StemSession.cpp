@@ -1,6 +1,5 @@
 #include "engines/stems/StemSession.h"
 
-#include "engines/neural/VocalRebuild.h"
 
 #include <algorithm>
 #include <atomic>
@@ -240,17 +239,18 @@ std::expected<SessionResult, std::string> runStemSession(std::vector<StemInput>&
     std::vector<double> stemEnergy(S);
     for (std::size_t i = 0; i < S; ++i) stemEnergy[i] = energy(stems[i].audio);
 
-    // Optional AI Vocal Rebuild on the original lead vocal stem(s), before stage 1 touches them.
+    // Optional AI Rebuild on the original stems, before stage 1 touches them.
     std::vector<std::optional<AudioBuffer>> aiOut(S);
-    if (o.aiVocal) {
+    if (o.aiRebuild) {
         for (std::size_t i = 0; i < S; ++i) {
-            if (!use[i] || !neural::isLeadVocalLabel(stems[i].label)) continue;
-            auto r = o.aiVocal(i, stems[i].audio);
-            if (!r) return std::unexpected("AI Vocal Rebuild on stem " + std::to_string(i + 1) + " (" + stems[i].label + "): " + r.error());
-            if (!r->sameShape(stems[i].audio)) return std::unexpected("AI Vocal Rebuild returned a stem of the wrong shape");
+            if (!use[i]) continue;
+            auto r = o.aiRebuild(i, stems[i].label, stems[i].audio);
+            if (!r) return std::unexpected("AI Rebuild on stem " + std::to_string(i + 1) + " (" + stems[i].label + "): " + r.error());
+            if (!*r) continue;
+            if (!(*r)->sameShape(stems[i].audio)) return std::unexpected("AI Rebuild returned a stem of the wrong shape");
             res.stems[i].aiRebuilt = true;
-            res.stems[i].aiChangedReStemDb = stemEnergy[i] > 0.0 ? toDb(diffEnergy(stems[i].audio, *r) / stemEnergy[i]) : -400.0;
-            aiOut[i] = std::move(*r);
+            res.stems[i].aiChangedReStemDb = stemEnergy[i] > 0.0 ? toDb(diffEnergy(stems[i].audio, **r) / stemEnergy[i]) : -400.0;
+            aiOut[i] = std::move(**r);
         }
     }
 
@@ -331,7 +331,7 @@ std::expected<SessionResult, std::string> runStemSession(std::vector<StemInput>&
                     const double pk = peakOf(*aiOut[i]);
                     rep.outputPeakDbfs = pk > 0.0 ? 20.0 * std::log10(pk) : -400.0;
                     char b[200];
-                    std::snprintf(b, sizeof b, "AI Vocal Rebuild (generative) replaced this stem; it changed %.1f dB re the stem. The DSP chain was not run on it.",
+                    std::snprintf(b, sizeof b, "AI Rebuild (generative) replaced this stem; it changed %.1f dB re the stem. The DSP chain was not run on it.",
                                   res.stems[i].aiChangedReStemDb);
                     rep.notes.push_back(b);
                     deliver(i, *aiOut[i], std::move(rep));
@@ -443,7 +443,7 @@ std::string toPlainText(const SessionResult& r) {
             fmt(bl, sizeof bl, s.bleedRemovedReStemDb);
             fmt(cu, sizeof cu, s.cleanupRemovedReStemDb);
             if (s.aiRebuilt)
-                std::snprintf(b, sizeof b, "  %2zu %-16s peak %7.1f dBFS  rms %7.1f dBFS  AI VOCAL REBUILD: changed %6.1f dB (re stem; generative)\n", i + 1,
+                std::snprintf(b, sizeof b, "  %2zu %-16s peak %7.1f dBFS  rms %7.1f dBFS  AI REBUILD: changed %6.1f dB (re stem; generative)\n", i + 1,
                               s.label.c_str(), s.peakDbfs, s.rmsDbfs, s.aiChangedReStemDb);
             else
                 std::snprintf(b, sizeof b, "  %2zu %-16s peak %7.1f dBFS  rms %7.1f dBFS  bleed removed %s  cleanup removed %s (re stem)\n", i + 1,
@@ -477,7 +477,7 @@ std::string toJson(const SessionResult& r) {
         const auto& s = r.stems[i];
         o << (i ? ",\n    " : "\n    ") << "{\"index\": " << i + 1 << ", \"label\": \"" << esc(s.label) << "\", \"peak_dbfs\": " << s.peakDbfs
           << ", \"rms_dbfs\": " << s.rmsDbfs << ", \"silent\": " << (s.silent ? "true" : "false") << ", \"bleed_removed_re_stem_db\": "
-          << s.bleedRemovedReStemDb << ", \"cleanup_removed_re_stem_db\": " << s.cleanupRemovedReStemDb << ", \"ai_vocal_rebuild\": " << (s.aiRebuilt ? "true" : "false")
+          << s.bleedRemovedReStemDb << ", \"cleanup_removed_re_stem_db\": " << s.cleanupRemovedReStemDb << ", \"ai_rebuild\": " << (s.aiRebuilt ? "true" : "false")
           << ", \"ai_changed_re_stem_db\": " << s.aiChangedReStemDb << ", \"bleed_from_db\": {";
         for (std::size_t j = 0; j < s.bleedFromDb.size(); ++j)
             o << (j ? ", " : "") << "\"" << esc(s.bleedFromDb[j].first) << "\": " << s.bleedFromDb[j].second;

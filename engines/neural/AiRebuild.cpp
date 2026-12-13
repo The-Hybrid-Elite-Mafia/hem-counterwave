@@ -1,4 +1,4 @@
-#include "engines/neural/VocalRebuild.h"
+#include "engines/neural/AiRebuild.h"
 
 #include <algorithm>
 #include <array>
@@ -145,22 +145,58 @@ std::string esc(const std::string& s) {
 
 } // namespace
 
-const char* stageName(Stage s) {
-    switch (s) {
-    case Stage::Denoise: return "de-noise";
-    case Stage::Vocal: return "vocal rebuild";
-    case Stage::Dereverb: return "de-reverb";
-    }
-    return "?";
+// ---------------------------------------------------------------- recipes
+namespace {
+ChainStep denoiseStep() { return {"de-noise", "denoise.onnx", 441, 44100, false}; }
+ChainStep bs(const char* label, const char* file, int rate) { return {label, file, 512, rate, false}; }
+} // namespace
+
+const std::vector<Recipe>& recipes() {
+    static const std::vector<Recipe> r = {
+        {"vocals", "Vocals", {denoiseStep(), bs("vocal rebuild", "vox_mss.onnx", 44100), {"de-reverb", "dereverb.onnx", 441, 44100, true}}},
+        {"guitar", "Guitar", {denoiseStep(), bs("guitar rebuild", "gtr_mss.onnx", 44100)}},
+        {"bass", "Bass", {denoiseStep(), bs("bass rebuild", "bass_mss.onnx", 44100)}},
+        {"keys", "Keys", {denoiseStep(), bs("keys rebuild", "key_mss.onnx", 44100)}},
+        {"synth", "Synth", {denoiseStep(), bs("synth rebuild 1", "syn_mss.onnx", 44100), bs("synth rebuild 2", "syn_mss1.onnx", 48000)}},
+        {"orchestral", "Orchestral", {denoiseStep(), bs("orchestral rebuild 1", "orch_mss.onnx", 44100), bs("orchestral rebuild 2", "orch_mss1.onnx", 48000)}},
+        {"drums", "Drums", {denoiseStep(), bs("drums rebuild 1", "drums_mss.onnx", 44100), bs("drums rebuild 2", "drums_mss1.onnx", 48000)}},
+        {"percussion", "Percussion", {denoiseStep(), bs("percussion rebuild 1", "perc_mss.onnx", 44100), bs("percussion rebuild 2", "perc_mss1.onnx", 48000)}},
+    };
+    return r;
 }
-int stageHop(Stage s) { return s == Stage::Vocal ? 512 : 441; }
-const char* stageFile(Stage s) {
-    switch (s) {
-    case Stage::Denoise: return "denoise.onnx";
-    case Stage::Vocal: return "vox_mss.onnx";
-    case Stage::Dereverb: return "dereverb.onnx";
-    }
-    return "";
+
+const Recipe* recipeById(const std::string& id) {
+    for (const auto& r : recipes())
+        if (r.id == id) return &r;
+    return nullptr;
+}
+
+const Recipe* recipeForLabel(const std::string& label) {
+    std::string s;
+    for (char c : label)
+        if (std::isalnum(static_cast<unsigned char>(c))) s += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto is = [&](std::initializer_list<const char*> names) {
+        for (const char* n : names)
+            if (s == n) return true;
+        return false;
+    };
+    if (is({"vocals", "vocal", "leadvocals", "leadvocal", "backingvocals", "backingvocal", "vox"})) return recipeById("vocals");
+    if (is({"guitar", "guitars", "electricguitar", "acousticguitar", "leadguitar", "rhythmguitar"})) return recipeById("guitar");
+    if (is({"bass", "808", "808s", "subbass", "bassguitar"})) return recipeById("bass");
+    if (is({"keyboard", "keyboards", "keys", "piano"})) return recipeById("keys");
+    if (is({"synth", "synths", "synthesizer", "synthesizers"})) return recipeById("synth");
+    if (is({"strings", "brass", "woodwinds", "orchestra", "orchestral", "orch"})) return recipeById("orchestral");
+    if (is({"drums", "drum", "drumkit"})) return recipeById("drums");
+    if (is({"percussion", "perc"})) return recipeById("percussion");
+    return nullptr;
+}
+
+std::vector<std::string> allModelFiles() {
+    std::vector<std::string> f;
+    for (const auto& r : recipes())
+        for (const auto& st : r.steps)
+            if (std::find(f.begin(), f.end(), st.file) == f.end()) f.push_back(st.file);
+    return f;
 }
 
 // ---------------------------------------------------------------- STFT / ISTFT
@@ -286,11 +322,14 @@ std::vector<double> resample(const std::vector<double>& x, int fromRate, int toR
 }
 
 // ---------------------------------------------------------------- chunked model run
-std::expected<void, std::string> runChunked(ISpectralModel& model, int hop, std::vector<float>& left, std::vector<float>& right,
+std::expected<void, std::string> runChunked(ISpectralModel& model, int hop, int rate, std::vector<float>& left, std::vector<float>& right,
                                             const ChunkProgress& progress) {
     const std::size_t L = left.size();
     if (right.size() != L) return std::unexpected("left and right channels differ in length");
+    if (rate <= 0) return std::unexpected("bad model rate");
     if (L == 0) return {};
+    const std::size_t kChunk = 10 * static_cast<std::size_t>(rate); // 10 s
+    const std::size_t kOverlap = static_cast<std::size_t>(rate);     // 1 s
     const std::size_t step = kChunk - kOverlap;
     std::size_t n = 1;
     if (L > kOverlap) n = std::max<std::size_t>(1, (L - kOverlap + step - 1) / step);
@@ -326,91 +365,106 @@ std::expected<void, std::string> runChunked(ISpectralModel& model, int hop, std:
 }
 
 // ---------------------------------------------------------------- the chain
-std::expected<RebuildReport, std::string> rebuildVocal(const AudioBuffer& in, const ModelLoader& loader, AudioBuffer& out,
-                                                       const RebuildProgress& progress) {
+std::expected<RebuildReport, std::string> rebuildStem(const AudioBuffer& in, const Recipe& recipe, const ModelLoader& loader, AudioBuffer& out,
+                                                      const RebuildProgress& progress) {
     const auto t0 = std::chrono::steady_clock::now();
     const int ch = in.channels();
-    if (ch < 1 || ch > 2) return std::unexpected("AI Vocal Rebuild takes a mono or stereo vocal");
-    if (in.frames() == 0) return std::unexpected("the vocal is empty");
+    if (ch < 1 || ch > 2) return std::unexpected("AI Rebuild takes a mono or stereo stem");
+    if (in.frames() == 0) return std::unexpected("the stem is empty");
     const double srD = in.sampleRate();
     const int sr = static_cast<int>(std::lround(srD));
-    if (sr <= 0 || std::abs(srD - sr) > 1e-6) return std::unexpected("AI Vocal Rebuild needs a whole-number sample rate");
+    if (sr <= 0 || std::abs(srD - sr) > 1e-6) return std::unexpected("AI Rebuild needs a whole-number sample rate");
     if (!loader) return std::unexpected("no AI models loaded");
+    if (recipe.steps.empty()) return std::unexpected("empty AI recipe");
 
     RebuildReport rep;
+    rep.recipe = recipe.name;
+    const std::string title = "AI Rebuild (" + recipe.name + "): ";
     auto say = [&](double f, const std::string& t) {
-        if (progress) progress(std::clamp(f, 0.0, 1.0), t);
+        if (progress) progress(std::clamp(f, 0.0, 1.0), title + t);
     };
-    say(0.0, "AI Vocal Rebuild: resampling to 44.1 kHz");
-    std::vector<float> L, R;
+    // Work in float at the current model rate; resample only when a step's rate differs.
+    int rate = sr;
+    std::vector<float> L(in.channel(0).begin(), in.channel(0).end());
+    std::vector<float> R = ch == 2 ? std::vector<float>(in.channel(1).begin(), in.channel(1).end()) : L;
+    auto toRate = [&](int target) {
+        if (target == rate) return;
+        std::vector<double> l(L.begin(), L.end()), r(R.begin(), R.end());
+        auto lo = resample(l, rate, target);
+        auto ro = resample(r, rate, target);
+        L.assign(lo.begin(), lo.end());
+        R.assign(ro.begin(), ro.end());
+        rate = target;
+    };
     {
-        auto l = resample(in.channel(0), sr, kModelRate);
-        auto r = ch == 2 ? resample(in.channel(1), sr, kModelRate) : l;
-        L.assign(l.begin(), l.end());
-        R.assign(r.begin(), r.end());
+        double e = 0.0;
+        for (int c = 0; c < ch; ++c)
+            for (double v : in.channel(c)) e += v * v;
+        rep.inputRmsDbfs = e > 0.0 ? toDb(e / (static_cast<double>(ch) * static_cast<double>(in.frames()))) : -400.0;
     }
-    const double eIn = energyOf(L, R);
-    const double n2 = 2.0 * static_cast<double>(L.size());
-    rep.inputRmsDbfs = eIn > 0.0 ? toDb(eIn / n2) : -400.0;
 
-    // Share of the total time each step takes (measured on CPU: the two Mel-band models are about twice the BS model).
-    const double weight[3] = {0.4, 0.2, 0.4};
+    // Share of the time per step: the Mel-band models (hop 441, ~0.9 GB) take about twice a BS model.
+    std::vector<double> weight;
+    double wsum = 0.0;
+    for (const auto& st : recipe.steps) {
+        weight.push_back(st.hop == 441 ? 2.0 : 1.0);
+        wsum += weight.back();
+    }
     double base = 0.0;
     std::vector<float> preL, preR;
-    for (int si = 0; si < 3; ++si) {
-        const auto stage = static_cast<Stage>(si);
-        const std::string name = stageName(stage);
-        say(base, "AI Vocal Rebuild: loading the " + name + " model");
-        auto model = loader(stage);
+    for (std::size_t si = 0; si < recipe.steps.size(); ++si) {
+        const auto& st = recipe.steps[si];
+        const double w = weight[si] / wsum;
+        say(base, "loading the " + st.label + " model");
+        auto model = loader(st.file);
         if (!model) return std::unexpected(model.error());
-        if (!*model) return std::unexpected("the " + name + " model could not be loaded");
+        if (!*model) return std::unexpected("the " + st.label + " model could not be loaded");
+        if (st.rate != rate) {
+            say(base, "resampling to " + std::to_string(st.rate) + " Hz");
+            toRate(st.rate);
+        }
         preL = L;
         preR = R;
         const double eBefore = energyOf(L, R);
-        auto r = runChunked(**model, stageHop(stage), L, R, [&](std::size_t done, std::size_t total) {
-            say(base + weight[si] * static_cast<double>(done) / static_cast<double>(total),
-                "AI Vocal Rebuild: " + name + " " + std::to_string(done) + "/" + std::to_string(total));
+        auto r = runChunked(**model, st.hop, st.rate, L, R, [&](std::size_t done, std::size_t total) {
+            say(base + w * static_cast<double>(done) / static_cast<double>(total), st.label + " " + std::to_string(done) + "/" + std::to_string(total));
         });
         model->reset();
-        if (!r) return std::unexpected("AI " + name + " failed: " + r.error());
-        const double change = eBefore > 0.0 ? toDb(diffEnergy(preL, preR, L, R) / eBefore) : -400.0;
-        if (stage == Stage::Denoise) rep.denoiseChangeDb = change;
-        if (stage == Stage::Vocal) rep.vocalChangeDb = change;
-        if (stage == Stage::Dereverb) {
-            rep.dereverbChangeDb = change;
+        if (!r) return std::unexpected("AI " + st.label + " failed: " + r.error());
+        StepReport sr0;
+        sr0.label = st.label;
+        sr0.changeDb = eBefore > 0.0 ? toDb(diffEnergy(preL, preR, L, R) / eBefore) : -400.0;
+        if (st.rejectIfQuieter) {
             const double eAfter = energyOf(L, R);
             const double drop = (eBefore > 0.0 && eAfter > 0.0) ? 10.0 * std::log10(eBefore / eAfter) : (eBefore > 0.0 ? 400.0 : 0.0);
-            if (drop > kDereverbRejectDb) {
-                rep.dereverbRejected = true;
+            if (drop > kRejectQuieterDb) {
+                sr0.rejected = true;
                 L.swap(preL);
                 R.swap(preR);
-                char b[160];
-                std::snprintf(b, sizeof b, "De-reverb came out %.1f dB quieter than its input (limit %.0f dB): its result was not used.", drop,
-                              kDereverbRejectDb);
+                char b[200];
+                std::snprintf(b, sizeof b, "%s came out %.1f dB quieter than its input (limit %.0f dB): its result was not used.", st.label.c_str(), drop,
+                              kRejectQuieterDb);
                 rep.notes.push_back(b);
             }
         }
-        base += weight[si];
+        rep.steps.push_back(sr0);
+        base += w;
     }
     preL.clear();
     preR.clear();
 
-    say(0.99, "AI Vocal Rebuild: resampling back");
-    std::vector<double> l(L.begin(), L.end()), r(R.begin(), R.end());
-    L.clear();
-    R.clear();
-    auto lo = resample(l, kModelRate, sr);
-    auto ro = resample(r, kModelRate, sr);
-    lo.resize(in.frames(), 0.0);
-    ro.resize(in.frames(), 0.0);
+    say(0.99, "resampling back");
+    toRate(sr);
+    L.resize(in.frames(), 0.0f);
+    R.resize(in.frames(), 0.0f);
     out = AudioBuffer(ch, in.frames(), srD);
     if (ch == 2) {
-        out.channel(0) = std::move(lo);
-        out.channel(1) = std::move(ro);
+        out.channel(0).assign(L.begin(), L.end());
+        out.channel(1).assign(R.begin(), R.end());
     } else {
         auto& m = out.channel(0);
-        for (std::size_t k = 0; k < m.size(); ++k) m[k] = 0.5 * (lo[k] + ro[k]);
-        rep.notes.push_back("Mono vocal: processed as identical left/right and averaged back to mono.");
+        for (std::size_t k = 0; k < m.size(); ++k) m[k] = 0.5 * (static_cast<double>(L[k]) + R[k]);
+        rep.notes.push_back("Mono stem: processed as identical left/right and averaged back to mono.");
     }
     double eOut = 0.0, eDiff = 0.0, eSrc = 0.0;
     for (int c = 0; c < ch; ++c) {
@@ -426,23 +480,27 @@ std::expected<RebuildReport, std::string> rebuildVocal(const AudioBuffer& in, co
     const double nOut = static_cast<double>(ch) * static_cast<double>(in.frames());
     rep.outputRmsDbfs = eOut > 0.0 ? toDb(eOut / nOut) : -400.0;
     rep.totalChangeReInputDb = eSrc > 0.0 ? toDb(eDiff / eSrc) : -400.0;
-    if (eSrc > 0.0 && eOut <= eSrc * 1e-6) rep.notes.push_back("WARNING: the AI output is more than 60 dB quieter than the input (the models did not hear a voice).");
-    rep.notes.push_back("Generative: the AI re-renders the voice. The DIFFERENCE file shows everything it changed.");
+    if (eSrc > 0.0 && eOut <= eSrc * 1e-6)
+        rep.notes.push_back("WARNING: the AI output is more than 60 dB quieter than the input (the models did not hear their instrument).");
+    rep.notes.push_back("Generative: the AI re-renders the stem. The DIFFERENCE file shows everything it changed.");
     rep.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    say(1.0, "AI Vocal Rebuild: done");
+    say(1.0, "done");
     return rep;
 }
 
 std::string toPlainText(const RebuildReport& r) {
     std::ostringstream o;
     char b[256];
-    o << "HEM AI VOCAL REBUILD (generative, optional)\n";
+    o << "HEM AI REBUILD - " << r.recipe << " (generative, optional)\n";
     std::snprintf(b, sizeof b, "  Input rms %.1f dBFS, output rms %.1f dBFS\n", r.inputRmsDbfs, r.outputRmsDbfs);
     o << b;
-    std::snprintf(b, sizeof b, "  Step changes (re each step's input): de-noise %.1f dB, vocal rebuild %.1f dB, de-reverb %.1f dB%s\n", r.denoiseChangeDb,
-                  r.vocalChangeDb, r.dereverbChangeDb, r.dereverbRejected ? " (REJECTED, not used)" : "");
-    o << b;
-    std::snprintf(b, sizeof b, "  Total change: %.1f dB re the input vocal\n", r.totalChangeReInputDb);
+    o << "  Step changes (re each step's input):";
+    for (std::size_t i = 0; i < r.steps.size(); ++i) {
+        std::snprintf(b, sizeof b, "%s %s %.1f dB%s", i ? "," : "", r.steps[i].label.c_str(), r.steps[i].changeDb, r.steps[i].rejected ? " (REJECTED, not used)" : "");
+        o << b;
+    }
+    o << "\n";
+    std::snprintf(b, sizeof b, "  Total change: %.1f dB re the input stem\n", r.totalChangeReInputDb);
     o << b;
     std::snprintf(b, sizeof b, "  Time: %.1f s\n", r.seconds);
     o << b;
@@ -453,10 +511,12 @@ std::string toPlainText(const RebuildReport& r) {
 std::string toJson(const RebuildReport& r) {
     std::ostringstream o;
     o.precision(8);
-    o << "{\n  \"engine\": \"cw.ai_vocal_rebuild\",\n  \"generative\": true,\n  \"input_rms_dbfs\": " << r.inputRmsDbfs << ",\n  \"output_rms_dbfs\": "
-      << r.outputRmsDbfs << ",\n  \"denoise_change_db\": " << r.denoiseChangeDb << ",\n  \"vocal_change_db\": " << r.vocalChangeDb
-      << ",\n  \"dereverb_change_db\": " << r.dereverbChangeDb << ",\n  \"dereverb_rejected\": " << (r.dereverbRejected ? "true" : "false")
-      << ",\n  \"total_change_re_input_db\": " << r.totalChangeReInputDb << ",\n  \"seconds\": " << r.seconds << ",\n  \"notes\": [";
+    o << "{\n  \"engine\": \"cw.ai_rebuild\",\n  \"recipe\": \"" << esc(r.recipe) << "\",\n  \"generative\": true,\n  \"input_rms_dbfs\": " << r.inputRmsDbfs
+      << ",\n  \"output_rms_dbfs\": " << r.outputRmsDbfs << ",\n  \"steps\": [";
+    for (std::size_t i = 0; i < r.steps.size(); ++i)
+        o << (i ? ", " : "") << "{\"label\": \"" << esc(r.steps[i].label) << "\", \"change_db\": " << r.steps[i].changeDb
+          << ", \"rejected\": " << (r.steps[i].rejected ? "true" : "false") << "}";
+    o << "],\n  \"total_change_re_input_db\": " << r.totalChangeReInputDb << ",\n  \"seconds\": " << r.seconds << ",\n  \"notes\": [";
     for (std::size_t i = 0; i < r.notes.size(); ++i) o << (i ? ", " : "") << "\"" << esc(r.notes[i]) << "\"";
     o << "]\n}\n";
     return o.str();
@@ -464,12 +524,13 @@ std::string toJson(const RebuildReport& r) {
 
 EngineCapabilities capabilities() {
     EngineCapabilities c;
-    c.id = "cw.ai_vocal_rebuild";
-    c.name = "AI Vocal Rebuild";
+    c.id = "cw.ai_rebuild";
+    c.name = "AI Rebuild";
     c.version = "1.0.0";
     c.algorithm =
-        "xlance-msr vocal chain run through ONNX Runtime: Mel-band RoFormer de-noise -> BS-RoFormer vocal restoration -> Mel-band RoFormer "
-        "de-reverb (rejected when >10 dB quieter), 10 s chunks with 1 s crossfade, torch-compatible STFT in C++. Optional, off by default.";
+        "xlance-msr restoration chains run through ONNX Runtime: Mel-band RoFormer de-noise -> per-instrument BS-RoFormer restoration "
+        "(vocals add Mel-band RoFormer de-reverb, rejected when >10 dB quieter), 10 s chunks with 1 s crossfade, torch-compatible STFT in "
+        "C++. Stems only. Optional, off by default.";
     c.modifiesAudio = true;
     c.realtimeCapable = false;
     c.generative = true;
@@ -505,37 +566,42 @@ const char* runtimeFileName() {
 }
 } // namespace
 
-std::string packProblem(const std::filesystem::path& dir) {
+std::string packProblem(const std::filesystem::path& dir, const Recipe* recipe) {
     std::error_code ec;
-    if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return "AI Vocal Pack folder not found (" + dir.string() + ")";
-    for (Stage s : {Stage::Denoise, Stage::Vocal, Stage::Dereverb})
-        if (!std::filesystem::is_regular_file(dir / stageFile(s), ec))
-            return std::string("AI Vocal Pack is missing ") + stageFile(s) + " (" + dir.string() + ")";
+    if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return "AI pack folder not found (" + dir.string() + ")";
     if (!std::filesystem::is_regular_file(dir / runtimeFileName(), ec))
-        return std::string("AI Vocal Pack is missing the ONNX Runtime library ") + runtimeFileName() + " (" + dir.string() + ")";
+        return std::string("the AI pack is missing the ONNX Runtime library ") + runtimeFileName() + " (" + dir.string() + ")";
+    const std::vector<std::string> files = [&] {
+        if (!recipe) return allModelFiles();
+        std::vector<std::string> f;
+        for (const auto& st : recipe->steps) f.push_back(st.file);
+        return f;
+    }();
+    for (const auto& f : files)
+        if (!std::filesystem::is_regular_file(dir / f, ec)) return "the AI pack is missing " + f + " (" + dir.string() + ")";
     return {};
+}
+
+std::vector<const Recipe*> availableRecipes(const std::filesystem::path& dir) {
+    std::vector<const Recipe*> out;
+    for (const auto& r : recipes())
+        if (packProblem(dir, &r).empty()) out.push_back(&r);
+    return out;
 }
 
 std::filesystem::path findPackDir(const std::filesystem::path& explicitDir) {
     if (!explicitDir.empty()) return explicitDir;
 #ifdef _WIN32
     std::wstring env(32768, L'\0');
-    const DWORD n = GetEnvironmentVariableW(L"CW_AI_VOCAL_PACK", env.data(), static_cast<DWORD>(env.size()));
+    const DWORD n = GetEnvironmentVariableW(L"CW_AI_PACK", env.data(), static_cast<DWORD>(env.size()));
     if (n > 0 && n < env.size()) {
         env.resize(n);
         return std::filesystem::path(env);
     }
 #else
-    if (const char* e = std::getenv("CW_AI_VOCAL_PACK"); e && *e) return std::filesystem::path(e);
+    if (const char* e = std::getenv("CW_AI_PACK"); e && *e) return std::filesystem::path(e);
 #endif
     return executableDir() / kPackFolderName;
-}
-
-bool isLeadVocalLabel(const std::string& label) {
-    std::string s;
-    for (char c : label)
-        if (!std::isspace(static_cast<unsigned char>(c)) && c != '_' && c != '-') s += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s == "vocals" || s == "vocal" || s == "leadvocals" || s == "leadvocal";
 }
 
 } // namespace cw::neural

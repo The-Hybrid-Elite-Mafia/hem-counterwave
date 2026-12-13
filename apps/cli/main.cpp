@@ -19,7 +19,7 @@
 #include "engines/denoise/Denoise.h"
 #include "engines/dethump/Dethump.h"
 #include "engines/stems/StemSession.h"
-#include "engines/neural/VocalRebuild.h"
+#include "engines/neural/AiRebuild.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -30,6 +30,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -49,8 +50,9 @@ int usage() {
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
         "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
         "  counterwave_cli stems   <stem-folder> [--preset gentle|deep] [--out folder] [--mix full_mix.wav] [--ram-gb N] [--workers N]\n"
-        "                          [--ai-vocal [--ai-pack folder]]\n"
-        "  counterwave_cli ai-vocal <vocal.wav> [<out.wav>] [--ai-pack folder] [--threads N] [--difference d.wav] [--report r.json]\n"
+        "                          [--ai-rebuild all|vocals|guitar,bass,... [--ai-pack folder]]\n"
+        "  counterwave_cli ai-rebuild <stem.wav> [<out.wav>] [--type auto|vocals|guitar|bass|keys|synth|orchestral|drums|percussion]\n"
+        "                          [--ai-pack folder] [--threads N] [--difference d.wav] [--report r.json]\n"
         "  counterwave_cli decrackle <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 3-20]\n"
         "  counterwave_cli dethump   <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 4-60]\n"
         "  counterwave_cli denoise   <in.wav> [<out.wav>] [--difference removed.wav] [--set reduction_db=3-30] [--set force=1]\n"
@@ -76,11 +78,13 @@ int usage() {
         "within a RAM budget (half the installed RAM unless --ram-gb). Writes each cleaned stem, the REBUILT_MIX (the original\n"
         "mix minus exactly what cleaning took out of the stems; plain stem sum when there is no mix), the\n"
         "REBUILT_MIX_DIFFERENCE (what was removed), STEM_SUM (cleaned stems added up) and a stem session report.\n"
-        "'ai-vocal' (optional, generative, off unless asked for) is the AI Vocal Rebuild: three AI models (de-noise, vocal\n"
-        "rebuild, de-reverb) re-render a VOCAL stem. Never use it on a full mix (it keeps only the voice). It needs the\n"
-        "AI_VOCAL_PACK folder next to the program (or --ai-pack / CW_AI_VOCAL_PACK). It writes <name>_AI_VOCAL.wav and\n"
-        "<name>_AI_VOCAL_DIFFERENCE.wav (everything the AI changed). 'stems --ai-vocal' runs it on the lead Vocals stem in\n"
-        "place of the normal cleaning for that stem. It is slow (minutes per song on a fast CPU).\n"
+        "'ai-rebuild' (optional, generative, off unless asked for) is the AI Rebuild: AI models re-render ONE separated STEM\n"
+        "(de-noise, then that instrument's restoration model; vocals end with de-reverb). Never use it on a full mix: each\n"
+        "model keeps only its own instrument. --type auto (default) picks the model from the file name ('Song (Guitar).wav').\n"
+        "It needs the AI_PACK folder next to the program (or --ai-pack / CW_AI_PACK). It writes <name>_AI_REBUILD.wav and\n"
+        "<name>_AI_REBUILD_DIFFERENCE.wav (everything the AI changed). 'stems --ai-rebuild all' runs it on every stem that has\n"
+        "a model (vocals, guitar, bass, keys, synth, strings/brass/woodwinds, drums, percussion) instead of the normal cleaning\n"
+        "for that stem; '--ai-rebuild vocals' only on the vocals. It is slow (minutes per stem on a fast CPU).\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -352,16 +356,24 @@ std::expected<neural::ModelLoader, std::string> openAiPack(int argc, char** argv
     int threads = 0;
     if (const auto t = argValue(argc, argv, "--threads"); !t.empty()) threads = std::max(1, std::stoi(t));
     auto pack = neural::openPack(dir, threads);
-    if (pack) std::printf("AI Vocal Pack: %s\n", dir.string().c_str());
+    if (pack) std::printf("AI pack: %s\n", dir.string().c_str());
     return pack;
 }
 
-int cmdAiVocal(int argc, char** argv) {
+int cmdAiRebuild(int argc, char** argv, const std::string& forcedType) {
     namespace fs = std::filesystem;
     const std::string in = argv[2];
     std::string out = (argc >= 4 && argv[3][0] != '-') ? argv[3] : "";
     const fs::path ip(in);
-    if (out.empty()) out = (ip.parent_path() / (ip.stem().string() + "_AI_VOCAL.wav")).string();
+    const std::string type = forcedType.empty() ? argValue(argc, argv, "--type", "auto") : forcedType;
+    const neural::Recipe* recipe = type == "auto" ? neural::recipeForLabel(stems::labelFromFilename(in)) : neural::recipeById(type);
+    if (!recipe) {
+        std::cerr << "error: " << (type == "auto" ? "cannot tell the instrument from the file name '" + ip.filename().string() + "'; give --type"
+                                                  : "unknown --type " + type)
+                  << " (vocals, guitar, bass, keys, synth, orchestral, drums, percussion)\n";
+        return 2;
+    }
+    if (out.empty()) out = (ip.parent_path() / (ip.stem().string() + "_AI_REBUILD.wav")).string();
     std::string diffPath = argValue(argc, argv, "--difference");
     if (diffPath.empty()) diffPath = (fs::path(out).parent_path() / (fs::path(out).stem().string() + "_DIFFERENCE.wav")).string();
     if (samePath(in, out) || samePath(in, diffPath)) { std::cerr << "refused: output path is the original file. Originals are never overwritten.\n"; return 3; }
@@ -369,14 +381,14 @@ int cmdAiVocal(int argc, char** argv) {
     if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
     auto pack = openAiPack(argc, argv);
     if (!pack) { std::cerr << "error: " << pack.error() << "\n"; return 1; }
-    std::printf("HEM AI Vocal Rebuild (generative, optional): %s (%.1f s)\n", in.c_str(), w->audio.durationSeconds());
+    std::printf("HEM AI Rebuild - %s (generative, optional): %s (%.1f s)\n", recipe->name.c_str(), in.c_str(), w->audio.durationSeconds());
     AudioBuffer rebuilt;
-    auto rep = neural::rebuildVocal(w->audio, *pack, rebuilt, cliProgress());
+    auto rep = neural::rebuildStem(w->audio, *recipe, *pack, rebuilt, cliProgress());
     if (!rep) { std::cerr << "error: " << rep.error() << "\n"; return 1; }
     std::fputs(neural::toPlainText(*rep).c_str(), stdout);
     EncodeOptions eo; eo.format = SampleFormat::Float32;
     if (auto r = writeWav(out, rebuilt, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
-    std::printf("AI vocal: %s\n", out.c_str());
+    std::printf("AI rebuilt stem: %s\n", out.c_str());
     AudioBuffer d(w->audio.channels(), w->audio.frames(), w->audio.sampleRate());
     for (int c = 0; c < d.channels(); ++c)
         for (std::size_t i = 0; i < d.frames(); ++i) d.channel(c)[i] = w->audio.channel(c)[i] - rebuilt.channel(c)[i];
@@ -425,19 +437,40 @@ int cmdStems(int argc, char** argv) {
     if (const auto r = argValue(argc, argv, "--ram-gb"); !r.empty()) o.ramBytesOverride = static_cast<std::uint64_t>(std::stod(r) * 1024.0 * 1024.0 * 1024.0);
     if (const auto r = argValue(argc, argv, "--workers"); !r.empty()) o.maxWorkers = std::max(1, std::stoi(r));
     std::vector<neural::RebuildReport> aiReports;
-    if (hasFlag(argc, argv, "--ai-vocal")) {
-        bool anyVocal = false;
-        for (const auto& st : in) anyVocal = anyVocal || neural::isLeadVocalLabel(st.label);
-        if (!anyVocal) { std::cerr << "error: --ai-vocal needs a stem labelled Vocals (e.g. 'Song (Vocals).wav')\n"; return 1; }
+    if (const std::string sel = argValue(argc, argv, "--ai-rebuild"); !sel.empty()) {
+        // which recipes: "all" or a comma list of recipe ids
+        std::vector<std::string> allowed;
+        if (sel != "all") {
+            std::size_t p0 = 0;
+            while (p0 <= sel.size()) {
+                const std::size_t p1 = std::min(sel.find(',', p0), sel.size());
+                const std::string id = sel.substr(p0, p1 - p0);
+                if (!neural::recipeById(id)) { std::cerr << "error: unknown --ai-rebuild type '" << id << "'\n"; return 2; }
+                allowed.push_back(id);
+                p0 = p1 + 1;
+            }
+        }
+        auto pick = [allowed](const std::string& label) -> const neural::Recipe* {
+            const auto* r = neural::recipeForLabel(label);
+            if (!r) return nullptr;
+            if (!allowed.empty() && std::find(allowed.begin(), allowed.end(), r->id) == allowed.end()) return nullptr;
+            return r;
+        };
+        bool any = false;
+        for (const auto& st : in) any = any || pick(st.label) != nullptr;
+        if (!any) { std::cerr << "error: --ai-rebuild " << sel << ": no stem in this folder has a matching AI model\n"; return 1; }
         auto pack = openAiPack(argc, argv);
         if (!pack) { std::cerr << "error: " << pack.error() << "\n"; return 1; }
-        o.aiVocal = [loader = *pack, &aiReports, &in](std::size_t i, const AudioBuffer& stem) -> std::expected<AudioBuffer, std::string> {
-            std::printf("  AI Vocal Rebuild on stem %zu (%s), generative\n", i + 1, in[i].label.c_str());
+        o.aiRebuild = [loader = *pack, pick, &aiReports](std::size_t i, const std::string& label,
+                                                         const AudioBuffer& stem) -> std::expected<std::optional<AudioBuffer>, std::string> {
+            const auto* r = pick(label);
+            if (!r) return std::optional<AudioBuffer>{};
+            std::printf("  AI Rebuild (%s) on stem %zu (%s), generative\n", r->name.c_str(), i + 1, label.c_str());
             AudioBuffer out;
-            auto rep = neural::rebuildVocal(stem, loader, out, cliProgress());
+            auto rep = neural::rebuildStem(stem, *r, loader, out, cliProgress());
             if (!rep) return std::unexpected(rep.error());
             aiReports.push_back(*rep);
-            return out;
+            return std::optional<AudioBuffer>(std::move(out));
         };
     }
     EncodeOptions eo;
@@ -471,7 +504,8 @@ int cmdStems(int argc, char** argv) {
     }
     std::string txt = stems::toPlainText(*res);
     for (const auto& r : aiReports) txt += neural::toPlainText(r);
-    if (!aiReports.empty()) writeText((outDir / "ai_vocal_rebuild_report.json").string(), neural::toJson(aiReports.front()));
+    for (std::size_t k = 0; k < aiReports.size(); ++k)
+        writeText((outDir / ("ai_rebuild_report_" + std::to_string(k + 1) + ".json")).string(), neural::toJson(aiReports[k]));
     writeText((outDir / "stem_session_report.txt").string(), txt);
     writeText((outDir / "stem_session_report.json").string(), stems::toJson(*res));
     std::fputs(txt.c_str(), stdout);
@@ -541,7 +575,8 @@ int main(int argc, char** argv) {
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
     if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
     if (cmd == "stems" && argc >= 3) return cmdStems(argc, argv);
-    if (cmd == "ai-vocal" && argc >= 3) return cmdAiVocal(argc, argv);
+    if (cmd == "ai-rebuild" && argc >= 3) return cmdAiRebuild(argc, argv, "");
+    if (cmd == "ai-vocal" && argc >= 3) return cmdAiRebuild(argc, argv, "vocals");
     if (cmd == "decrackle" && argc >= 3) { decrackle::DecrackleEngine e; return cmdImpulseEngine(argc, argv, e, "crackle", "3"); }
     if (cmd == "dethump" && argc >= 3) { dethump::DethumpEngine e; return cmdImpulseEngine(argc, argv, e, "pulses/thumps", "4"); }
     if (cmd == "denoise" && argc >= 3) { denoise::DenoiseEngine e; return cmdImpulseEngine(argc, argv, e, "noise floor", nullptr); }
