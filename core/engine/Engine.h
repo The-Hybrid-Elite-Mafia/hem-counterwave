@@ -64,6 +64,7 @@ struct ProcessReport {
     std::uint64_t samplesEstimated = 0; // samples replaced by model-based estimates
     std::uint64_t eventsRepaired = 0;
     std::uint64_t eventsSkipped = 0;    // events the engine declined (abstained) to repair
+    std::map<std::string, std::uint64_t> methodWins; // competing engines: how many events each method repaired
     std::vector<std::string> notes;
 };
 

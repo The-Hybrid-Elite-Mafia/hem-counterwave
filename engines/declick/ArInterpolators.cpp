@@ -1,5 +1,6 @@
 #include "engines/declick/ArInterpolators.h"
 
+#include "engines/declick/GapCandidates.h"
 #include "core/numerics/AutoRegressive.h"
 #include "core/numerics/Linalg.h"
 
@@ -14,6 +15,9 @@ const char* toString(Method m) noexcept {
     case Method::Lsar: return "lsar";
     case Method::ForwardBackwardAr: return "fwd-bwd-ar";
     case Method::LinearBaseline: return "linear-baseline";
+    case Method::CubicHermite: return "cubic-hermite";
+    case Method::JanssenIterative: return "janssen-iterative";
+    case Method::SparseDct: return "sparse-dct-omp";
     }
     return "?";
 }
@@ -66,6 +70,9 @@ GapResult reconstructGap(std::span<const double> x, std::span<const unsigned cha
     const std::size_t N = x.size();
     if (r.length == 0 || r.start + r.length > N) { g.failureReason = "gap outside signal"; return g; }
     if (method == Method::LinearBaseline) return linearBaseline(x, r);
+    if (method == Method::CubicHermite) return candidates::cubicHermite(x, mask, r);
+    if (method == Method::JanssenIterative) return candidates::janssenIterative(x, mask, r);
+    if (method == Method::SparseDct) return candidates::sparseDctOmp(x, mask, r);
 
     const std::size_t gs = r.start, ge = r.start + r.length;
     const std::size_t ctx = std::max(r.contextSamples, 4 * r.arOrder);

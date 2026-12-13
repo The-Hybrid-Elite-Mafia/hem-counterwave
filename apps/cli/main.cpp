@@ -1,7 +1,9 @@
 // counterwave_cli — command-line front end for the Phase F/G/H engine core.
 // The ImGui desktop workspaces (spec Section 29) are a later phase; this tool runs the
 // real workflow: analyze -> plan -> approve -> restore -> residual -> export.
+#include "apps/cli/AllocCounter.h"
 #include "core/analysis/SongAnalyzer.h"
+#include "core/competition/Competition.h"
 #include "core/audio/WavFile.h"
 #include "core/continuum/RestorationPlan.h"
 #include "core/lab/DegradationLab.h"
@@ -44,9 +46,10 @@ int usage() {
         "Usage:\n"
         "  counterwave_cli info    <in.wav>\n"
         "  counterwave_cli analyze <in.wav> [--json report.json]\n"
-        "  counterwave_cli restore <in.wav> <out.wav> --approve [--strength 0-100] [--residual res.wav] [--report r.json]\n"
+        "  counterwave_cli restore <in.wav> <out.wav> --approve [--strength 0-100] [--method lsar|compete] [--residual res.wav] [--report r.json]\n"
         "  counterwave_cli bypass-check <in.wav> <out.wav>\n"
         "  counterwave_cli lab <output-folder>\n"
+        "  counterwave_cli compete <output-folder> [--quick] [--trials N]   (competitive algorithm laboratory)\n"
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
         "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
         "  counterwave_cli stems   <stem-folder> [--preset gentle|deep] [--out folder] [--mix full_mix.wav] [--ram-gb N] [--workers N]\n"
@@ -155,7 +158,9 @@ int cmdRestore(int argc, char** argv, const std::string& in, const std::string& 
     if (plan.actions.empty()) { std::puts("No repairs proposed for this file. Nothing was written."); return 0; }
     for (auto& a : plan.actions) a.approved = true;
     std::fputs(toPlainText(plan).c_str(), stdout);
-    auto res = executePlan(w->audio, sha, plan, strength);
+    const std::string methodName = argValue(argc, argv, "--method", "lsar");
+    if (methodName != "lsar" && methodName != "compete") { std::cerr << "bad --method (lsar or compete)\n"; return 2; }
+    auto res = executePlan(w->audio, sha, plan, strength, methodName == "compete" ? 2.0 : 0.0);
     if (!res) { std::cerr << "error: " << res.error() << "\n"; return 1; }
 
     EncodeOptions eo;
@@ -167,6 +172,8 @@ int cmdRestore(int argc, char** argv, const std::string& in, const std::string& 
                 static_cast<unsigned long long>(res->report.eventsSkipped),
                 static_cast<unsigned long long>(res->report.samplesEstimated),
                 static_cast<unsigned long long>(res->report.samplesModified));
+    for (const auto& [m, n] : res->report.methodWins)
+        std::printf("  referee picked %s for %llu events\n", m.c_str(), static_cast<unsigned long long>(n));
     if (wr->clippedSamples) std::printf("  WARNING: %llu samples exceeded full scale and were clamped on export.\n", static_cast<unsigned long long>(wr->clippedSamples));
     const std::string resPath = argValue(argc, argv, "--residual");
     if (!resPath.empty()) {
@@ -280,6 +287,33 @@ int cmdLab(const std::string& dir) {
         }
     }
     std::printf("raw results written to %s (lab_*.csv) plus 44.1 kHz example WAVs\n", dir.c_str());
+    return 0;
+}
+
+int cmdCompete(int argc, char** argv, const std::string& dir) {
+    std::string command = "counterwave_cli";
+    for (int i = 1; i < argc; ++i) command += std::string(" ") + argv[i];
+    compete::LabConfig cfg = hasFlag(argc, argv, "--quick") ? compete::quickConfig() : compete::LabConfig{};
+    const std::string trials = argValue(argc, argv, "--trials");
+    if (!trials.empty()) {
+        try { cfg.trialsPerCell = std::max(1, std::stoi(trials)); } catch (...) { std::cerr << "bad --trials\n"; return 2; }
+    }
+    cfg.memory.resetPeak = [] { cli::allocResetPeak(); };
+    cfg.memory.peakBytes = [] { return cli::allocPeakBytes(); };
+    cfg.progress = [](const std::string& m) { std::printf("  %s\n", m.c_str()); std::fflush(stdout); };
+    std::filesystem::create_directories(dir);
+    const auto info = compete::collectRunInfo(command);
+    std::printf("HEM CounterWave competition laboratory\n");
+    const auto gap = compete::runGapContest(cfg);
+    const auto det = compete::runDetectContest(cfg);
+    bool ok = writeText(dir + "/competition_gap_trials.csv", compete::gapTrialsCsv(gap));
+    ok = writeText(dir + "/competition_gap_cases.csv", compete::gapCellsCsv(gap)) && ok;
+    ok = writeText(dir + "/competition_detection.csv", compete::detectCsv(det)) && ok;
+    ok = writeText(dir + "/competition_results.json", compete::toJson(info, cfg, gap, det)) && ok;
+    ok = writeText(dir + "/COMPETITION_REPORT.md", compete::toMarkdown(info, cfg, gap, det)) && ok;
+    if (!ok) { std::cerr << "error: could not write the results to " << dir << "\n"; return 1; }
+    std::printf("\nGap repair: %s\nClick detection: %s\nResults: %s/COMPETITION_REPORT.md\n", gap.verdict.text.c_str(),
+                det.verdict.text.c_str(), dir.c_str());
     return 0;
 }
 
@@ -597,6 +631,7 @@ int main(int argc, char** argv) {
     if (cmd == "restore" && argc >= 4) return cmdRestore(argc, argv, argv[2], argv[3]);
     if (cmd == "bypass-check" && argc >= 4) return cmdBypassCheck(argv[2], argv[3]);
     if (cmd == "lab" && argc >= 3) return cmdLab(argv[2]);
+    if (cmd == "compete" && argc >= 3) return cmdCompete(argc, argv, argv[2]);
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
     if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
     if (cmd == "stems" && argc >= 3) return cmdStems(argc, argv);

@@ -1,0 +1,69 @@
+HEM CounterWave competition laboratory
+  gap contest: 44100 Hz harmonic-voice, 4-sample gaps
+  gap contest: 44100 Hz harmonic-voice, 15-sample gaps
+  gap contest: 44100 Hz harmonic-voice, 44-sample gaps
+  gap contest: 44100 Hz harmonic-voice, 88-sample gaps
+  gap contest: 44100 Hz plucked-string, 4-sample gaps
+  gap contest: 44100 Hz plucked-string, 15-sample gaps
+  gap contest: 44100 Hz plucked-string, 44-sample gaps
+  gap contest: 44100 Hz plucked-string, 88-sample gaps
+  gap contest: 44100 Hz hi-hats, 4-sample gaps
+  gap contest: 44100 Hz hi-hats, 15-sample gaps
+  gap contest: 44100 Hz hi-hats, 44-sample gaps
+  gap contest: 44100 Hz hi-hats, 88-sample gaps
+  gap contest: 44100 Hz mix, 4-sample gaps
+  gap contest: 44100 Hz mix, 15-sample gaps
+  gap contest: 44100 Hz mix, 44-sample gaps
+  gap contest: 44100 Hz mix, 88-sample gaps
+  gap contest: 48000 Hz harmonic-voice, 5-sample gaps
+  gap contest: 48000 Hz harmonic-voice, 16-sample gaps
+  gap contest: 48000 Hz harmonic-voice, 48-sample gaps
+  gap contest: 48000 Hz harmonic-voice, 96-sample gaps
+  gap contest: 48000 Hz plucked-string, 5-sample gaps
+  gap contest: 48000 Hz plucked-string, 16-sample gaps
+  gap contest: 48000 Hz plucked-string, 48-sample gaps
+  gap contest: 48000 Hz plucked-string, 96-sample gaps
+  gap contest: 48000 Hz hi-hats, 5-sample gaps
+  gap contest: 48000 Hz hi-hats, 16-sample gaps
+  gap contest: 48000 Hz hi-hats, 48-sample gaps
+  gap contest: 48000 Hz hi-hats, 96-sample gaps
+  gap contest: 48000 Hz mix, 5-sample gaps
+  gap contest: 48000 Hz mix, 16-sample gaps
+  gap contest: 48000 Hz mix, 48-sample gaps
+  gap contest: 48000 Hz mix, 96-sample gaps
+  gap contest: 96000 Hz harmonic-voice, 10-sample gaps
+  gap contest: 96000 Hz harmonic-voice, 32-sample gaps
+  gap contest: 96000 Hz harmonic-voice, 96-sample gaps
+  gap contest: 96000 Hz harmonic-voice, 192-sample gaps
+  gap contest: 96000 Hz plucked-string, 10-sample gaps
+  gap contest: 96000 Hz plucked-string, 32-sample gaps
+  gap contest: 96000 Hz plucked-string, 96-sample gaps
+  gap contest: 96000 Hz plucked-string, 192-sample gaps
+  gap contest: 96000 Hz hi-hats, 10-sample gaps
+  gap contest: 96000 Hz hi-hats, 32-sample gaps
+  gap contest: 96000 Hz hi-hats, 96-sample gaps
+  gap contest: 96000 Hz hi-hats, 192-sample gaps
+  gap contest: 96000 Hz mix, 10-sample gaps
+  gap contest: 96000 Hz mix, 32-sample gaps
+  gap contest: 96000 Hz mix, 96-sample gaps
+  gap contest: 96000 Hz mix, 192-sample gaps
+  detection contest: 44100 Hz harmonic-voice
+  detection contest: 44100 Hz plucked-string
+  detection contest: 44100 Hz hi-hats
+  detection contest: 44100 Hz mix
+  detection contest: 48000 Hz harmonic-voice
+  detection contest: 48000 Hz plucked-string
+  detection contest: 48000 Hz hi-hats
+  detection contest: 48000 Hz mix
+  detection contest: 96000 Hz harmonic-voice
+  detection contest: 96000 Hz plucked-string
+  detection contest: 96000 Hz hi-hats
+  detection contest: 96000 Hz mix
+
+Gap repair: No contender met every objective, so the laboratory abstains and the current default (LSAR) stays.
+Click detection: No detector met every objective, so the laboratory abstains and the current default (AR residual) stays.
+Results: /tmp/compete_full/COMPETITION_REPORT.md
+
+real	8m30.169s
+user	8m27.354s
+sys	0m0.633s

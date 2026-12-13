@@ -71,6 +71,108 @@ def lsar_reference(x, a, start, length):
     return sol
 
 
+def hermite_reference(x, start, length):
+    """Cubic Hermite through x[start-1] and x[start+length] with second-order one-sided end slopes,
+    evaluated with numpy.polynomial on the absolute sample axis."""
+    i0, i1 = start - 1, start + length
+    m0 = (3 * x[i0] - 4 * x[i0 - 1] + x[i0 - 2]) / 2
+    m1 = (-3 * x[i1] + 4 * x[i1 + 1] - x[i1 + 2]) / 2
+    # Solve for the cubic c0 + c1 t + c2 t^2 + c3 t^3 matching values and slopes at t = i0 and t = i1.
+    M = np.array([[1, i0, i0**2, i0**3], [1, i1, i1**2, i1**3], [0, 1, 2 * i0, 3 * i0**2], [0, 1, 2 * i1, 3 * i1**2]], dtype=float)
+    c = np.linalg.solve(M, np.array([x[i0], x[i1], m0, m1]))
+    t = np.arange(start, start + length, dtype=float)
+    return np.polynomial.polynomial.polyval(t, c)
+
+
+def janssen_reference(x, start, length, order, ctx, iterations=8):
+    """Iterative AR interpolation: Burg on the whole frame including the current estimate, then
+    explicit least squares over every prediction-error row of the frame; repeated."""
+    ctx = max(ctx, 4 * order)
+    f0, f1 = max(0, start - ctx), min(len(x), start + length + ctx)
+    y = np.array(x[f0:f1], dtype=float)
+    gs, F = start - f0, f1 - f0
+    y[gs:gs + length] = 0.0
+    p = min(order, (F - length) // 4)
+    for _ in range(iterations):
+        a = burg_reference([y], p)
+        A = np.zeros((F - p, length))
+        rhs = np.zeros(F - p)
+        for r, n in enumerate(range(p, F)):
+            for k in range(p + 1):
+                idx = n - k
+                if gs <= idx < gs + length:
+                    A[r, idx - gs] += a[k]
+                else:
+                    rhs[r] -= a[k] * y[idx]
+        y[gs:gs + length] = np.linalg.lstsq(A, rhs, rcond=None)[0]
+    return y[gs:gs + length]
+
+
+def omp_reference(x, start, length):
+    """Orthogonal matching pursuit with an explicit twice-overcomplete DCT matrix."""
+    F = 128
+    while F < 8 * length and F < 1024:
+        F *= 2
+    centre = start + length // 2
+    f0 = max(0, centre - F // 2)
+    f0 = min(f0, len(x) - F)
+    n = np.arange(F)[:, None]
+    k = np.arange(2 * F)[None, :]
+    D = np.cos(np.pi * (2 * n + 1) * k / (4 * F))
+    known = np.array([i for i in range(F) if not (start <= f0 + i < start + length)])
+    Dk = D[known]
+    norms = np.linalg.norm(Dk, axis=0)
+    target = x[f0 + known]
+    resid = target.copy()
+    kmax = min(len(known) // 4, 96)
+    stop = 1e-3 * np.dot(target, target)
+    sel, coef = [], np.zeros(0)
+    while len(sel) < kmax and np.dot(resid, resid) > stop:
+        c = np.abs(Dk.T @ resid) / norms
+        c[sel] = -1.0
+        sel.append(int(np.argmax(c)))
+        coef = np.linalg.lstsq(Dk[:, sel], target, rcond=None)[0]
+        resid = target - Dk[:, sel] @ coef
+    gap_rows = np.arange(start - f0, start - f0 + length)
+    return D[np.ix_(gap_rows, sel)] @ coef
+
+
+def hampel_events_reference(y, K=8.0, half=16, pad=2, merge=8, max_click=96, min_peak=0.001):
+    """Hampel score on the first difference with a sliding median window, grouped into padded events."""
+    N = len(y)
+    d = np.zeros(N)
+    d[1:] = np.diff(y)
+    floor = max(1e-12, 0.05 * 1.4826 * np.median(np.abs(d[1:])))
+    score = np.zeros(N)
+    for i in range(1, N):
+        w = d[max(1, i - half):min(N, i + half + 1)]
+        med = np.median(w) if len(w) % 2 == 1 else np.sort(w)[len(w) // 2]
+        dev = np.abs(w - med)
+        mad = np.median(dev) if len(dev) % 2 == 1 else np.sort(dev)[len(dev) // 2]
+        score[i] = abs(d[i] - med) / max(floor, 1.4826 * mad)
+    events = []
+    n = 0
+    while n < N:
+        if score[n] <= K:
+            n += 1
+            continue
+        s, last = n, n
+        n += 1
+        while n < N and n <= last + merge + 1:
+            if score[n] > K:
+                last = n
+            n += 1
+        ps, pe = max(0, s - pad), min(N - 1, last + pad)
+        if np.max(np.abs(y[ps:pe + 1])) < min_peak:
+            continue
+        if events and events[-1][0] + events[-1][1] + merge >= ps:
+            st = events[-1][0]
+            events[-1] = (st, max(events[-1][0] + events[-1][1], pe + 1) - st)
+        else:
+            events.append((ps, pe - ps + 1))
+    return events
+
+
 def main():
     exe, work = sys.argv[1], Path(sys.argv[2])
     work.mkdir(parents=True, exist_ok=True)
@@ -148,6 +250,22 @@ def main():
     rate, data = wavfile.read(work / "wav_float32.wav")
     ok = rate == 48000 and data.dtype == np.float32 and np.array_equal(data, sig.astype(np.float32))
     check("wav_float32_scipy_read", ok, f"rate {rate}, dtype {data.dtype}")
+
+    # 8) Phase N contenders
+    pn = load(work, "pn_gaps.f64").reshape(-1, 2).astype(int)
+    off = 0
+    for start, length in pn:
+        for name, fname, ref in (("hermite", "pn_hermite.f64", hermite_reference(x, start, length)),
+                                 ("janssen", "pn_janssen.f64", janssen_reference(x, start, length, 16, 300)),
+                                 ("sparse_dct_omp", "pn_sparse.f64", omp_reference(x, start, length))):
+            got = load(work, fname)[off:off + length]
+            e = np.max(np.abs(ref - got))
+            scale = max(1e-12, np.max(np.abs(ref)))
+            check(f"{name}_gap_{start}_{length}", e / scale < 1e-6, f"max abs err {e:.2e} (rel {e / scale:.2e})")
+        off += length
+    ev_ref = hampel_events_reference(load(work, "pn_spiky.f64"))
+    ev_cpp = [tuple(int(v) for v in pair) for pair in load(work, "pn_hampel_events.f64").reshape(-1, 2)]
+    check("hampel_events", ev_ref == ev_cpp, f"python {ev_ref} vs C++ {ev_cpp}")
 
     (work / "python_reference_results.json").write_text(json.dumps(
         {"numpy": np.__version__, "results": RESULTS}, indent=2))

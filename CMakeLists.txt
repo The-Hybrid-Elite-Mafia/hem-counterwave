@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(HEMCounterWave VERSION 0.6.0 LANGUAGES CXX)
+project(HEMCounterWave VERSION 0.7.0 LANGUAGES CXX)
 
 # HEM CounterWave — Omega Continuum
 # Phase F/G/H foundation build. No third-party dependencies are required for
@@ -55,6 +55,10 @@ add_library(cw_core STATIC
   engines/declick/ArInterpolators.cpp
   engines/declick/DeclickEngine.cpp
   engines/declick/ZeroCrossTicks.cpp
+  engines/declick/GapCandidates.cpp
+  engines/declick/GapArbiter.cpp
+  engines/declick/OutlierDetectors.cpp
+  core/competition/Competition.cpp
   engines/clean/CleanStages.cpp
   engines/clean/AutoChain.cpp
   engines/decrackle/Decrackle.cpp
@@ -113,7 +117,16 @@ if(CW_WITH_AI_REBUILD)
 endif()
 
 # ---------------------------------------------------------------- apps
-add_executable(counterwave_cli apps/cli/main.cpp)
+# Run facts for the competition laboratory reports (spec Section 34).
+execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                OUTPUT_VARIABLE CW_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT CW_GIT_COMMIT)
+  set(CW_GIT_COMMIT unknown)
+endif()
+set_source_files_properties(core/competition/Competition.cpp PROPERTIES COMPILE_DEFINITIONS
+  "CW_GIT_COMMIT=\"${CW_GIT_COMMIT}\";CW_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\"")
+
+add_executable(counterwave_cli apps/cli/main.cpp apps/cli/AllocCounter.cpp)
 target_link_libraries(counterwave_cli PRIVATE cw_core)
 
 add_executable(cw_refdump tools/cw_refdump.cpp)
@@ -232,6 +245,7 @@ add_executable(counterwave_tests
   tests/integration/test_hum_warble.cpp
   tests/integration/test_stems.cpp
   tests/integration/test_ai_rebuild.cpp
+  tests/integration/test_competition.cpp
 )
 target_link_libraries(counterwave_tests PRIVATE cw_core)
 target_compile_definitions(counterwave_tests PRIVATE CW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

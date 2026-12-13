@@ -55,7 +55,7 @@ std::string toPlainText(const RestorationPlan& p) {
 }
 
 std::expected<RestoreOutcome, std::string> executePlan(const AudioBuffer& original, const std::string& sha,
-                                                       const RestorationPlan& plan, double strengthPercent) {
+                                                       const RestorationPlan& plan, double strengthPercent, double declickMethod) {
     if (sha != plan.sourceSha256) return std::unexpected("plan was made for a different source file (hash mismatch)");
     bool any = false;
     for (const auto& a : plan.actions) any = any || a.approved;
@@ -69,6 +69,7 @@ std::expected<RestoreOutcome, std::string> executePlan(const AudioBuffer& origin
         declick::DeclickEngine eng;
         if (auto c = eng.configure(original.sampleRate(), original.channels()); !c) return std::unexpected(c.error());
         if (auto s = eng.setParameter("strength", strengthPercent); !s) return std::unexpected(s.error());
+        if (auto s = eng.setParameter("method", declickMethod); !s) return std::unexpected(s.error());
         eng.setBypassed(false);
         AudioBuffer next;
         auto rep = eng.process(out.restored, a.events, next);
@@ -78,6 +79,7 @@ std::expected<RestoreOutcome, std::string> executePlan(const AudioBuffer& origin
         out.report.samplesEstimated += rep->samplesEstimated;
         out.report.eventsRepaired += rep->eventsRepaired;
         out.report.eventsSkipped += rep->eventsSkipped;
+        for (const auto& [m, n] : rep->methodWins) out.report.methodWins[m] += n;
         out.report.notes.insert(out.report.notes.end(), rep->notes.begin(), rep->notes.end());
     }
     out.residual = AudioBuffer(original.channels(), original.frames(), original.sampleRate());
