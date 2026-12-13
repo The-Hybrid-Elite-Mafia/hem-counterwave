@@ -126,6 +126,42 @@ AudioBuffer applyFizz(const AudioBuffer& clean, double depthDb, double loHz, std
     return out;
 }
 
+AudioBuffer applyWarble(const AudioBuffer& clean, double depthCents, double ampDb, double rateHz, double startSec, double endSec,
+                        std::uint64_t seed) {
+    AudioBuffer out = clean;
+    Rng rng(seed);
+    const double fs = clean.sampleRate();
+    const std::size_t n = 1024, hop = 256, half = n / 2;
+    const double frameRate = fs / static_cast<double>(hop);
+    const double a = std::exp(-2.0 * std::numbers::pi * rateHz / frameRate); // AR(1) pole for the modulation bandwidth
+    const double g = std::sqrt(1.0 - a * a);
+    for (int c = 0; c < out.channels(); ++c) {
+        std::vector<double> fm(half + 1, 0.0), am(half + 1, 0.0), theta(half + 1, 0.0);
+        for (std::size_t k = 0; k <= half; ++k) { fm[k] = rng.gaussian(); am[k] = rng.gaussian(); }
+        const auto w = stft::transform(clean.channel(c), n, hop, [&](std::size_t, std::vector<std::complex<double>>& X) {
+            for (std::size_t k = 1; k < half; ++k) {
+                fm[k] = a * fm[k] + g * rng.gaussian();
+                am[k] = a * am[k] + g * rng.gaussian();
+                const double fk = static_cast<double>(k) * fs / static_cast<double>(n);
+                const double df = fk * (std::pow(2.0, depthCents * fm[k] / 1200.0) - 1.0);
+                theta[k] += 2.0 * std::numbers::pi * df * static_cast<double>(hop) / fs;
+                X[k] *= std::polar(std::pow(10.0, ampDb * am[k] / 20.0), theta[k]);
+            }
+        });
+        const auto s0 = static_cast<std::size_t>(std::max(0.0, startSec) * fs);
+        const auto s1 = std::min(out.frames(), static_cast<std::size_t>(std::max(0.0, endSec) * fs));
+        const auto ramp = static_cast<std::size_t>(0.02 * fs);
+        auto& o = out.channel(c);
+        for (std::size_t i = s0; i < s1; ++i) {
+            double m = 1.0;
+            if (i - s0 < ramp) m = static_cast<double>(i - s0) / static_cast<double>(ramp);
+            if (s1 - i < ramp) m = std::min(m, static_cast<double>(s1 - i) / static_cast<double>(ramp));
+            o[i] = clean.channel(c)[i] + m * (w[i] - clean.channel(c)[i]);
+        }
+    }
+    return out;
+}
+
 AudioBuffer applyLowpass(const AudioBuffer& clean, double cutoffHz) {
     AudioBuffer out = clean;
     const std::size_t n = 4096;
