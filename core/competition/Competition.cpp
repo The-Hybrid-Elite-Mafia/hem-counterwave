@@ -480,10 +480,10 @@ DetectContestResult runDetectContest(const LabConfig& cfg) {
                     row.fullyCovered += cover;
                 }
                 for (const auto& e : onDirty) {
-                    bool near = false;
+                    bool closeToDefect = false;
                     for (const auto& t : truth)
-                        if (t.channel == e.channel && e.start < t.start + t.length + 2 && t.start < e.start + e.length + 2) near = true;
-                    row.falseAlarmsOnCorrupted += !near;
+                        if (t.channel == e.channel && e.start < t.start + t.length + 2 && t.start < e.start + e.length + 2) closeToDefect = true;
+                    row.falseAlarmsOnCorrupted += !closeToDefect;
                 }
                 row.falseAlarmsOnClean = onClean.size();
                 out.rows.push_back(row);
