@@ -1,5 +1,7 @@
 #include "engines/declick/DeclickEngine.h"
 
+#include "engines/declick/GapArbiter.h"
+
 #include <algorithm>
 #include <cmath>
 #include <sstream>
@@ -16,7 +18,9 @@ std::vector<ParameterSpec> makeSpecs() {
         {"ar_order", "AR model order", Unit::Count, 8.0, 96.0, 32.0, "Order p of the autoregressive model."},
         {"max_click_ms", "Maximum click length", Unit::Milliseconds, 0.1, 10.0, 2.0,
          "Longer suspect regions are treated as musical transients and left alone."},
-        {"method", "Reconstruction method", Unit::Count, 0.0, 1.0, 0.0, "0 = LSAR (Janssen), 1 = forward/backward AR."},
+        {"method", "Reconstruction method", Unit::Count, 0.0, 2.0, 0.0,
+         "0 = LSAR (Janssen), 1 = forward/backward AR, 2 = compete: per-gap holdout referee picks among cubic Hermite, "
+         "LSAR, Janssen iterative and sparse DCT, and keeps the original when the defect is within the model's own error."},
         {"context_ms", "AR context per side", Unit::Milliseconds, 2.0, 100.0, 12.0,
          "Clean audio used on each side of a gap to estimate the AR model."},
         {"repair_zc_ticks", "Repair zero-crossing ticks (HEM-AG-0001)", Unit::Count, 0.0, 1.0, 0.0,
@@ -35,7 +39,8 @@ EngineCapabilities DeclickEngine::capabilities() const {
     c.algorithm = "Burg AR(p) forward+backward prediction-error detection with robust MAD scaling; "
                   "zero-crossing tick-train fingerprint (Artifact Genome HEM-AG-0001) with tone-phase locking statistics; "
                   "stereo-coincident burst protection; "
-                  "LSAR (Janssen 1986) or forward/backward AR extrapolation for reconstruction";
+                  "LSAR (Janssen 1986) or forward/backward AR extrapolation for reconstruction, or a per-gap holdout "
+                  "competition among cubic Hermite, LSAR, iterative Janssen and sparse DCT (OMP) reconstruction";
     c.modifiesAudio = true;
     c.realtimeCapable = false;
     c.generative = false;
@@ -185,7 +190,9 @@ std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuff
     }
     const double sr = in.sampleRate();
     const std::size_t maxLen = std::max<std::size_t>(1, toSamples(Milliseconds{params_.at("max_click_ms")}, Hertz{sr}));
-    const Method method = params_.at("method") == 0.0 ? Method::Lsar : Method::ForwardBackwardAr;
+    const double methodParam = params_.at("method");
+    const bool compete = methodParam == 2.0;
+    const Method method = methodParam == 0.0 ? Method::Lsar : Method::ForwardBackwardAr;
     const std::size_t order = static_cast<std::size_t>(params_.at("ar_order"));
     const std::size_t ctx = toSamples(Milliseconds{params_.at("context_ms")}, Hertz{sr});
 
@@ -209,7 +216,23 @@ std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuff
                 continue;
             }
             GapRequest req{e.start, e.length, order, ctx};
-            auto g = reconstructGap(x, mask, req, method);
+            GapResult g;
+            if (compete) {
+                auto verdict = arbitrateGap(x, mask, req);
+                if (verdict.ok && verdict.abstained) {
+                    ++rep.eventsSkipped;
+                    rep.notes.push_back("abstained at sample " + std::to_string(e.start) + ": " + verdict.reason);
+                    continue;
+                }
+                if (verdict.ok) {
+                    g = std::move(verdict.chosen);
+                    ++rep.methodWins[toString(verdict.method)];
+                } else {
+                    g.failureReason = verdict.reason;
+                }
+            } else {
+                g = reconstructGap(x, mask, req, method);
+            }
             if (!g.ok) {
                 ++rep.eventsSkipped;
                 rep.notes.push_back("skipped event at sample " + std::to_string(e.start) + ": " + g.failureReason);

@@ -38,6 +38,7 @@ struct RestoreOutcome {
 
 // strengthPercent: 0..100. Fails if the source hash does not match the plan, or if no action is approved.
 std::expected<RestoreOutcome, std::string> executePlan(const AudioBuffer& original, const std::string& sourceSha256,
-                                                       const RestorationPlan& plan, double strengthPercent);
+                                                       const RestorationPlan& plan, double strengthPercent,
+                                                       double declickMethod = 0.0); // 0 = LSAR (default), 2 = compete (Phase N)
 
 } // namespace cw

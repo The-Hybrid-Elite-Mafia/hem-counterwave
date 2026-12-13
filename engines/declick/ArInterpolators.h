@@ -17,7 +17,9 @@
 
 namespace cw::declick {
 
-enum class Method { Lsar = 0, ForwardBackwardAr = 1, LinearBaseline = 2 };
+// Phase N adds three more contenders (engines/declick/GapCandidates.h). The values of the
+// first three are unchanged.
+enum class Method { Lsar = 0, ForwardBackwardAr = 1, LinearBaseline = 2, CubicHermite = 3, JanssenIterative = 4, SparseDct = 5 };
 const char* toString(Method m) noexcept;
 
 struct GapRequest {

@@ -5,6 +5,7 @@
 #include "core/numerics/AutoRegressive.h"
 #include "core/numerics/Fft.h"
 #include "engines/declick/ArInterpolators.h"
+#include "engines/declick/OutlierDetectors.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -85,6 +86,35 @@ int main(int argc, char** argv) {
                              std::pair{SampleFormat::Float32, "float32"}}) {
         EncodeOptions eo; eo.format = fmt;
         if (!writeWav(d + "/wav_" + name + ".wav", b, eo)) return 1;
+    }
+    // 7) Phase N contenders: cubic Hermite, Janssen iterative, sparse DCT (OMP) on two interior gaps
+    {
+        const G pn[] = {{3000, 6}, {5200, 40}};
+        std::vector<double> info, herm, jans, sparse;
+        for (auto g : pn) {
+            declick::GapRequest req{g.start, g.len, 16, 300};
+            auto h = declick::reconstructGap(x, {}, req, declick::Method::CubicHermite);
+            auto j = declick::reconstructGap(x, {}, req, declick::Method::JanssenIterative);
+            auto sp = declick::reconstructGap(x, {}, req, declick::Method::SparseDct);
+            if (!h.ok || !j.ok || !sp.ok) { std::fprintf(stderr, "phase N contender failed\n"); return 1; }
+            info.push_back(static_cast<double>(g.start));
+            info.push_back(static_cast<double>(g.len));
+            herm.insert(herm.end(), h.estimate.begin(), h.estimate.end());
+            jans.insert(jans.end(), j.estimate.begin(), j.estimate.end());
+            sparse.insert(sparse.end(), sp.estimate.begin(), sp.estimate.end());
+        }
+        dump(d + "/pn_gaps.f64", info);
+        dump(d + "/pn_hermite.f64", herm);
+        dump(d + "/pn_janssen.f64", jans);
+        dump(d + "/pn_sparse.f64", sparse);
+        // Hampel detector on the input with three spikes added.
+        auto y = x;
+        for (std::size_t at : {1500u, 4100u, 7000u}) { y[at] += 0.4; y[at + 1] -= 0.25; }
+        dump(d + "/pn_spiky.f64", y);
+        declick::OutlierConfig oc;
+        std::vector<double> ev;
+        for (const auto& e : declick::detectHampel(y, 0, oc)) { ev.push_back(static_cast<double>(e.start)); ev.push_back(static_cast<double>(e.length)); }
+        dump(d + "/pn_hampel_events.f64", ev);
     }
     std::printf("reference dump written to %s\n", d.c_str());
     return 0;
