@@ -109,15 +109,21 @@ bool actionable(const std::string& slot, const DetectedEvent& e, bool deep) {
 // frequency holds within about 0.1 Hz of 50 or 60 Hz. So a hum line is repaired here only when the same channel has
 // a hum line within 1 Hz of 50, 100 or 150 Hz (or 60, 120, 180 Hz) AND the line itself sits within 1.5 Hz of a
 // multiple of that mains frequency. The test uses the measured LINE frequencies, not the family fit (whose last
-// digits differ between compilers' maths libraries). Lone steady tones and other families stay in the report and can
-// still be removed on purpose with `counterwave_cli hum`; they are just never proposed here.
+// digits differ between compilers' maths libraries). The grouper itself can also differ: on MSVC the lab's 50 / 100 /
+// 150 Hz lines came out as separate "steady tones", so those three mains lines count under either label. Other steady
+// tones and other families stay in the report and can still be removed on purpose with `counterwave_cli hum`; they
+// are just never proposed here.
 bool continuumHumActionable(const DetectedEvent& e, const DetectionResult& d) {
-    if (e.kind != "hum") return false;
+    const bool family = e.kind == "hum";
+    if (!family && e.kind != "steady-tone") return false;
     for (double mains : {50.0, 60.0}) {
         const double h = std::round(e.peakScore / mains);
         if (h < 1.0 || std::abs(e.peakScore - h * mains) > 1.5) continue;
+        // A line the family grouper did not join (it can differ in the last digits between maths libraries) counts
+        // only when it is itself the mains fundamental or its 2nd / 3rd harmonic.
+        if (!family && (h > 3.0 || std::abs(e.peakScore - h * mains) > 1.0)) continue;
         for (const auto& m : d.events) {
-            if (m.kind != "hum" || m.channel != e.channel) continue;
+            if ((m.kind != "hum" && m.kind != "steady-tone") || m.channel != e.channel) continue;
             for (int k = 1; k <= 3; ++k)
                 if (std::abs(m.peakScore - k * mains) <= 1.0) return true;
         }
