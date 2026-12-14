@@ -7,6 +7,8 @@ core/engine/       Units (typed Hz/dB/ms), Engine contract (capabilities, valida
 core/analysis/     SongAnalyzer: whole-song, read-only measurement + plain-English findings
 core/continuum/    RestorationPlan: plan -> explicit approval -> execute -> residual (restored - original)
 core/validation/   Metrics: SNR, region SNR, bit-identical comparison
+core/residual/     CounterWave Core: correction ledger, per-stage residuals, provenance, rollback, overlap check, bounded correction
+core/preservation/ Musical DNA: preservation checks, instrument profiles, protected-region mask, guard, candidate choice
 core/lab/          DegradationLab: synthetic clean material, injected defects, per-defect scoring
 core/project/      SHA-256 source fingerprinting
 engines/declick/   ClickDetector, ArInterpolators (LSAR, fwd/bwd AR, linear baseline for tests), DeclickEngine

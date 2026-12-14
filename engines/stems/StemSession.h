@@ -103,6 +103,12 @@ struct SessionOptions {
     // run on it) and it goes into the rebuilt mix like any other cleaning change; returning nullopt leaves the stem to
     // the normal chain. The stem's original audio still serves as the bleed reference for the other stems.
     std::function<std::expected<std::optional<AudioBuffer>, std::string>(std::size_t index, const std::string& label, const AudioBuffer& stem)> aiRebuild;
+    // Optional Musical DNA guard (Phase P; unset = off, the default). Called from the worker for every stem the DSP chain
+    // cleaned (not for silent or AI-rebuilt stems), with the stem as it entered stages 2-5 and the chain's output. Returns
+    // the audio to keep (the output, a protected / backed-off version, or the input itself) and may add notes to the report.
+    // Called concurrently for different stems: it must be thread-safe.
+    std::function<std::expected<AudioBuffer, std::string>(std::size_t index, const std::string& label, const AudioBuffer& in, AudioBuffer cleaned,
+                                                          clean::ChainReport& report)> guard;
 };
 
 struct SessionResult {

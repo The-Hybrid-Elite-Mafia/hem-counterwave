@@ -5,6 +5,7 @@
 #include "core/analysis/SongAnalyzer.h"
 #include "core/competition/Competition.h"
 #include "core/residual/CounterWave.h"
+#include "core/preservation/MusicalDna.h"
 #include "core/audio/WavFile.h"
 #include "core/continuum/RestorationPlan.h"
 #include "core/lab/DegradationLab.h"
@@ -55,9 +56,13 @@ int usage() {
         "  counterwave_cli compete <output-folder> [--quick] [--trials N]   (competitive algorithm laboratory)\n"
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
         "                        [--ledger folder] [--reject 1,3] [--reject-class A-F]   (CounterWave Core: per-stage residuals, rollback)\n"
+        "                        [--dna mix|vocals|drums|bass|guitars|keys|synth|orchestral [--dna-report r.json] + DNA options]\n"
+        "  counterwave_cli dna       <in.wav> [--profile mix|vocals|...] [--out folder] + DNA options   (Musical DNA of a recording)\n"
+        "  counterwave_cli dna-check <original.wav> <candidate.wav> [more candidates] [--profile p] [--gains g1,g2,...] [--report r.json]\n"
+        "  DNA options: --protect 12.5-14[@2000-8000] (repeatable) --allow 30-31 (repeatable) --dna-off id,id --dna-limit id=value,id=value\n"
         "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
         "  counterwave_cli stems   <stem-folder> [--preset gentle|deep] [--out folder] [--mix full_mix.wav] [--ram-gb N] [--workers N]\n"
-        "                          [--ai-rebuild all|vocals|guitar,bass,... [--ai-pack folder]]\n"
+        "                          [--ai-rebuild all|vocals|guitar,bass,... [--ai-pack folder]] [--dna auto|<profile>] + DNA options\n"
         "  counterwave_cli ai-check [--ai-pack folder]   (is the AI pack there, which stem types can it rebuild)\n"
         "  counterwave_cli ai-rebuild <stem.wav> [<out.wav>] [--type auto|vocals|guitar|bass|keys|synth|orchestral|drums|percussion]\n"
         "                          [--ai-pack folder] [--threads N] [--difference d.wav] [--report r.json]\n"
@@ -93,6 +98,11 @@ int usage() {
         "<name>_AI_REBUILD_DIFFERENCE.wav (everything the AI changed). 'stems --ai-rebuild all' runs it on every stem that has\n"
         "a model (vocals, guitar, bass, keys, synth, strings/brass/woodwinds, drums, percussion) instead of the normal cleaning\n"
         "for that stem; '--ai-rebuild vocals' only on the vocals. It is slow (minutes per stem on a fast CPU).\n"
+        "'dna' measures the Musical DNA of a recording (pitch, vibrato, formants, attacks, bass, timing, tempo, harmony,\n"
+        "dynamics, stereo, ambience, intentional distortion, timbre, balance) and writes the protected-region mask. 'dna-check'\n"
+        "judges candidate corrections against it and picks the best one that damages nothing (or none: keep the original).\n"
+        "'clean --dna <profile>' / 'stems --dna auto' guard the cleaning: kept as is if it passes; otherwise protected regions\n"
+        "are restored, then the strength is backed off; if nothing passes the original is kept. Off unless asked for.\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -120,6 +130,112 @@ bool writeText(const std::string& path, const std::string& text) {
     auto r = writeFileBytes(path, bytes);
     if (!r) std::cerr << "error: " << r.error() << "\n";
     return static_cast<bool>(r);
+}
+
+std::vector<std::string> argValues(int argc, char** argv, const char* key) {
+    std::vector<std::string> v;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], key) == 0) v.push_back(argv[i + 1]);
+    return v;
+}
+
+std::vector<std::string> splitList(const std::string& s) {
+    std::vector<std::string> v;
+    std::stringstream ss(s);
+    for (std::string tok; std::getline(ss, tok, ',');)
+        if (!tok.empty()) v.push_back(tok);
+    return v;
+}
+
+// Musical DNA user overrides from the command line.
+std::expected<dna::Overrides, std::string> parseDnaOverrides(int argc, char** argv) {
+    dna::Overrides o;
+    for (const auto& t : argValues(argc, argv, "--protect")) {
+        auto r = dna::parseRegion(t, true);
+        if (!r) return std::unexpected(r.error());
+        o.regions.push_back(*r);
+    }
+    for (const auto& t : argValues(argc, argv, "--allow")) {
+        auto r = dna::parseRegion(t, false);
+        if (!r) return std::unexpected(r.error());
+        o.regions.push_back(*r);
+    }
+    for (const auto& id : splitList(argValue(argc, argv, "--dna-off"))) o.disabled.insert(id);
+    for (const auto& kv : splitList(argValue(argc, argv, "--dna-limit"))) {
+        const auto eq = kv.find('=');
+        if (eq == std::string::npos) return std::unexpected("--dna-limit expects id=value");
+        try {
+            o.limits[kv.substr(0, eq)] = std::stod(kv.substr(eq + 1));
+        } catch (...) { return std::unexpected("--dna-limit: bad number in '" + kv + "'"); }
+    }
+    return o;
+}
+
+int cmdDna(int argc, char** argv) {
+    auto w = readWav(argv[2]);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    auto prof = dna::parseProfile(argValue(argc, argv, "--profile", "mix"));
+    if (!prof) { std::cerr << "error: " << prof.error() << "\n"; return 2; }
+    auto ov = parseDnaOverrides(argc, argv);
+    if (!ov) { std::cerr << "error: " << ov.error() << "\n"; return 2; }
+    dna::Settings s;
+    s.profile = *prof;
+    s.overrides = *ov;
+    auto d = dna::MusicalDna::analyze(w->audio, s);
+    if (!d) { std::cerr << "error: " << d.error() << "\n"; return 1; }
+    const std::string txt = dna::toPlainText(d->summary(), *prof);
+    std::fputs(txt.c_str(), stdout);
+    if (const std::string out = argValue(argc, argv, "--out"); !out.empty()) {
+        std::filesystem::create_directories(out);
+        writeText(out + "/musical_dna.txt", txt);
+        writeText(out + "/musical_dna.json", dna::toJson(d->summary(), *prof));
+        writeText(out + "/protection_mask.pgm", dna::maskToPgm(d->mask()));
+        std::printf("Musical DNA summary and protection map (protection_mask.pgm: time left to right, low notes at the bottom) written to %s\n", out.c_str());
+    }
+    return 0;
+}
+
+int cmdDnaCheck(int argc, char** argv) {
+    std::vector<std::string> cands;
+    for (int i = 3; i < argc; ++i) {
+        if (std::strncmp(argv[i], "--", 2) == 0) { ++i; continue; }
+        cands.push_back(argv[i]);
+    }
+    if (cands.empty()) return usage();
+    auto w = readWav(argv[2]);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    auto prof = dna::parseProfile(argValue(argc, argv, "--profile", "mix"));
+    if (!prof) { std::cerr << "error: " << prof.error() << "\n"; return 2; }
+    auto ov = parseDnaOverrides(argc, argv);
+    if (!ov) { std::cerr << "error: " << ov.error() << "\n"; return 2; }
+    std::vector<double> gains;
+    for (const auto& g : splitList(argValue(argc, argv, "--gains"))) {
+        try { gains.push_back(std::stod(g)); } catch (...) { std::cerr << "error: bad --gains value '" << g << "'\n"; return 2; }
+    }
+    if (!gains.empty() && gains.size() != cands.size()) { std::cerr << "error: --gains needs one value per candidate\n"; return 2; }
+    dna::Settings s;
+    s.profile = *prof;
+    s.overrides = *ov;
+    auto d = dna::MusicalDna::analyze(w->audio, s);
+    if (!d) { std::cerr << "error: " << d.error() << "\n"; return 1; }
+    std::vector<AudioBuffer> audio;
+    std::vector<std::string> labels;
+    for (const auto& c : cands) {
+        auto cw = readWav(c);
+        if (!cw) { std::cerr << "error reading " << c << ": " << cw.error() << "\n"; return 1; }
+        audio.push_back(std::move(cw->audio));
+        labels.push_back(std::filesystem::path(c).filename().string());
+    }
+    auto choice = dna::chooseCandidate(*d, audio, labels, gains);
+    if (!choice) { std::cerr << "error: " << choice.error() << "\n"; return 1; }
+    for (std::size_t i = 0; i < audio.size(); ++i) std::printf("== %s\n%s", labels[i].c_str(), dna::toPlainText(choice->verdicts[i]).c_str());
+    std::fputs(choice->text.c_str(), stdout);
+    if (const std::string rp = argValue(argc, argv, "--report"); !rp.empty()) {
+        std::string j = "{\"chosen\":" + std::to_string(choice->chosen) + ",\"candidates\":[";
+        for (std::size_t i = 0; i < audio.size(); ++i) j += (i ? "," : "") + std::string("{\"file\":\"") + labels[i] + "\",\"verdict\":" + dna::toJson(choice->verdicts[i]) + "}";
+        writeText(rp, j + "]}");
+    }
+    return choice->chosen >= 0 ? 0 : 4;
 }
 
 int cmdInfo(const std::string& in) {
@@ -335,11 +451,22 @@ int cmdClean(int argc, char** argv, const std::string& in, const std::string& ou
     const bool wantLedger = !ledgerDir.empty() || !rejectStages.empty() || !rejectClasses.empty();
     std::optional<residual::CorrectionLedger> ledger;
     if (wantLedger) ledger.emplace(w->audio);
+    // Musical DNA guard settings are checked before the (long) cleaning run.
+    const std::string dnaProfile = argValue(argc, argv, "--dna");
+    dna::Settings dnaSettings;
+    if (!dnaProfile.empty()) {
+        auto prof = dna::parseProfile(dnaProfile);
+        if (!prof) { std::cerr << "error: " << prof.error() << "\n"; return 2; }
+        auto ov = parseDnaOverrides(argc, argv);
+        if (!ov) { std::cerr << "error: " << ov.error() << "\n"; return 2; }
+        dnaSettings.profile = *prof;
+        dnaSettings.overrides = *ov;
+    }
     auto rep = clean::runAutoChain(w->audio, settings, cleaned, ledger ? &*ledger : nullptr);
     if (!rep) { std::cerr << "error: " << rep.error() << "\n"; return 1; }
     std::fputs(clean::toPlainText(*rep).c_str(), stdout);
+    bool rolledBack = false;
     if (ledger) {
-        std::fputs(residual::toPlainText(*ledger).c_str(), stdout);
         std::set<int> rejS;
         std::set<char> rejC;
         std::stringstream ss(rejectStages);
@@ -361,7 +488,33 @@ int cmdClean(int argc, char** argv, const std::string& in, const std::string& ou
             auto rb = ledger->rollback(rejS, rejC);
             std::printf("Rollback: %s\n", rb.text.c_str());
             cleaned = std::move(rb.audio);
+            rolledBack = true;
         }
+    }
+    if (!dnaProfile.empty()) {
+        std::printf("Musical DNA guard (%s profile): measuring the original...\n", dna::toString(dnaSettings.profile));
+        auto d = dna::MusicalDna::analyze(w->audio, dnaSettings);
+        if (!d) { std::cerr << "error: " << d.error() << "\n"; return 1; }
+        std::fputs(dna::toPlainText(d->summary(), dnaSettings.profile).c_str(), stdout);
+        auto g = dna::guard(*d, cleaned);
+        if (!g) { std::cerr << "error: " << g.error() << "\n"; return 1; }
+        std::fputs(dna::toPlainText(*g).c_str(), stdout);
+        if (const std::string rp = argValue(argc, argv, "--dna-report"); !rp.empty()) writeText(rp, dna::toJson(*g));
+        if (g->changed) {
+            if (ledger && !rolledBack) {
+                const double w8 = g->chosenTry >= 0 ? g->tries[static_cast<std::size_t>(g->chosenTry)].weight : 0.0;
+                auto added = ledger->addStage("dna_guard", "Musical DNA guard (protected regions restored / strength backed off)", "cw.dna", "1.0",
+                                              residual::Provenance::Deterministic,
+                                              {{"chosen_try", static_cast<double>(g->chosenTry + 1)}, {"weight", w8}}, cleaned, g->out);
+                if (!added) std::printf("note: the DNA guard step was not added to the ledger (%s)\n", added.error().c_str());
+            } else if (ledger) {
+                std::printf("note: after a rollback the DNA guard step is not added to the ledger\n");
+            }
+            cleaned = std::move(g->out);
+        }
+    }
+    if (ledger) {
+        std::fputs(residual::toPlainText(*ledger).c_str(), stdout);
         if (!ledgerDir.empty()) {
             std::filesystem::create_directories(ledgerDir);
             EncodeOptions fo; fo.format = SampleFormat::Float32;
@@ -581,6 +734,31 @@ int cmdStems(int argc, char** argv) {
             return std::optional<AudioBuffer>(std::move(out));
         };
     }
+    std::vector<std::string> dnaTexts(in.size());
+    if (const std::string dsel = argValue(argc, argv, "--dna"); !dsel.empty()) {
+        std::optional<dna::Profile> forced;
+        if (dsel != "auto") {
+            auto p = dna::parseProfile(dsel);
+            if (!p) { std::cerr << "error: " << p.error() << "\n"; return 2; }
+            forced = *p;
+        }
+        auto ov = parseDnaOverrides(argc, argv);
+        if (!ov) { std::cerr << "error: " << ov.error() << "\n"; return 2; }
+        o.guard = [forced, ovr = *ov, &dnaTexts](std::size_t i, const std::string& label, const AudioBuffer& stemIn, AudioBuffer cleaned,
+                                                  clean::ChainReport& report) -> std::expected<AudioBuffer, std::string> {
+            dna::Settings ds;
+            ds.profile = forced ? *forced : dna::profileForLabel(label);
+            ds.overrides = ovr;
+            ds.threads = 2; // several stems run side by side
+            auto d = dna::MusicalDna::analyze(stemIn, ds);
+            if (!d) return std::unexpected(d.error());
+            auto g = dna::guard(*d, cleaned);
+            if (!g) return std::unexpected(g.error());
+            report.notes.push_back("Musical DNA guard (" + std::string(dna::toString(ds.profile)) + " profile): " + g->action);
+            dnaTexts[i] = "== stem " + std::to_string(i + 1) + " (" + label + ")\n" + dna::toPlainText(*g);
+            return g->changed ? std::move(g->out) : std::move(cleaned);
+        };
+    }
     EncodeOptions eo;
     eo.format = SampleFormat::Float32;
     std::string writeError;
@@ -612,6 +790,7 @@ int cmdStems(int argc, char** argv) {
     }
     std::string txt = stems::toPlainText(*res);
     for (const auto& r : aiReports) txt += neural::toPlainText(r);
+    for (const auto& t : dnaTexts) txt += t;
     for (std::size_t k = 0; k < aiReports.size(); ++k)
         writeText((outDir / ("ai_rebuild_report_" + std::to_string(k + 1) + ".json")).string(), neural::toJson(aiReports[k]));
     writeText((outDir / "stem_session_report.txt").string(), txt);
@@ -682,6 +861,8 @@ int main(int argc, char** argv) {
     if (cmd == "lab" && argc >= 3) return cmdLab(argv[2]);
     if (cmd == "compete" && argc >= 3) return cmdCompete(argc, argv, argv[2]);
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
+    if (cmd == "dna" && argc >= 3) return cmdDna(argc, argv);
+    if (cmd == "dna-check" && argc >= 4) return cmdDnaCheck(argc, argv);
     if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
     if (cmd == "stems" && argc >= 3) return cmdStems(argc, argv);
     if (cmd == "ai-check") return cmdAiCheck(argc, argv);
