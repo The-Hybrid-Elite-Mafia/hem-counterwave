@@ -43,12 +43,49 @@ jobs:
           New-Item -ItemType Directory -Force pkg | Out-Null
           Copy-Item -Recurse build/AI_PACK pkg/AI_PACK
           Copy-Item build/HEM_CounterWave_Studio.exe, build/counterwave_cli.exe, build/counterwave_tests.exe, build/studio_tests.exe pkg/
-          Copy-Item README.md, docs/STATUS.md, tools/GENTLE_CLEAN.bat, tools/DEEP_CLEAN.bat, tools/STEMS_GENTLE_CLEAN.bat, tools/STEMS_DEEP_CLEAN.bat, tools/CONTINUUM_RESTORE.bat, tools/BENCHMARK.bat pkg/
+          Copy-Item README.md, docs/STATUS.md, docs/USER_MANUAL.md, docs/THIRD_PARTY_NOTICES.md, docs/RELEASE_NOTES.md, tools/GENTLE_CLEAN.bat, tools/DEEP_CLEAN.bat, tools/STEMS_GENTLE_CLEAN.bat, tools/STEMS_DEEP_CLEAN.bat, tools/CONTINUUM_RESTORE.bat, tools/BENCHMARK.bat pkg/
+          Copy-Item LICENSE pkg/LICENSE.txt
+          Copy-Item -Recurse build/LICENSES pkg/LICENSES
           Compress-Archive -Path pkg/* -DestinationPath HEM_CounterWave_windows_x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: HEM_CounterWave_windows_x64
           path: HEM_CounterWave_windows_x64.zip
+      - name: Build the installer (Inno Setup 6)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { Write-Error "Inno Setup could not be installed"; exit 1 }
+          }
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(HEMCounterWave VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\pkg" "/DOutputDir=$PWD\installer-out" installer\HEM_CounterWave.iss
+          if ($LASTEXITCODE -ne 0) { Write-Error "ISCC failed"; exit 1 }
+          Get-ChildItem installer-out
+      - name: Installer smoke test (silent per-user install, run, uninstall)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem installer-out\*.exe | Select-Object -First 1
+          $dir = "$env:RUNNER_TEMP\HEMCW"
+          Start-Process -Wait -FilePath $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/TASKS=openwith", "/DIR=$dir"
+          foreach ($f in "HEM_CounterWave_Studio.exe", "counterwave_cli.exe", "USER_MANUAL.md", "LICENSE.txt", "LICENSES\GLFW_LICENSE.txt", "AI_PACK\onnxruntime.dll") {
+            if (-not (Test-Path "$dir\$f")) { Write-Error "installer did not install $f"; exit 1 }
+          }
+          & "$dir\counterwave_cli.exe" ai-check --ai-pack "$dir\AI_PACK"
+          if ($LASTEXITCODE -ne 0) { Write-Error "installed AI pack runtime did not load"; exit 1 }
+          & "$dir\counterwave_cli.exe" analyze tests/data/studio/tone_440_660.wav
+          if ($LASTEXITCODE -ne 0) { Write-Error "installed command-line tool failed"; exit 1 }
+          if (-not (Test-Path "HKCU:\Software\Classes\Applications\HEM_CounterWave_Studio.exe")) { Write-Error "Open-with entry missing"; exit 1 }
+          Start-Process -Wait -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          Start-Sleep -Seconds 5
+          if (Test-Path "$dir\HEM_CounterWave_Studio.exe") { Write-Error "uninstaller left the program behind"; exit 1 }
+          if (Test-Path "HKCU:\Software\Classes\Applications\HEM_CounterWave_Studio.exe") { Write-Error "uninstaller left the Open-with entry"; exit 1 }
+          Write-Host "install / run / uninstall OK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HEM_CounterWave_Setup_x64
+          path: installer-out/*.exe
 
   linux-gcc:
     runs-on: ubuntu-24.04
