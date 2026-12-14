@@ -12,6 +12,7 @@
 #include "core/preservation/MusicalDna.h"
 #include "core/continuum/Continuum.h"
 #include "core/budget/CorrectionBudget.h"
+#include "core/validation/Validation.h"
 
 #include <cmath>
 #include <numbers>
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -234,6 +236,37 @@ int main(int argc, char** argv) {
                                   budget::loudnessRange(by), bps->phaseDeg});
         dump(d + "/bud_band_hz.f64", bps->bandHz);
         dump(d + "/bud_band_db.f64", bps->bandDb);
+    }
+    // 12) Phase S validation metrics: SDR, SI-SDR, log-spectral distance, spectral convergence, true peak, loudness,
+    //     Wilcoxon signed-rank and sign test.
+    {
+        const double fs = 48000.0;
+        const AudioBuffer vx = lab::makeCleanStereo(lab::Material::Mix, fs, 3.0, 31);
+        AudioBuffer vy = vx;
+        lab::injectClicks(vy, lab::ClickSpec{}, 32);
+        lab::addInto(vy, lab::makeHiss(vx, -35.0, false, 0.0, 33));
+        for (int c = 0; c < 2; ++c)
+            for (double& v : vy.channel(c)) v *= 1.7; // pushes inter-sample peaks over the sample peak
+        dump(d + "/val_xl.f64", vx.channel(0));
+        dump(d + "/val_xr.f64", vx.channel(1));
+        dump(d + "/val_yl.f64", vy.channel(0));
+        dump(d + "/val_yr.f64", vy.channel(1));
+        std::vector<double> pa, pb;
+        std::mt19937_64 rng(34);
+        std::normal_distribution<double> nd(0.0, 1.0);
+        for (int i = 0; i < 37; ++i) {
+            const double va = nd(rng);
+            pa.push_back(va);
+            pb.push_back(i % 9 == 0 ? va : va + 0.3 + 0.8 * nd(rng)); // some exact ties at zero
+        }
+        pb[5] = pa[5] + 0.25;
+        pb[6] = pa[6] + 0.25; // a tie in |d|
+        dump(d + "/val_pa.f64", pa);
+        dump(d + "/val_pb.f64", pb);
+        const auto pc = validation::pairedCompare(pa, pb);
+        dump(d + "/val_out.f64", {validation::sdrDb(vx, vy), validation::siSdrDb(vx, vy), validation::logSpectralDistanceDb(vx, vy),
+                                  validation::spectralConvergence(vx, vy), validation::truePeakDbtp(vy), validation::loudnessLufs(vy), pc.wilcoxonP,
+                                  pc.signP, static_cast<double>(pc.positive), static_cast<double>(pc.negative)});
     }
     std::printf("reference dump written to %s\n", d.c_str());
     return 0;

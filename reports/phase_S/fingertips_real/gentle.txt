@@ -1,0 +1,19 @@
+HEM REAL-SONG VALIDATION (no clean reference)
+  232.8 s, 48.0 kHz, 2 channel(s)
+
+  detector       kind          before  after  mean confidence (before)  uncertain share (before)
+  declip         clip               0      0                       n/a                       n/a
+  declick        click              5      1                      0.32                      0.80
+  decrackle      crackle           65     70                      0.50                      0.00
+  dethump        pulse              2      0                      0.19                      1.00
+  hum            hum                2      2                      1.00                      0.00
+  denoise        noise-floor        0      0                       n/a                       n/a
+  defizz         fizz               0      0                       n/a                       n/a
+  warble         warble             4      4                      0.87                      0.00
+
+  - More crackle events after restoration (65 -> 70): the restoration may have created new crackle artefacts, or moved the detector's threshold.
+  - 2 detector(s) found fewer defects after restoration.
+  - Musical DNA: 3 check(s) fail; worst: attack_high.
+  - Correction budget: 5 limit(s) exceeded; most spent: Level change of any frequency band (whole song) (207% of its limit).
+  - Removed signal: -34.1 dB relative to the song; loudness change -0.01 LU; true-peak change -0.00 dB.
+  - No clean reference exists for a real song, so none of this proves the song sounds better: it shows what changed and whether the detectors and preservation checks agree. Only listening can confirm improvement.

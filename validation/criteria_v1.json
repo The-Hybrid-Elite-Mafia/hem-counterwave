@@ -1,0 +1,635 @@
+{
+ "version": "v1",
+ "criteria": [
+  {
+   "module": "declick",
+   "metric": "sdr_gain",
+   "aggregate": "ci_low",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "accuracy",
+   "rationale": "With 95% confidence the repair brings the audio at least 0.5 dB closer to the known clean original."
+  },
+  {
+   "module": "declick",
+   "metric": "sdr_gain",
+   "aggregate": "worst_min",
+   "op": ">=",
+   "threshold": -1.0,
+   "kind": "accuracy",
+   "rationale": "No single trial may end more than 1 dB further from the clean original than the damaged input."
+  },
+  {
+   "module": "declick",
+   "metric": "recall",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "detection",
+   "rationale": "Share of the injected defects the module finds (declip: clipping is unambiguous, 90%; hum: at least 2 of the 3 hum lines; others: at least half)."
+  },
+  {
+   "module": "declick",
+   "metric": "precision",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.8,
+   "kind": "detection",
+   "rationale": "At least 80% (declip 90%) of what the module reports must be a real injected defect."
+  },
+  {
+   "module": "declick",
+   "metric": "clean:outside_db",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": -60.0,
+   "kind": "preservation",
+   "rationale": "On clean input with no defect, anything the module changes must stay 60 dB below the music in every trial (no audible false-positive repair)."
+  },
+  {
+   "module": "declick",
+   "metric": "pitch_p95_cents",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": 5.0,
+   "kind": "preservation",
+   "rationale": "Pitch of the music may not move: 95th-percentile deviation under 5 cents in every trial."
+  },
+  {
+   "module": "declick",
+   "metric": "harmonic_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Harmonic levels stay within 1 dB on average."
+  },
+  {
+   "module": "declick",
+   "metric": "formant_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Vocal formant envelope stays within 1 dB on average."
+  },
+  {
+   "module": "declick",
+   "metric": "onset_missed",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 0.05,
+   "kind": "preservation",
+   "rationale": "At most 5% of the clean original's note attacks may be lost."
+  },
+  {
+   "module": "declick",
+   "metric": "wall_ms",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 12000.0,
+   "kind": "performance",
+   "rationale": "Offline speed on the lab signals (6 to 10 s): single modules at most 12 s, the full Continuum at most 30 s."
+  },
+  {
+   "module": "decrackle",
+   "metric": "sdr_gain",
+   "aggregate": "ci_low",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "accuracy",
+   "rationale": "With 95% confidence the repair brings the audio at least 0.5 dB closer to the known clean original."
+  },
+  {
+   "module": "decrackle",
+   "metric": "sdr_gain",
+   "aggregate": "worst_min",
+   "op": ">=",
+   "threshold": -1.0,
+   "kind": "accuracy",
+   "rationale": "No single trial may end more than 1 dB further from the clean original than the damaged input."
+  },
+  {
+   "module": "decrackle",
+   "metric": "recall",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "detection",
+   "rationale": "Share of the injected defects the module finds (declip: clipping is unambiguous, 90%; hum: at least 2 of the 3 hum lines; others: at least half)."
+  },
+  {
+   "module": "decrackle",
+   "metric": "precision",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.8,
+   "kind": "detection",
+   "rationale": "At least 80% (declip 90%) of what the module reports must be a real injected defect."
+  },
+  {
+   "module": "decrackle",
+   "metric": "clean:outside_db",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": -60.0,
+   "kind": "preservation",
+   "rationale": "On clean input with no defect, anything the module changes must stay 60 dB below the music in every trial (no audible false-positive repair)."
+  },
+  {
+   "module": "decrackle",
+   "metric": "pitch_p95_cents",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": 5.0,
+   "kind": "preservation",
+   "rationale": "Pitch of the music may not move: 95th-percentile deviation under 5 cents in every trial."
+  },
+  {
+   "module": "decrackle",
+   "metric": "harmonic_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Harmonic levels stay within 1 dB on average."
+  },
+  {
+   "module": "decrackle",
+   "metric": "formant_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Vocal formant envelope stays within 1 dB on average."
+  },
+  {
+   "module": "decrackle",
+   "metric": "onset_missed",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 0.05,
+   "kind": "preservation",
+   "rationale": "At most 5% of the clean original's note attacks may be lost."
+  },
+  {
+   "module": "decrackle",
+   "metric": "wall_ms",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 12000.0,
+   "kind": "performance",
+   "rationale": "Offline speed on the lab signals (6 to 10 s): single modules at most 12 s, the full Continuum at most 30 s."
+  },
+  {
+   "module": "dethump",
+   "metric": "sdr_gain",
+   "aggregate": "ci_low",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "accuracy",
+   "rationale": "With 95% confidence the repair brings the audio at least 0.5 dB closer to the known clean original."
+  },
+  {
+   "module": "dethump",
+   "metric": "sdr_gain",
+   "aggregate": "worst_min",
+   "op": ">=",
+   "threshold": -1.0,
+   "kind": "accuracy",
+   "rationale": "No single trial may end more than 1 dB further from the clean original than the damaged input."
+  },
+  {
+   "module": "dethump",
+   "metric": "recall",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "detection",
+   "rationale": "Share of the injected defects the module finds (declip: clipping is unambiguous, 90%; hum: at least 2 of the 3 hum lines; others: at least half)."
+  },
+  {
+   "module": "dethump",
+   "metric": "precision",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.8,
+   "kind": "detection",
+   "rationale": "At least 80% (declip 90%) of what the module reports must be a real injected defect."
+  },
+  {
+   "module": "dethump",
+   "metric": "clean:outside_db",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": -60.0,
+   "kind": "preservation",
+   "rationale": "On clean input with no defect, anything the module changes must stay 60 dB below the music in every trial (no audible false-positive repair)."
+  },
+  {
+   "module": "dethump",
+   "metric": "pitch_p95_cents",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": 5.0,
+   "kind": "preservation",
+   "rationale": "Pitch of the music may not move: 95th-percentile deviation under 5 cents in every trial."
+  },
+  {
+   "module": "dethump",
+   "metric": "harmonic_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Harmonic levels stay within 1 dB on average."
+  },
+  {
+   "module": "dethump",
+   "metric": "formant_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Vocal formant envelope stays within 1 dB on average."
+  },
+  {
+   "module": "dethump",
+   "metric": "onset_missed",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 0.05,
+   "kind": "preservation",
+   "rationale": "At most 5% of the clean original's note attacks may be lost."
+  },
+  {
+   "module": "dethump",
+   "metric": "wall_ms",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 12000.0,
+   "kind": "performance",
+   "rationale": "Offline speed on the lab signals (6 to 10 s): single modules at most 12 s, the full Continuum at most 30 s."
+  },
+  {
+   "module": "declip",
+   "metric": "sdr_gain",
+   "aggregate": "ci_low",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "accuracy",
+   "rationale": "With 95% confidence the repair brings the audio at least 0.5 dB closer to the known clean original."
+  },
+  {
+   "module": "declip",
+   "metric": "sdr_gain",
+   "aggregate": "worst_min",
+   "op": ">=",
+   "threshold": -1.0,
+   "kind": "accuracy",
+   "rationale": "No single trial may end more than 1 dB further from the clean original than the damaged input."
+  },
+  {
+   "module": "declip",
+   "metric": "recall",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.9,
+   "kind": "detection",
+   "rationale": "Share of the injected defects the module finds (declip: clipping is unambiguous, 90%; hum: at least 2 of the 3 hum lines; others: at least half)."
+  },
+  {
+   "module": "declip",
+   "metric": "precision",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.9,
+   "kind": "detection",
+   "rationale": "At least 80% (declip 90%) of what the module reports must be a real injected defect."
+  },
+  {
+   "module": "declip",
+   "metric": "clean:outside_db",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": -60.0,
+   "kind": "preservation",
+   "rationale": "On clean input with no defect, anything the module changes must stay 60 dB below the music in every trial (no audible false-positive repair)."
+  },
+  {
+   "module": "declip",
+   "metric": "pitch_p95_cents",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": 5.0,
+   "kind": "preservation",
+   "rationale": "Pitch of the music may not move: 95th-percentile deviation under 5 cents in every trial."
+  },
+  {
+   "module": "declip",
+   "metric": "harmonic_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Harmonic levels stay within 1 dB on average."
+  },
+  {
+   "module": "declip",
+   "metric": "formant_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Vocal formant envelope stays within 1 dB on average."
+  },
+  {
+   "module": "declip",
+   "metric": "onset_missed",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 0.05,
+   "kind": "preservation",
+   "rationale": "At most 5% of the clean original's note attacks may be lost."
+  },
+  {
+   "module": "declip",
+   "metric": "wall_ms",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 12000.0,
+   "kind": "performance",
+   "rationale": "Offline speed on the lab signals (6 to 10 s): single modules at most 12 s, the full Continuum at most 30 s."
+  },
+  {
+   "module": "hum",
+   "metric": "sdr_gain",
+   "aggregate": "ci_low",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "accuracy",
+   "rationale": "With 95% confidence the repair brings the audio at least 0.5 dB closer to the known clean original."
+  },
+  {
+   "module": "hum",
+   "metric": "sdr_gain",
+   "aggregate": "worst_min",
+   "op": ">=",
+   "threshold": -1.0,
+   "kind": "accuracy",
+   "rationale": "No single trial may end more than 1 dB further from the clean original than the damaged input."
+  },
+  {
+   "module": "hum",
+   "metric": "recall",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.66,
+   "kind": "detection",
+   "rationale": "Share of the injected defects the module finds (declip: clipping is unambiguous, 90%; hum: at least 2 of the 3 hum lines; others: at least half)."
+  },
+  {
+   "module": "hum",
+   "metric": "precision",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.8,
+   "kind": "detection",
+   "rationale": "At least 80% (declip 90%) of what the module reports must be a real injected defect."
+  },
+  {
+   "module": "hum",
+   "metric": "clean:outside_db",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": -60.0,
+   "kind": "preservation",
+   "rationale": "On clean input with no defect, anything the module changes must stay 60 dB below the music in every trial (no audible false-positive repair)."
+  },
+  {
+   "module": "hum",
+   "metric": "pitch_p95_cents",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": 5.0,
+   "kind": "preservation",
+   "rationale": "Pitch of the music may not move: 95th-percentile deviation under 5 cents in every trial."
+  },
+  {
+   "module": "hum",
+   "metric": "harmonic_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Harmonic levels stay within 1 dB on average."
+  },
+  {
+   "module": "hum",
+   "metric": "formant_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Vocal formant envelope stays within 1 dB on average."
+  },
+  {
+   "module": "hum",
+   "metric": "onset_missed",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 0.05,
+   "kind": "preservation",
+   "rationale": "At most 5% of the clean original's note attacks may be lost."
+  },
+  {
+   "module": "hum",
+   "metric": "wall_ms",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 12000.0,
+   "kind": "performance",
+   "rationale": "Offline speed on the lab signals (6 to 10 s): single modules at most 12 s, the full Continuum at most 30 s."
+  },
+  {
+   "module": "denoise",
+   "metric": "sdr_gain",
+   "aggregate": "ci_low",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "accuracy",
+   "rationale": "With 95% confidence the repair brings the audio at least 0.5 dB closer to the known clean original."
+  },
+  {
+   "module": "denoise",
+   "metric": "sdr_gain",
+   "aggregate": "worst_min",
+   "op": ">=",
+   "threshold": -1.0,
+   "kind": "accuracy",
+   "rationale": "No single trial may end more than 1 dB further from the clean original than the damaged input."
+  },
+  {
+   "module": "denoise",
+   "metric": "recall",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "detection",
+   "rationale": "Share of the injected defects the module finds (declip: clipping is unambiguous, 90%; hum: at least 2 of the 3 hum lines; others: at least half)."
+  },
+  {
+   "module": "denoise",
+   "metric": "precision",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.8,
+   "kind": "detection",
+   "rationale": "At least 80% (declip 90%) of what the module reports must be a real injected defect."
+  },
+  {
+   "module": "denoise",
+   "metric": "clean:outside_db",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": -60.0,
+   "kind": "preservation",
+   "rationale": "On clean input with no defect, anything the module changes must stay 60 dB below the music in every trial (no audible false-positive repair)."
+  },
+  {
+   "module": "denoise",
+   "metric": "pitch_p95_cents",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": 5.0,
+   "kind": "preservation",
+   "rationale": "Pitch of the music may not move: 95th-percentile deviation under 5 cents in every trial."
+  },
+  {
+   "module": "denoise",
+   "metric": "harmonic_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Harmonic levels stay within 1 dB on average."
+  },
+  {
+   "module": "denoise",
+   "metric": "formant_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Vocal formant envelope stays within 1 dB on average."
+  },
+  {
+   "module": "denoise",
+   "metric": "onset_missed",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 0.05,
+   "kind": "preservation",
+   "rationale": "At most 5% of the clean original's note attacks may be lost."
+  },
+  {
+   "module": "denoise",
+   "metric": "wall_ms",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 12000.0,
+   "kind": "performance",
+   "rationale": "Offline speed on the lab signals (6 to 10 s): single modules at most 12 s, the full Continuum at most 30 s."
+  },
+  {
+   "module": "continuum",
+   "metric": "sdr_gain",
+   "aggregate": "ci_low",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "accuracy",
+   "rationale": "With 95% confidence the repair brings the audio at least 0.5 dB closer to the known clean original."
+  },
+  {
+   "module": "continuum",
+   "metric": "sdr_gain",
+   "aggregate": "worst_min",
+   "op": ">=",
+   "threshold": -1.0,
+   "kind": "accuracy",
+   "rationale": "No single trial may end more than 1 dB further from the clean original than the damaged input."
+  },
+  {
+   "module": "continuum",
+   "metric": "recall",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.5,
+   "kind": "detection",
+   "rationale": "Share of the injected defects the module finds (declip: clipping is unambiguous, 90%; hum: at least 2 of the 3 hum lines; others: at least half)."
+  },
+  {
+   "module": "continuum",
+   "metric": "precision",
+   "aggregate": "mean",
+   "op": ">=",
+   "threshold": 0.8,
+   "kind": "detection",
+   "rationale": "At least 80% (declip 90%) of what the module reports must be a real injected defect."
+  },
+  {
+   "module": "continuum",
+   "metric": "clean:outside_db",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": -60.0,
+   "kind": "preservation",
+   "rationale": "On clean input with no defect, anything the module changes must stay 60 dB below the music in every trial (no audible false-positive repair)."
+  },
+  {
+   "module": "continuum",
+   "metric": "pitch_p95_cents",
+   "aggregate": "worst_max",
+   "op": "<=",
+   "threshold": 5.0,
+   "kind": "preservation",
+   "rationale": "Pitch of the music may not move: 95th-percentile deviation under 5 cents in every trial."
+  },
+  {
+   "module": "continuum",
+   "metric": "harmonic_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Harmonic levels stay within 1 dB on average."
+  },
+  {
+   "module": "continuum",
+   "metric": "formant_dev_db",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 1.0,
+   "kind": "preservation",
+   "rationale": "Vocal formant envelope stays within 1 dB on average."
+  },
+  {
+   "module": "continuum",
+   "metric": "onset_missed",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 0.05,
+   "kind": "preservation",
+   "rationale": "At most 5% of the clean original's note attacks may be lost."
+  },
+  {
+   "module": "continuum",
+   "metric": "wall_ms",
+   "aggregate": "mean",
+   "op": "<=",
+   "threshold": 30000.0,
+   "kind": "performance",
+   "rationale": "Offline speed on the lab signals (6 to 10 s): single modules at most 12 s, the full Continuum at most 30 s."
+  }
+ ]
+}
