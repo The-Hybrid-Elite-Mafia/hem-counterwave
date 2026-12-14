@@ -1,0 +1,42 @@
+HEM CONTINUUM RESTORATION
+  Clipping repair: not proposed (nothing found)
+  Click repair (Impulse Zero): kept (3 events, change -80.4 dB re song)
+  Crackle repair: kept (65 events, change -74.2 dB re song)
+  Pulse and thump repair: nothing left to repair after the earlier stages
+  Hum and steady-tone removal (Hum Null): skipped: not approved
+  Noise-floor reduction: not proposed (only report-only or protected findings)
+  Fizz smoothing: not proposed (only report-only or protected findings)
+  Haze, sibilance and resonance cleanup: skipped: not approved
+  Warble smoothing (Harmonic Integrity): skipped: not approved
+  Stereo and phase fixes: not proposed (nothing found)
+  Air rebuild (synthesised top band): not proposed (only report-only or protected findings)
+Final check against the original: Musical DNA kept: all 21 checks for the Full mix profile passed (closest to its limit: Tempo at 0%).
+Residual check: sum of 2 stage residuals vs (output - original): max error 0, tolerance 1.72e-15 -> PASS
+Correction budget against the untouched original: Correction budget kept: every item within its limit (most used: band_phrase at 1%).
+  [ok] Samples largely replaced (change above -10 dB re their surroundings): 6.26e-05 % (limit 1) - 0% of budget  [samples]
+  [ok] Longest single repair: 0.125 ms (limit 120) - 0% of budget, 5 change runs  [events]
+  [ok] Level change of any frequency band (whole song): 0.000113 dB (limit 1) - 0% of budget, worst near 5080 Hz  [frequency bands]
+  [ok] Level change of any frequency band in any phrase: 0.0177 dB (limit 3) - 1% of budget, worst near 3200 Hz at 3:00.00  [phrases]
+  [ok] Top end (above 4 kHz) turned down: 6.89e-05 dB (limit 1) - 0% of budget  (Progressive dullness)  [frequency bands]
+  [ok] Low, mid and high balance: 6.8e-05 dB (limit 0.75) - 0% of budget, high range  (Instrumental balance)  [whole song]
+  [ok] Harmonic (tonal) energy: 5.74e-07 dB (limit 0.5) - 0% of budget  [whole song]
+  [ok] Non-harmonic energy (noise, breath, haze, room): 1.45e-06 dB (limit 3) - 0% of budget  [whole song]
+  [ok] New tonal content that was not in the original: -137.0 dB re song (limit -40) - 0% of budget  (Repeated harmonic synthesis)  [whole song]
+  [ok] Transient strength lost (whole song): 0 dB (limit 1.5) - 0% of budget, 3281 onsets  (Excessive transient suppression)  [whole song]
+  [ok] Transient strength lost in any phrase: 4.97e-05 dB (limit 3) - 0% of budget, worst at 0:36.00  (Excessive transient suppression)  [phrases]
+  [ok] Stereo width change: 7.81e-05 dB (limit 1) - 0% of budget  (Excessive stereo alteration)  [whole song]
+  [ok] Stereo coherence change: 2.72e-06  (limit 0.05) - 0% of budget  (Excessive stereo alteration)  [whole song]
+  [ok] Phase change (whole song): 0.00808 deg (limit 10) - 0% of budget  (Cumulative phase distortion)  [whole song]
+  [ok] Phase change in any phrase: 0.0665 deg (limit 20) - 0% of budget, worst at 3:00.00  (Cumulative phase distortion)  [phrases]
+  [ok] Integrated loudness change: 6.04e-07 LU (limit 0.5) - 0% of budget, -16.0 -> -16.0 LUFS  [whole song]
+  [ok] Loudness change of any phrase relative to the song: 9.88e-05 LU (limit 1) - 0% of budget, worst at 3:00.00  (Artificial dynamics)  [phrases]
+  [ok] Loudness range (LRA) change: 6.47e-08 LU (limit 1) - 0% of budget, LRA 7.5 -> 7.5 LU  (Artificial dynamics)  [whole song]
+  [ok] Vocal-band envelope kept (intelligibility): 6.22e-08 loss (limit 0.02) - 0% of budget  (Vocal intelligibility)  [frequency bands]
+  [ok] Vocal-band movement smoothed away: 0 dB (limit 1) - 0% of budget  (Excessive vocal smoothing)  [frequency bands]
+  [ok] Stages that each turned the top end down: 0 stages (limit 2) - 0% of budget  (Repeated high-frequency attenuation)  [whole song]
+  [ok] Stages that each added new tonal content: 0 stages (limit 1) - 0% of budget  (Repeated harmonic synthesis)  [whole song]
+CounterWave Core: what every stage changed
+  1. Click repair (Impulse Zero)                      class B (statistical estimation): -80.4 dB re song, 3 regions
+  2. Crackle repair                                   class B (statistical estimation): -74.2 dB re song, 53 regions
+  Check: sum of 2 stage residuals vs (output - original): max error 0, tolerance 1.72e-15 -> PASS
+  No stage undid or repeated another stage's correction.

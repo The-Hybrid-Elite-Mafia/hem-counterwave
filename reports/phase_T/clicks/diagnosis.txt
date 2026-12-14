@@ -1,0 +1,49 @@
+HEM DIAGNOSTIC ASSISTANT
+
+You said: "There is clicking and popping throughout the song."
+I heard that as: clicks and pops.
+That is a starting point, not a diagnosis: every possible cause below was checked by measuring the song.
+
+POSSIBLE CAUSES CHECKED
+  [found] clicks and pops: 3 repairable event(s), at 0:12.5 0:58.5 0:41.6 1:04.4
+  [found] dense crackle: 65 repairable event(s), first at 0:11.2 0:12.1 0:37.3 0:37.6 0:38.1
+  [found] low thumps and pulses: 2 repairable event(s), at 0:41.6
+  [not found] hard clipping (flattened peaks): nothing measured
+
+WHAT THE SOFTWARE DETECTED
+  - clicks and pops: 3 repairable event(s), at 0:12.5 0:58.5 0:41.6 1:04.4.
+  - dense crackle: 65 repairable event(s), first at 0:11.2 0:12.1 0:37.3 0:37.6 0:38.1.
+  - low thumps and pulses: 2 repairable event(s), at 0:41.6.
+
+WHAT IT SUSPECTS (NOT CONFIRMED)
+  - nothing else
+
+WHAT IT PROPOSES TO REPAIR
+  - Click repair (Impulse Zero): only the click samples are replaced
+  - Crackle repair: only the crackle samples are replaced
+  - Pulse and thump repair: only the pulse samples are replaced
+
+WHAT IT WILL PRESERVE
+  - Click repair (Impulse Zero): everything between clicks; dense drum rolls are protected
+  - Crackle repair: transients that look like crackle are protected
+  - Pulse and thump repair: dense rolls are protected
+  - Always: the original file is never changed; every stage is checked against the song's Musical DNA (Full mix profile) and the correction budget, and backed off or rejected if it hurts.
+
+WHAT MIGHT BE LOST OR ESTIMATED
+  - Click repair (Impulse Zero): the replaced samples (AR interpolation)
+  - Crackle repair: the replaced samples
+  - Pulse and thump repair: the replaced samples
+  - Anything removed is kept in the DIFFERENCE file, so you can hear exactly what was taken out.
+
+WHAT WOULD NEED SYNTHESIS
+  - nothing: no new content would be invented
+
+HAS THE PROPOSED PROCESSING BEEN VALIDATED?
+  - Click repair (Impulse Zero): restricted (repairs well (+4.8 dB) but took 2 hi-hat hits for clicks on clean material)
+  - Crackle repair: experimental (finds only about a quarter of lab crackles)
+  - Pulse and thump repair: experimental (finds about half of the lab pulses)
+
+HOW CONFIDENT IT IS
+  Medium: 3 likely cause(s) measured, mean detector confidence 0.34. Detector confidences are rules of thumb, not calibrated probabilities. None of the proposed modules has passed the independent validation yet.
+
+To run exactly this repair: counterwave_cli continuum <song.wav> --out <folder> --approve declick,decrackle,dethump

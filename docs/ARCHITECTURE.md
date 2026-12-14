@@ -15,6 +15,8 @@ core/budget/       CorrectionBudget: cumulative change budget vs the untouched o
                    phrases, stems, song), BS.1770 loudness / EBU LRA, stage-history rules, overlap judgement, guard
 core/validation/   Validation (independent metrics, statistics, acceptance criteria + SHA-256 freeze), ValidationSuite
                    (lab trials, engineering invariants, module classification, JSON/CSV/markdown), RealSong (no-reference)
+core/diagnostics/  Diagnostics: plain-English assistant (offline word table -> symptoms -> hypotheses on existing
+                   engines -> evidence from the Continuum scan -> Section 21 explanation + approval list)
 core/lab/          DegradationLab: synthetic clean material, injected defects, per-defect scoring
 core/project/      SHA-256 source fingerprinting
 engines/declick/   ClickDetector, ArInterpolators (LSAR, fwd/bwd AR, linear baseline for tests), DeclickEngine

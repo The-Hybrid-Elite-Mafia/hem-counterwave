@@ -15,6 +15,7 @@
 #include "core/validation/Metrics.h"
 #include "core/validation/ValidationSuite.h"
 #include "core/validation/RealSong.h"
+#include "core/diagnostics/Diagnostics.h"
 #include "engines/declick/DeclickEngine.h"
 #include "engines/clean/AutoChain.h"
 #include "engines/decrackle/Decrackle.h"
@@ -63,6 +64,8 @@ int usage() {
         "  counterwave_cli validate <output-folder> [--split dev|held-out] [--criteria c.json [--frozen c.sha256]] [--freeze (only freezes)]\n"
         "                          [--modules id,id] [--quick]   (independent validation: metrics, invariants, acceptance gates)\n"
         "  counterwave_cli validate-real <original.wav> <restored.wav> [--report r.json]   (real song, no clean reference)\n"
+        "  counterwave_cli diagnose <song.wav> --say \"the singer sounds underwater\" [--out folder] [--restore] + continuum options\n"
+        "  counterwave_cli explain \"the cymbals sound fake\"   (what the assistant would check, without measuring)\n"
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
         "                        [--ledger folder] [--reject 1,3] [--reject-class A-F]   (CounterWave Core: per-stage residuals, rollback)\n"
         "                        [--budget [normal|strict]] [--budget-report audit.json]   (correction budget audit, report only)\n"
@@ -131,6 +134,11 @@ int usage() {
         "and judges each module against acceptance criteria. '--freeze' writes the criteria's SHA-256 (c.json.sha256); the\n"
         "held-out split only opens with criteria whose hash matches the frozen one. Exit 3 = an invariant failed, 5 = criteria\n"
         "changed after freezing.\n"
+        "\n"
+        "'diagnose' takes what you hear in your own words, turns it into possible causes, measures each one on the whole song\n"
+        "and explains in plain English what it found, what it suspects, what it would repair and preserve, what might be lost\n"
+        "or synthesised, how confident it is and whether those repairs passed validation. '--restore' runs exactly the\n"
+        "proposed repairs through Continuum (with the Musical DNA and budget guards); if nothing was found, nothing is done.\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -266,26 +274,61 @@ int cmdDnaCheck(int argc, char** argv) {
     return choice->chosen >= 0 ? 0 : 4;
 }
 
-int cmdContinuum(int argc, char** argv) {
-    const std::string in = argv[2];
-    auto w = readWav(in);
-    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+// Continuum options shared by 'continuum' and 'diagnose': --strength --deep --generative --skip --dna (+ overrides) --budget.
+std::expected<continuum::Settings, std::string> parseContinuumSettings(int argc, char** argv) {
     continuum::Settings s;
     if (const auto v = argValue(argc, argv, "--strength"); !v.empty()) {
-        try { s.strength = std::stod(v) / 100.0; } catch (...) { std::cerr << "error: bad --strength\n"; return 2; }
+        try { s.strength = std::stod(v) / 100.0; } catch (...) { return std::unexpected(std::string("bad --strength")); }
     }
     s.deepSpectral = hasFlag(argc, argv, "--deep");
     s.allowGenerative = hasFlag(argc, argv, "--generative");
     for (const auto& id : splitList(argValue(argc, argv, "--skip"))) s.skip.insert(id);
     auto prof = dna::parseProfile(argValue(argc, argv, "--dna", "mix"));
-    if (!prof) { std::cerr << "error: " << prof.error() << "\n"; return 2; }
+    if (!prof) return std::unexpected(prof.error());
     auto ov = parseDnaOverrides(argc, argv);
-    if (!ov) { std::cerr << "error: " << ov.error() << "\n"; return 2; }
+    if (!ov) return std::unexpected(ov.error());
     s.dna.profile = *prof;
     s.dna.overrides = *ov;
     auto lvl = budget::parseLevel(argValue(argc, argv, "--budget", "normal"));
-    if (!lvl) { std::cerr << "error: " << lvl.error() << "\n"; return 2; }
+    if (!lvl) return std::unexpected(lvl.error());
     s.budget = *lvl;
+    return s;
+}
+
+// Runs the approved plan and writes the restored song, the removed difference, each stage's residual and the reports.
+// Shared by 'continuum --approve' and 'diagnose --restore'.
+int continuumRestoreAndWrite(const std::string& in, const AudioBuffer& audio, const continuum::Plan& plan, const continuum::Settings& s,
+                             const std::string& out) {
+    std::printf("Restoring the approved actions...\n");
+    std::fflush(stdout);
+    auto res = continuum::execute(audio, plan, s);
+    if (!res) { std::cerr << "error: " << res.error() << "\n"; return 1; }
+    std::fputs(continuum::toPlainText(*res).c_str(), stdout);
+    if (out.empty()) { std::printf("(no --out folder given: nothing written)\n"); return 0; }
+    EncodeOptions eo; eo.format = SampleFormat::Float32;
+    const std::string restoredPath = out + "/CONTINUUM_RESTORED.wav";
+    if (samePath(in, restoredPath)) { std::cerr << "refused: would overwrite the original\n"; return 3; }
+    if (auto r = writeWav(restoredPath, res->restored, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
+    (void)writeWav(out + "/CONTINUUM_REMOVED_DIFFERENCE.wav", res->ledger->removedDifference(), eo);
+    for (const auto& st : res->ledger->stages()) {
+        char nm[128];
+        std::snprintf(nm, sizeof nm, "/stage_%d_%s_RESIDUAL.wav", st.index, st.id.c_str());
+        (void)writeWav(out + nm, res->ledger->stageResidual(st.index), eo);
+    }
+    writeText(out + "/continuum_result.txt", continuum::toPlainText(*res) + residual::toPlainText(*res->ledger));
+    writeText(out + "/continuum_result.json", continuum::toJson(*res));
+    writeText(out + "/counterwave_ledger.json", residual::toJson(*res->ledger));
+    std::printf("Restored song, what was removed, every stage's residual and the reports written to %s\n", out.c_str());
+    return 0;
+}
+
+int cmdContinuum(int argc, char** argv) {
+    const std::string in = argv[2];
+    auto w = readWav(in);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    auto parsed = parseContinuumSettings(argc, argv);
+    if (!parsed) { std::cerr << "error: " << parsed.error() << "\n"; return 2; }
+    const continuum::Settings s = *parsed;
     std::printf("HEM Continuum: scanning the whole song with every engine (nothing is changed)...\n");
     std::fflush(stdout);
     auto plan = continuum::analyze(w->audio, s);
@@ -305,27 +348,7 @@ int cmdContinuum(int argc, char** argv) {
         std::printf("Plan and full-song maps (time left to right, low notes at the bottom) written to %s\n", out.c_str());
     }
     if (approveArg.empty()) return 0;
-    std::printf("Restoring the approved actions...\n");
-    std::fflush(stdout);
-    auto res = continuum::execute(w->audio, *plan, s);
-    if (!res) { std::cerr << "error: " << res.error() << "\n"; return 1; }
-    std::fputs(continuum::toPlainText(*res).c_str(), stdout);
-    if (out.empty()) { std::printf("(no --out folder given: nothing written)\n"); return 0; }
-    EncodeOptions eo; eo.format = SampleFormat::Float32;
-    const std::string restoredPath = out + "/CONTINUUM_RESTORED.wav";
-    if (samePath(in, restoredPath)) { std::cerr << "refused: would overwrite the original\n"; return 3; }
-    if (auto r = writeWav(restoredPath, res->restored, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
-    (void)writeWav(out + "/CONTINUUM_REMOVED_DIFFERENCE.wav", res->ledger->removedDifference(), eo);
-    for (const auto& st : res->ledger->stages()) {
-        char nm[128];
-        std::snprintf(nm, sizeof nm, "/stage_%d_%s_RESIDUAL.wav", st.index, st.id.c_str());
-        (void)writeWav(out + nm, res->ledger->stageResidual(st.index), eo);
-    }
-    writeText(out + "/continuum_result.txt", continuum::toPlainText(*res) + residual::toPlainText(*res->ledger));
-    writeText(out + "/continuum_result.json", continuum::toJson(*res));
-    writeText(out + "/counterwave_ledger.json", residual::toJson(*res->ledger));
-    std::printf("Restored song, what was removed, every stage's residual and the reports written to %s\n", out.c_str());
-    return 0;
+    return continuumRestoreAndWrite(in, w->audio, *plan, s, out);
 }
 
 int cmdBudget(int argc, char** argv) {
@@ -654,6 +677,54 @@ int cmdValidateReal(int argc, char** argv) {
     std::fputs(validation::toPlainText(*r).c_str(), stdout);
     if (const auto rp = argValue(argc, argv, "--report"); !rp.empty() && !writeText(rp, validation::toJson(*r))) { std::cerr << "cannot write " << rp << "\n"; return 1; }
     return r->nonFinite ? 3 : 0;
+}
+
+int cmdExplain(int argc, char** argv) {
+    std::string text;
+    for (int i = 2; i < argc; ++i) text += (i > 2 ? " " : "") + std::string(argv[i]);
+    namespace dg = diagnostics;
+    std::printf("You said: \"%s\"\n", text.c_str());
+    for (const auto& m : dg::interpret(text)) {
+        std::printf("\nI hear %s (words: %s). Possible causes I would measure:\n", dg::plainName(m.symptom), m.matchedWords.c_str());
+        for (const auto& h : dg::hypothesesFor(m.symptom)) {
+            const auto v = dg::validationOf(h.slot);
+            std::printf("  - %s [%s%s]\n    %s\n", h.cause.c_str(), h.slot.empty() ? "no engine yet" : h.slot.c_str(),
+                        h.slot.empty() ? "" : (", " + v.status).c_str(), h.why.c_str());
+        }
+    }
+    std::printf("\nNothing is measured until you run: counterwave_cli diagnose <song.wav> --say \"...\"\n");
+    return 0;
+}
+
+int cmdDiagnose(int argc, char** argv) {
+    const std::string in = argv[2];
+    const std::string say = argValue(argc, argv, "--say");
+    auto w = readWav(in);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    auto parsed = parseContinuumSettings(argc, argv);
+    if (!parsed) { std::cerr << "error: " << parsed.error() << "\n"; return 2; }
+    const continuum::Settings s = *parsed;
+    std::printf("Measuring the whole song with every engine (nothing is changed)...\n");
+    std::fflush(stdout);
+    auto plan = continuum::analyze(w->audio, s);
+    if (!plan) { std::cerr << "error: " << plan.error() << "\n"; return 1; }
+    const auto d = diagnostics::diagnose(say, *plan, s);
+    std::fputs(diagnostics::toPlainText(d).c_str(), stdout);
+    const std::string out = argValue(argc, argv, "--out");
+    if (!out.empty()) {
+        std::filesystem::create_directories(out);
+        writeText(out + "/diagnosis.txt", diagnostics::toPlainText(d));
+        writeText(out + "/diagnosis.json", diagnostics::toJson(d));
+        writeText(out + "/continuum_plan.txt", continuum::toPlainText(*plan));
+        writeText(out + "/continuum_plan.json", continuum::toJson(*plan));
+        std::printf("Diagnosis and the full plan written to %s\n", out.c_str());
+    }
+    if (!hasFlag(argc, argv, "--restore")) return 0;
+    // --restore is the user's approval of exactly the proposed repairs (nothing more)
+    if (d.doNothing) { std::printf("Nothing to repair: the song was left alone.\n"); return 0; }
+    if (out.empty()) { std::cerr << "error: --restore needs --out <folder>\n"; return 2; }
+    if (auto a = continuum::approve(*plan, d.approveArgument); !a) { std::cerr << "error: " << a.error() << "\n"; return 2; }
+    return continuumRestoreAndWrite(in, w->audio, *plan, s, out);
 }
 
 int cmdClean(int argc, char** argv, const std::string& in, const std::string& out) {
@@ -1119,6 +1190,8 @@ int main(int argc, char** argv) {
     if (cmd == "compete" && argc >= 3) return cmdCompete(argc, argv, argv[2]);
     if (cmd == "validate" && argc >= 3) return cmdValidate(argc, argv, argv[2]);
     if (cmd == "validate-real" && argc >= 4) return cmdValidateReal(argc, argv);
+    if (cmd == "diagnose" && argc >= 3) return cmdDiagnose(argc, argv);
+    if (cmd == "explain" && argc >= 3) return cmdExplain(argc, argv);
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
     if (cmd == "dna" && argc >= 3) return cmdDna(argc, argv);
     if (cmd == "continuum" && argc >= 3) return cmdContinuum(argc, argv);
