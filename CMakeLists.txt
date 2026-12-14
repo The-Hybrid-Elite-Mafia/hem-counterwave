@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(HEMCounterWave VERSION 0.10.0 LANGUAGES CXX)
+project(HEMCounterWave VERSION 0.11.0 LANGUAGES CXX)
 
 # HEM CounterWave — Omega Continuum
 # Phase F/G/H foundation build. No third-party dependencies are required for
@@ -52,6 +52,7 @@ add_library(cw_core STATIC
   core/lab/ImpulseLab.cpp
   core/continuum/RestorationPlan.cpp
   core/continuum/Continuum.cpp
+  core/budget/CorrectionBudget.cpp
   engines/declick/ClickDetector.cpp
   engines/declick/ArInterpolators.cpp
   engines/declick/DeclickEngine.cpp
@@ -252,6 +253,7 @@ add_executable(counterwave_tests
   tests/integration/test_counterwave_core.cpp
   tests/integration/test_musical_dna.cpp
   tests/integration/test_continuum.cpp
+  tests/integration/test_budget.cpp
 )
 target_link_libraries(counterwave_tests PRIVATE cw_core)
 target_compile_definitions(counterwave_tests PRIVATE CW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

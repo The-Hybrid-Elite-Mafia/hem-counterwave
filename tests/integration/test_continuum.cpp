@@ -251,3 +251,40 @@ TEST(continuum_never_proposes_generative_air_unless_allowed) {
     const auto* air2 = actionFor(*p2, "air");
     CHECK(air2 && air2->proposed);
 }
+
+TEST(continuum_correction_budget_backs_off_or_rejects) {
+    const auto& c = damagedCase();
+    continuum::Settings s;
+    s.skip = {"declip", "decrackle", "dethump", "denoise", "defizz", "warble", "stereo", "air", "declick", "hum"};
+    // a top-end budget the spectral cleanup cannot meet at any strength
+    budget::Limits L;
+    L.trebleCutDb = 1e-4;
+    L.bandDb = 1e-4;
+    s.budgetLimits = L;
+    auto p = continuum::analyze(c.damaged, s);
+    CHECK(p.has_value());
+    if (!p) return;
+    CHECK(continuum::approve(*p, "all").has_value());
+    auto r = continuum::execute(c.damaged, *p, s);
+    CHECK(r.has_value());
+    if (!r) return;
+    const auto* sp = stageFor(*r, "spectral");
+    CHECK(sp != nullptr);
+    if (!sp) return;
+    INFO("spectral with an impossible top-end budget: %s", sp->status.c_str());
+    CHECK(sp->status.find("correction budget") != std::string::npos);
+    CHECK(sp->budgetJudged && !sp->budget.report.pass);
+    CHECK(r->stopped);
+    CHECK(r->budgetOn && r->finalBudget.pass); // nothing was kept, so nothing was spent
+    // budget off: the same plan runs on the Musical DNA alone
+    continuum::Settings off = s;
+    off.budget = budget::Level::Off;
+    off.budgetLimits.reset();
+    auto r2 = continuum::execute(c.damaged, *p, off);
+    CHECK(r2.has_value());
+    if (!r2) return;
+    const auto* sp2 = stageFor(*r2, "spectral");
+    CHECK(sp2 && sp2->status.rfind("kept", 0) == 0 && !sp2->budgetJudged);
+    CHECK(!r2->budgetOn);
+    CHECK(continuum::toJson(*r).find("\"budget\"") != std::string::npos);
+}

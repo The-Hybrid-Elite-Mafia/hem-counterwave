@@ -358,6 +358,94 @@ def trajectory_reference(events, n, margin, ramp, strength):
     return w * min(max(strength, 0.0), 1.0)
 
 
+def kweight_reference(fs):
+    """BS.1770-4 K-weighting through the bilinear transform with pre-warping (independent re-implementation)."""
+    G, Q, fc = 3.999843853973347, 0.7071752369554196, 1681.974450955533
+    K = np.tan(np.pi * fc / fs)
+    Vh = 10.0 ** (G / 20.0)
+    Vb = Vh ** 0.4996667741545416
+    a0 = 1.0 + K / Q + K * K
+    shelf_b = np.array([(Vh + Vb * K / Q + K * K), 2.0 * (K * K - Vh), (Vh - Vb * K / Q + K * K)]) / a0
+    shelf_a = np.array([1.0, 2.0 * (K * K - 1.0) / a0, (1.0 - K / Q + K * K) / a0])
+    Q, fc = 0.5003270373238773, 38.13547087602444
+    K = np.tan(np.pi * fc / fs)
+    a0 = 1.0 + K / Q + K * K
+    hp_b = np.array([1.0, -2.0, 1.0])
+    hp_a = np.array([1.0, 2.0 * (K * K - 1.0) / a0, (1.0 - K / Q + K * K) / a0])
+    return shelf_b, shelf_a, hp_b, hp_a
+
+
+def loudness_reference(chans, fs):
+    """Integrated loudness (BS.1770-4) and loudness range (EBU Tech 3342) from 100 ms mean-square bins."""
+    from scipy.signal import lfilter
+    sb, sa, hb, ha = kweight_reference(fs)
+    L = int(round(0.1 * fs))
+    nb = len(chans[0]) // L
+    bins = np.zeros(nb)
+    for x in chans:
+        y = lfilter(hb, ha, lfilter(sb, sa, x))
+        bins += (y[: nb * L] ** 2).reshape(nb, L).mean(axis=1)
+    lk = lambda z: np.where(z > 0, -0.691 + 10 * np.log10(np.maximum(z, 1e-300)), -400.0)
+    blocks = np.array([bins[i:i + 4].mean() for i in range(nb - 3)])
+    g1 = blocks[lk(blocks) > -70]
+    rel = lk(g1.mean()) - 10
+    g2 = blocks[(lk(blocks) > -70) & (lk(blocks) > rel)]
+    integ = float(lk(g2.mean()))
+    st = np.array([bins[i:i + 30].mean() for i in range(nb - 29)])
+    s1 = st[lk(st) > -70]
+    rel = lk(s1.mean()) - 20
+    l = np.sort(lk(st[(lk(st) > -70) & (lk(st) > rel)]))
+    pct = lambda p: np.interp(p * (len(l) - 1), np.arange(len(l)), l)
+    return integ, float(pct(0.95) - pct(0.10))
+
+
+def phase_and_bands_reference(xs, ys, fs, n=2048):
+    hop = n // 2
+    N = len(xs[0])
+    T = N // hop + 1
+    w = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(n) / n)
+    pad = n
+    num = den = 0.0
+    K = n // 2 + 1
+    hz = np.arange(K) * fs / n
+    centres = []
+    k = 0
+    while True:
+        c = 25.0 * 2 ** (k / 3)
+        if c * 2 ** (1 / 6) > min(20000.0, fs / 2):
+            break
+        centres.append(c)
+        k += 1
+    centres = np.array(centres)
+    lo, hi = centres * 2 ** (-1 / 6), centres * 2 ** (1 / 6)
+    band_of = np.full(K, -1)
+    for b in range(len(centres)):
+        band_of[(hz >= lo[b]) & (hz < hi[b]) & (band_of < 0)] = b
+    ex = np.zeros(len(centres))
+    ey = np.zeros(len(centres))
+    for x, y in zip(xs, ys):
+        xp = np.concatenate([np.zeros(pad), x, np.zeros(pad)])
+        yp = np.concatenate([np.zeros(pad), y, np.zeros(pad)])
+        for t in range(T):
+            s0 = t * hop - n // 2 + pad
+            X = np.fft.rfft(xp[s0:s0 + n] * w)
+            Y = np.fft.rfft(yp[s0:s0 + n] * w)
+            Px, Py = np.abs(X) ** 2, np.abs(Y) ** 2
+            m = (Px > 1e-6 * Px.max()) & (Py > 0)
+            ww = np.minimum(Px, Py)[m]
+            d = np.angle(Y[m] * np.conj(X[m]))
+            num += np.sum(ww * d * d)
+            den += np.sum(ww)
+            sel = band_of >= 0
+            np.add.at(ex, band_of[sel], Px[sel])
+            np.add.at(ey, band_of[sel], Py[sel])
+    phase = np.degrees(np.sqrt(num / den))
+    judged = (centres >= 40) & (centres <= 16500) & (ex >= 1e-5 * ex.max())
+    db = np.full(len(centres), np.nan)
+    db[judged] = 10 * np.log10(ey[judged] / ex[judged])
+    return phase, centres, db
+
+
 def main():
     exe, work = sys.argv[1], Path(sys.argv[2])
     work.mkdir(parents=True, exist_ok=True)
@@ -495,6 +583,31 @@ def main():
     traj_ref = trajectory_reference(ev, 1000, 25, 60, 0.8)
     err = np.max(np.abs(traj_ref - load(work, "ct_traj.f64")))
     check("continuum_trajectory", err < 1e-12, f"max abs err {err:.2e} over {len(ev)} events")
+
+    # 12) Phase R correction budget
+    kw = load(work, "bud_kw.f64").reshape(3, 2, 5)
+    errs = []
+    for i, f in enumerate((44100.0, 48000.0, 96000.0)):
+        sb, sa, hb, ha = kweight_reference(f)
+        errs.append(np.max(np.abs(kw[i, 0] - np.concatenate([sb, sa[1:]]))))
+        errs.append(np.max(np.abs(kw[i, 1] - np.concatenate([hb, ha[1:]]))))
+    pub = np.array([1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585])
+    e_pub = np.max(np.abs(kw[1, 0] - pub))
+    check("budget_k_weighting", max(errs) < 1e-12 and e_pub < 1e-9,
+          f"44.1/48/96 kHz max err {max(errs):.1e}; 48 kHz shelf vs BS.1770-4 published {e_pub:.1e}")
+    xl, xr, yl, yr = (load(work, f"bud_{n}.f64") for n in ("xl", "xr", "yl", "yr"))
+    out = load(work, "bud_out.f64")
+    ix, rx = loudness_reference([xl, xr], 48000.0)
+    iy, ry = loudness_reference([yl, yr], 48000.0)
+    e = max(abs(ix - out[0]), abs(iy - out[1]), abs(rx - out[2]), abs(ry - out[3]))
+    check("budget_loudness_and_range", e < 1e-9,
+          f"python {ix:.4f}/{iy:.4f} LUFS, LRA {rx:.3f}/{ry:.3f} LU vs C++ {out[0]:.4f}/{out[1]:.4f}, {out[2]:.3f}/{out[3]:.3f}; max err {e:.1e}")
+    ph, hz, db = phase_and_bands_reference([xl, xr], [yl, yr], 48000.0)
+    db_cpp = load(work, "bud_band_db.f64")
+    same_judged = np.array_equal(np.isnan(db), np.isnan(db_cpp))
+    e_db = np.nanmax(np.abs(db - db_cpp)) if same_judged else 1.0
+    check("budget_phase_and_bands", abs(ph - out[4]) < 1e-6 * max(1.0, ph) and same_judged and e_db < 1e-4,
+          f"phase python {ph:.6f} vs C++ {out[4]:.6f} deg; {int(np.sum(~np.isnan(db)))} bands judged, max band err {e_db:.1e} dB (single-precision band store)")
 
     (work / "python_reference_results.json").write_text(json.dumps(
         {"numpy": np.__version__, "results": RESULTS}, indent=2))

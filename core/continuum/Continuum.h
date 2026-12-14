@@ -25,6 +25,7 @@
 // steps, no abrupt mask changes).
 #include "core/audio/AudioBuffer.h"
 #include "core/engine/Engine.h"
+#include "core/budget/CorrectionBudget.h"
 #include "core/preservation/MusicalDna.h"
 #include "core/residual/CounterWave.h"
 
@@ -49,6 +50,8 @@ struct Settings {
     bool allowGenerative = false;     // the air rebuild synthesises new content: never proposed unless allowed
     std::set<std::string> skip;       // slots the user switched off
     dna::Settings dna;                // Musical DNA profile and user overrides
+    budget::Level budget = budget::Level::Normal; // Phase R correction budget (cumulative damage prevention); Off = DNA only
+    std::optional<budget::Limits> budgetLimits;   // custom limits (default: Limits::forLevel(budget))
 };
 
 struct Action {
@@ -94,6 +97,8 @@ struct StageOutcome {
     std::vector<float> frameWeight; // trajectory used, per analysis frame (max over the frame)
     dna::Verdict verdict;           // cumulative result vs the original's DNA after this stage (when judged)
     bool judged = false;
+    budget::StageReport budget;     // cumulative correction budget after this stage (when the budget is on)
+    bool budgetJudged = false;
 };
 
 struct Result {
@@ -102,6 +107,9 @@ struct Result {
     std::vector<StageOutcome> stages;
     dna::Verdict finalVerdict;
     residual::Verification verification;
+    budget::Report finalBudget;               // whole chain against the untouched original (when the budget is on)
+    bool budgetOn = false;
+    std::vector<budget::OverlapFinding> overlaps; // stages that re-worked the same time-frequency information
     bool stopped = false;
     std::string stopReason;
 };
