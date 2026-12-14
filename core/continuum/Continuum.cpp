@@ -101,6 +101,36 @@ bool actionable(const std::string& slot, const DetectedEvent& e, bool deep) {
     return false;
 }
 
+// v1.0.1 tuning (benchmark phase V): inside Continuum the hum slot repairs only a real MAINS hum family. On the
+// full-length lab songs the Hum Null detector built "hum families" out of music: sustained notes whose upper
+// partials sit on a common grid (seed 201: f0 67.6 Hz from lines at 270 / 541 / 1081 Hz; seed 202: f0 60.19 Hz from
+// 241 / 723 / 1204 Hz), plus 20-30 lone "steady tones". Removing them changed a clean lab song by -23 dB and cost up to
+// 3.4 dB SDR. Mains hum always has energy at its fundamental or its 2nd / 3rd harmonic (rectifier buzz), and mains
+// frequency holds within about 0.1 Hz of 50 or 60 Hz. So a hum line is repaired here only when the same channel has
+// a hum line within 1 Hz of 50, 100 or 150 Hz (or 60, 120, 180 Hz) AND the line itself sits within 1.5 Hz of a
+// multiple of that mains frequency. The test uses the measured LINE frequencies, not the family fit (whose last
+// digits differ between compilers' maths libraries). The grouper itself can also differ: on MSVC the lab's 50 / 100 /
+// 150 Hz lines came out as separate "steady tones", so those three mains lines count under either label. Other steady
+// tones and other families stay in the report and can still be removed on purpose with `counterwave_cli hum`; they
+// are just never proposed here.
+bool continuumHumActionable(const DetectedEvent& e, const DetectionResult& d) {
+    const bool family = e.kind == "hum";
+    if (!family && e.kind != "steady-tone") return false;
+    for (double mains : {50.0, 60.0}) {
+        const double h = std::round(e.peakScore / mains);
+        if (h < 1.0 || std::abs(e.peakScore - h * mains) > 1.5) continue;
+        // A line the family grouper did not join (it can differ in the last digits between maths libraries) counts
+        // only when it is itself the mains fundamental or its 2nd / 3rd harmonic.
+        if (!family && (h > 3.0 || std::abs(e.peakScore - h * mains) > 1.0)) continue;
+        for (const auto& m : d.events) {
+            if ((m.kind != "hum" && m.kind != "steady-tone") || m.channel != e.channel) continue;
+            for (int k = 1; k <= 3; ++k)
+                if (std::abs(m.peakScore - k * mains) <= 1.0) return true;
+        }
+    }
+    return false;
+}
+
 clean::ChainSettings spectralSettings(bool deep) {
     auto s = clean::presetSettings(deep ? clean::Preset::DeepClean : clean::Preset::GentleClean);
     for (bool& b : s.enableStage) b = false;
@@ -175,8 +205,11 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
     r.detection = eng->detect(y);
     r.approved.engineId = r.detection.engineId;
     r.approved.diagnostics = r.detection.diagnostics;
-    for (const auto& e : r.detection.events)
-        if (actionable(id, e, s.deepSpectral)) r.approved.events.push_back(e);
+    for (const auto& e : r.detection.events) {
+        if (!actionable(id, e, s.deepSpectral)) continue;
+        if (id == "hum" && !continuumHumActionable(e, r.detection)) continue;
+        r.approved.events.push_back(e);
+    }
     return r;
 }
 

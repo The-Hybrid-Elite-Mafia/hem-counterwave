@@ -270,7 +270,142 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t 
     return g;
 }
 
-Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n, double strength, double thresholdDb, StageStats* st) {
+namespace {
+
+// v1.1.1 budget self-limit for the sibilance stage. The cut field g (only bins in [a, b) differ from 1) is scaled in dB
+// (g -> g^s, 0 <= s <= 1) so that, measured on the channel-linked magnitude:
+//   - in every 4 s phrase window, no 1/3-octave band between 4 and 16.5 kHz loses more than phraseLimitDb, and
+//   - over the whole song, no such band loses more than songLimitDb and the top end (all of 4-16.5 kHz) loses no
+//     more than songLimitDb.
+// Burst credit: the part of each cut bin that stands more than thresholdDb above that bin's usual level (mean dB over
+// +-64 frames) is the sibilant burst itself. Up to burstCreditDb of extra loss is allowed when that much of the band's
+// energy is burst, so a song that really is full of harsh "s" sounds can still be taken down (Deep Clean, 2 dB),
+// while Gentle Clean (0 dB) never turns any top-end band down by more than the limits, whatever it finds.
+// Each phrase gets its own scale first (a sibilant-heavy line is tamed less, the rest of the song is not touched),
+// then one whole-song scale is applied on top. The limits sit under the Correction Budget's normal limits
+// (band 1 dB, band per phrase 3 dB, top end 1 dB, balance 0.75 dB), so the stage stays inside them on its own.
+// A limit of 0 or less switches that check off.
+void limitSibilanceToBudget(Field& g, const Field& mag, double fs, std::size_t n, std::size_t a, std::size_t b, double thresholdDb,
+                            double songLimitDb, double phraseLimitDb, double burstCreditDb) {
+    if (mag.frames == 0 || b <= a) return;
+    const std::size_t K = mag.bins;
+    // 1/3-octave bands (same centres as the Correction Budget: 25 Hz x 2^(k/3)) from 4 kHz up to 16.5 kHz.
+    std::vector<int> band(K, -1);
+    int nb = 0;
+    for (int k = 0;; ++k) {
+        const double c = 25.0 * std::pow(2.0, k / 3.0);
+        if (c > 16500.0 || c * std::pow(2.0, 1.0 / 6.0) > 0.5 * fs) break;
+        if (c < 4000.0) continue;
+        const double lo = c * std::pow(2.0, -1.0 / 6.0), hi = c * std::pow(2.0, 1.0 / 6.0);
+        for (std::size_t i = 0; i < K; ++i) {
+            const double hz = static_cast<double>(i) * fs / static_cast<double>(n);
+            if (hz >= lo && hz < hi) band[i] = nb;
+        }
+        ++nb;
+    }
+    if (nb == 0) return;
+    const std::size_t B = static_cast<std::size_t>(nb);
+    const double hopSec = static_cast<double>(n / 4) / fs;
+    const std::size_t framesPerPhrase = std::max<std::size_t>(1, static_cast<std::size_t>(std::llround(4.0 / hopSec)));
+    std::vector<double> scale(mag.frames, 1.0);
+    // Power of each cut bin that stands more than thresholdDb above its usual level (the burst itself).
+    std::vector<float> burst(mag.frames * (b - a), 0.0f);
+    {
+        std::vector<double> pre(mag.frames + 1);
+        const double thr = std::pow(10.0, std::max(0.0, thresholdDb) / 10.0);
+        for (std::size_t k = a; k < b; ++k) {
+            pre[0] = 0.0;
+            for (std::size_t f = 0; f < mag.frames; ++f) pre[f + 1] = pre[f] + 20.0 * std::log10(mag.at(f, k) + kEps);
+            for (std::size_t f = 0; f < mag.frames; ++f) {
+                if (!(g.at(f, k) < 1.0)) continue;
+                const std::size_t lo = f >= 64 ? f - 64 : 0, hi = std::min(mag.frames, f + 65);
+                const double usualPow = std::pow(10.0, (pre[hi] - pre[lo]) / static_cast<double>(hi - lo) / 10.0);
+                const double m2 = mag.at(f, k) * mag.at(f, k);
+                burst[f * (b - a) + (k - a)] = static_cast<float>(std::max(0.0, m2 - usualPow * thr));
+            }
+        }
+    }
+
+    // Band energies (before, after at scale s) over frames [f0, f1), with each frame's own scale times s.
+    std::vector<double> ex(B + 1), ey(B + 1), eb(B + 1);
+    auto energies = [&](std::size_t f0, std::size_t f1, double s) {
+        std::fill(ex.begin(), ex.end(), 0.0);
+        std::fill(ey.begin(), ey.end(), 0.0);
+        std::fill(eb.begin(), eb.end(), 0.0);
+        for (std::size_t f = f0; f < f1; ++f)
+            for (std::size_t k = 0; k < K; ++k) {
+                if (band[k] < 0) continue;
+                const double m2 = mag.at(f, k) * mag.at(f, k);
+                const double gv = g.at(f, k);
+                const double gs = gv < 1.0 ? std::pow(gv, scale[f] * s) : 1.0;
+                const double bp = k >= a && k < b ? static_cast<double>(burst[f * (b - a) + (k - a)]) : 0.0;
+                ex[static_cast<std::size_t>(band[k])] += m2;
+                ey[static_cast<std::size_t>(band[k])] += m2 * gs * gs;
+                eb[static_cast<std::size_t>(band[k])] += bp;
+                ex[B] += m2;
+                ey[B] += m2 * gs * gs;
+                eb[B] += bp;
+            }
+    };
+    // Worst loss (dB) below the band level without its bursts, over bands whose energy is at least 1e-5 of the strongest
+    // band, plus the whole 4-16.5 kHz top end.
+    auto lossOf = [&](std::size_t i) {
+        const double full = 10.0 * std::log10(ex[i] / std::max(ey[i], 1e-300));
+        const double base = ex[i] - eb[i];
+        const double credit = base > 0.0 ? 10.0 * std::log10(ex[i] / base) : 1e9;
+        return full - std::min(credit, burstCreditDb);
+    };
+    auto worstLoss = [&](bool withTop) {
+        double mx = 0.0, w = 0.0;
+        for (std::size_t i = 0; i < B; ++i) mx = std::max(mx, ex[i]);
+        for (std::size_t i = 0; i < B; ++i)
+            if (ex[i] > 1e-5 * mx && ex[i] > 0.0) w = std::max(w, lossOf(i));
+        if (withTop && ex[B] > 0.0) w = std::max(w, lossOf(B));
+        return w;
+    };
+    // Largest s in [0, 1] with worstLoss <= limit (loss grows with s).
+    auto solve = [&](std::size_t f0, std::size_t f1, double limit, bool withTop) {
+        energies(f0, f1, 1.0);
+        if (worstLoss(withTop) <= limit) return 1.0;
+        double lo = 0.0, hi = 1.0;
+        for (int it = 0; it < 18; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            energies(f0, f1, mid);
+            (worstLoss(withTop) <= limit ? lo : hi) = mid;
+        }
+        return lo;
+    };
+    // Only frames that were cut matter; skip phrases with no cut.
+    std::vector<unsigned char> cutFrame(mag.frames, 0);
+    for (std::size_t f = 0; f < mag.frames; ++f)
+        for (std::size_t k = a; k < b; ++k)
+            if (g.at(f, k) < 1.0) { cutFrame[f] = 1; break; }
+    if (phraseLimitDb > 0.0)
+        for (std::size_t f0 = 0; f0 < mag.frames; f0 += framesPerPhrase) {
+            const std::size_t f1 = std::min(mag.frames, f0 + framesPerPhrase);
+            bool any = false;
+            for (std::size_t f = f0; f < f1 && !any; ++f) any = cutFrame[f] != 0;
+            if (!any) continue;
+            const double s = solve(f0, f1, phraseLimitDb, false);
+            for (std::size_t f = f0; f < f1; ++f) scale[f] = s;
+        }
+    double sAll = 1.0;
+    if (songLimitDb > 0.0) sAll = solve(0, mag.frames, songLimitDb, true);
+    for (std::size_t f = 0; f < mag.frames; ++f) {
+        if (!cutFrame[f]) continue;
+        const double s = scale[f] * sAll;
+        if (s >= 1.0) continue;
+        for (std::size_t k = a; k < b; ++k) {
+            const double gv = g.at(f, k);
+            if (gv < 1.0) g.at(f, k) = s > 0.0 ? std::pow(gv, s) : 1.0;
+        }
+    }
+}
+
+} // namespace
+
+Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n, double strength, double thresholdDb, StageStats* st,
+                     double ratio, double maxCutDb, bool shaped, double songLimitDb, double phraseLimitDb, double burstCreditDb) {
     Field g(mag.frames, mag.bins, 1.0);
     const std::size_t a = hzToBin(4000.0, fs, n, mag.bins), b = hzToBin(13000.0, fs, n, mag.bins);
     const std::size_t v0 = hzToBin(150.0, fs, n, mag.bins), v1 = hzToBin(1000.0, fs, n, mag.bins);
@@ -314,7 +449,7 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
             if (vlev[i] < vMax - 40.0) vNear = std::min(vNear, 0.0);
         const bool isVoicedNearby = vNear > 0.7;
         const double excess = edb[f] - med - thresholdDb;
-        if (excess > 0.0 && harm[f] < 0.4 && isVoicedNearby) cut[f] = strength * std::min(12.0, excess);
+        if (excess > 0.0 && harm[f] < 0.4 && isVoicedNearby) cut[f] = strength * std::min(maxCutDb, ratio * excess);
     }
     // A sibilant is held for at least ~50 ms (5 frames). Shorter bursts are the noisy attack of a pluck, a pick or a
     // hi-hat and are left alone. So is a burst that starts within +-3 frames of a broadband attack (attackOnsets: a
@@ -349,14 +484,35 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
         prev = std::max(target, prev * 0.8);
         sm[f] = prev;
     }
+    // Shaped cut: each bin's usual level = mean dB over +-64 frames (prefix sums per bin, O(frames x bins)).
+    std::vector<double> usual;
+    if (shaped) {
+        const std::size_t nb = b - a;
+        usual.assign(mag.frames * nb, 0.0);
+        std::vector<double> pre(mag.frames + 1);
+        for (std::size_t k = a; k < b; ++k) {
+            pre[0] = 0.0;
+            for (std::size_t f = 0; f < mag.frames; ++f) pre[f + 1] = pre[f] + 20.0 * std::log10(mag.at(f, k) + kEps);
+            for (std::size_t f = 0; f < mag.frames; ++f) {
+                const std::size_t lo = f >= 64 ? f - 64 : 0, hi = std::min(mag.frames, f + 65);
+                usual[f * nb + (k - a)] = (pre[hi] - pre[lo]) / static_cast<double>(hi - lo);
+            }
+        }
+    }
     for (std::size_t f = 0; f < mag.frames; ++f) {
         if (sm[f] <= 0.0) continue;
         for (std::size_t k = a; k < b; ++k) {
             const double hz = static_cast<double>(k) * fs / static_cast<double>(n);
             const double taper = ramp(hz, 4000.0, 4500.0) * (1.0 - ramp(hz, 12000.0, 13000.0));
-            g.at(f, k) = dbToLin(-sm[f] * taper);
+            double c = sm[f];
+            if (shaped) {
+                const double above = 20.0 * std::log10(mag.at(f, k) + kEps) - usual[f * (b - a) + (k - a)];
+                c = std::min(c, std::max(0.0, above));
+            }
+            g.at(f, k) = dbToLin(-c * taper);
         }
     }
+    limitSibilanceToBudget(g, mag, fs, n, a, b, thresholdDb, songLimitDb, phraseLimitDb, std::max(0.0, burstCreditDb));
     fillStats(g, a, b, st);
     return g;
 }

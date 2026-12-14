@@ -66,9 +66,21 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double sampleRate, std:
 // loudest low-mid level in the file). Events shorter than ~50 ms, without a ~40 ms plateau within 6 dB of their peak
 // (a hat tick peaks and decays at once), or starting within ~30 ms of a broadband attack
 // (150 Hz-4 kHz up 3 dB, or 1-3.5 kHz up 6 dB: a pluck, a drum, a clap), are left alone, and a hit landing inside a
-// sibilant keeps its attack (no cut from ~20 ms before to ~45 ms after it). Reduction = excess, max 12 dB, scaled by strength, with a smooth 4-4.5/12-13 kHz taper.
+// sibilant keeps its attack (no cut from ~20 ms before to ~45 ms after it).
+// Reduction (v1.0.1 tuning): ratio x excess, at most maxCutDb, scaled by strength, with a smooth 4-4.5/12-13 kHz taper,
+// and SHAPED per bin: a bin is cut only by as much as it stands above its own usual level (mean dB over +-64 frames),
+// so the steady top end around a sibilant (hats, cymbal wash, air) keeps its level and only the burst itself is
+// tamed. Before v1.0.1 the whole 4-13 kHz band was cut by the full excess (up to 12 dB), which turned the top end of
+// Fingertips down by 0.7 dB (Gentle) / 1.0 dB (Deep) and a 10 kHz band by up to 1.6 dB.
+// Budget self-limit (v1.1.1): the finished cut is scaled down (in dB) until no 1/3-octave band from 4 to 16.5 kHz loses
+// more than phraseLimitDb in any 4 s phrase window, and no band, nor the 4-16.5 kHz top end as a whole, loses more
+// than songLimitDb over the whole song. Up to burstCreditDb of extra loss is allowed when that much of a band's energy
+// is the bursts themselves (the part of each cut bin more than thresholdDb above its usual level), so a really sibilant
+// song can still be fixed. A limit of 0 or less switches that check off.
+// ratio = 1, maxCutDb = 12, shaped = false and both limits 0 reproduce the pre-v1.0.1 behaviour exactly.
 Field sibilanceGains(const Field& mag, const Hpss& hp, double sampleRate, std::size_t fftSize, double strength, double thresholdDb,
-                     StageStats* st = nullptr);
+                     StageStats* st = nullptr, double ratio = 1.0, double maxCutDb = 12.0, bool shaped = false,
+                     double songLimitDb = 0.0, double phraseLimitDb = 0.0, double burstCreditDb = 0.0);
 
 // Stage 4. Between 2 and 12 kHz, a spectral peak that stands thresholdDb above every other peak within +-1/3 octave each side
 // and 15 dB above the local median is flagged. Only a bin (+-1 bin) flagged in at least half of the surrounding

@@ -30,6 +30,12 @@ struct ChainSettings {
     double strength = 0.6;               // 0..1, master strength for stages 1-4 (0 = exact bypass)
     double stageScale[3] = {0.85, 1.0, 1.0}; // per-stage share of the master strength for stages 2, 3, 4
     double sibilanceThresholdDb = 6.0;   // band level above its running median before sibilance control acts
+    double sibilanceRatio = 0.5;         // v1.0.1: cut = ratio x excess (was 1)
+    double sibilanceMaxCutDb = 6.0;      // v1.0.1: largest cut (was 12 dB)
+    bool sibilanceShaped = true;         // v1.0.1: cut each bin only by as much as it stands above its usual level
+    double sibilanceSongLimitDb = 0.6;   // v1.1.1: largest whole-song loss of any 4-16.5 kHz band / the top end (0 = off)
+    double sibilancePhraseLimitDb = 2.4; // v1.1.1: largest loss of any 4-16.5 kHz band in a 4 s phrase (0 = off)
+    double sibilanceBurstCreditDb = 0.0; // v1.1.1: extra loss allowed when the band really is full of sibilant bursts
     double resonanceThresholdDb = 8.0;   // how far a peak must stand above its neighbours to count as ringing
     double declickK = 12.0;              // repair only clicks whose detector peak reaches this (robust-sigma multiples);
                                          // detection and roll protection always run at the analysis default 8

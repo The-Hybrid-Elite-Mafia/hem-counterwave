@@ -137,7 +137,10 @@ TEST(chain_stage3_tames_sibilance_and_spares_hihats) {
         const double red = db(eb / ea);
         const double outside = db(outsideChange / outsideRef);
         INFO("%-12s sibilance burst error reduced by %.1f dB; change outside bursts %.1f dB re voice", clean::presetSettings(p).presetName.c_str(), red, outside);
-        CHECK(red > 2.0);
+        // v1.1.1: Gentle Clean never turns a top-end band of the clip down by more than 0.6 dB (whole clip) / 2.4 dB
+        // (4 s phrase), so on this clip, where the bursts ARE most of the top end, it only takes the edge off. Deep
+        // Clean may use up to 2 dB of burst credit and must still clearly tame them.
+        CHECK(red > (p == clean::Preset::GentleClean ? 0.3 : 2.0));
         CHECK(outside < -30.0);
     }
     // Hi-hats alone (no voice): the consonant-aware gate must not treat them as sibilance.
