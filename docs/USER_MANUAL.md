@@ -1,0 +1,115 @@
+# HEM CounterWave — User Manual
+
+HEM CounterWave (Omega Continuum) restores finished songs, especially AI-generated (Suno) songs and their stems:
+clicks, pops, crackle, thumps, clipping, hiss, high-frequency fizz, hum and whine, "watery" held notes, stereo
+problems, shimmer / haze and harsh sibilance. It runs **completely offline**: nothing is uploaded, nothing is
+downloaded, and your original files are never changed.
+
+## 1. Installing
+
+**Installer (recommended).** Run `HEM_CounterWave_<version>_Setup_x64.exe`. It installs for your Windows user only
+(no administrator password), into `%LOCALAPPDATA%\Programs\HEM CounterWave`, and adds:
+* a Start menu entry **HEM CounterWave Studio** (and this manual),
+* optionally a desktop shortcut,
+* optionally **Open with → HEM CounterWave Studio** for WAV, FLAC and MP3 files (your normal player stays the default).
+
+Windows SmartScreen may warn that the publisher is unknown (the program is not code-signed yet): choose
+**More info → Run anyway**. To remove it: Windows Settings → Apps → HEM CounterWave → Uninstall. The uninstaller
+removes only the program; songs and results you saved stay where they are.
+
+**Portable zip.** Unzip `HEM_CounterWave_<version>_windows_x64.zip` anywhere and run `HEM_CounterWave_Studio.exe`.
+Nothing needs installing; the Visual C++ runtime is built in.
+
+Needs Windows 10 or 11 (64-bit) and an OpenGL 3 graphics driver. Plan on about 4 GB of free memory for a 4-minute
+song (more for stem folders).
+
+## 2. The restoration workspace (main screen)
+
+The window opens on the restoration workspace. **Nothing is processed when you open a song** (zero state).
+
+1. **IMPORT** a song (WAV, FLAC or MP3), or drop it on the window.
+2. **ANALYZE** scans the whole song with every engine. A 4-minute song takes a few minutes. The song is not changed.
+   The **ARTIFACT MAP** (amber: where defects were found), **MUSICAL PROTECTION** (what must be kept) and
+   **CONFIDENCE** lanes fill in, and the **RESTORATION PLAN** lists every proposed repair.
+3. Choose what to fix, any of three ways:
+   * tick plan lines, or press **APPROVE ALL**;
+   * describe what you hear in the **DIAGNOSTIC ASSISTANT** ("the cymbals sound fake", "there is clicking") and press
+     **ASK**, then **APPLY SUGGESTION**;
+   * set modules by hand in the **RESTORATION ENGINE RACK** (power button + strength slider). Modules marked
+     **NOT BUILT** have no engine yet and cannot be switched on.
+   The **HEM CONTINUUM** knob is the master strength. The **MUSICAL DNA PROTECTION** switches keep vocals, drums,
+   instruments, dynamics, stereo image and intentional effects from being damaged.
+4. **RESTORE**. Every stage is checked against the song's Musical DNA and a correction budget; a stage that would
+   harm the music is backed off or rejected, and the report says so.
+5. Compare: **MONITOR A ORIGINAL / B RESTORED / Δ DIFFERENCE** (keys **1 / 2 / 3**; switching keeps the same spot).
+   **S** on a rack module plays only what that module changed. **UNDO / REDO** step through the last 3 restores.
+6. **VALIDATE** measures the restored song against the original. **EXPORT** writes `<song>_RESTORED.wav`,
+   `<song>_DIFFERENCE.wav` and the reports next to the song.
+
+Keys: **Space** play/pause, **1/2/3** A/B/Δ, **Home** start, **L** loop, **←/→** jump 5 seconds (the ⏮ / ⏭ buttons jump to the previous / next detected defect),
+**Ctrl+Z / Ctrl+Y** undo/redo. Shift-drag on the waveform to set a loop.
+
+Tabs under the analysis view: **ANALYSIS** (lanes, spectrogram, maps), **SPECTRAL SURGERY** (spectrogram views),
+**WAVEFORM**, **STEM VIEW**, **COMPETITION LAB** (how each engine scored on test material with a known clean
+original), **LISTENING LAB** (blind tests, section 4) and **REPORTS** (plan, result, validation, assistant, versions).
+
+The **DIFFERENCE** file is exactly what was removed. It usually sounds like "robot / dial-up" noise with no words;
+that is normal and shows that the music itself was left alone.
+
+## 3. Quick Clean, stems and AI Rebuild
+
+**QUICK CLEAN** (top right) opens the one-click screen: press RENDER on **Gentle Clean** or **Deep Clean**, switch
+BEFORE / GENTLE / DEEP / what each removed with keys 1-5, then SAVE FILES. **RESTORATION WORKSPACE** goes back.
+
+**Stem folders.** Drop a folder of separated stems (for example the 12-13 Suno stems of one song) on the window.
+Every stem is cleaned, then the song is rebuilt from the original mix minus what was removed (Suno stems do not add
+up exactly to the mix, so the mix is never rebuilt from the stems alone).
+
+**AI Rebuild (optional, off by default).** Neural models re-render vocals, guitar, strings, keys and synths stem by
+stem. They are not included (about 4.3 GB). Copy the `.onnx` model files into the `AI_PACK` folder next to the
+program, open a stem folder and switch AI REBUILD on. It is slow (minutes per stem) and fully offline. The models
+were trained on a non-commercial dataset: check their licence before selling music processed with them.
+
+## 4. Listening Lab (blind tests)
+
+The LISTENING LAB tab runs a blind test for you:
+* **ABX** — can you hear any difference? Listen to A, B and X, then say whether X is A or B.
+* **PREFERENCE** — which of two versions sounds better (or no difference)? You can type what you heard.
+* **MUSHRA** — rate every version 0-100 against the original. A hidden copy of the original and a dull 3.5 kHz
+  "anchor" are mixed in to check the listening.
+
+Versions are played at the same loudness and from the same spot; labels stay hidden until the end and answers cannot
+be changed. **SAVE RESULTS** writes `<song>_LISTENING_*.json / .csv / .txt` next to the song. A Suno song has no
+clean original, so a result means "audible" or "preferred", not "closer to the original recording".
+
+## 5. Drag-and-drop tools (no typing)
+
+In the program folder:
+* `GENTLE_CLEAN.bat`, `DEEP_CLEAN.bat` — drag a WAV on it; cleaned song, DIFFERENCE and report appear next to it.
+* `CONTINUUM_RESTORE.bat` — full HEM Continuum restore into `<song>_CONTINUUM`.
+* `STEMS_GENTLE_CLEAN.bat`, `STEMS_DEEP_CLEAN.bat` — drag a stem folder on it.
+* `BENCHMARK.bat` — drag songs on it (or double-click) to benchmark Gentle, Deep and Continuum on lab songs with a
+  known clean original plus your songs. Takes 1-2 hours; writes `CounterWave_Benchmark\BENCHMARK_REPORT.md`.
+
+`counterwave_cli.exe` does everything from a command prompt; run it without arguments for the full list.
+
+## 6. What it does not do (yet)
+
+* Rack modules marked NOT BUILT (vocal reconstruction, spectral drawing, gap recovery, codec recovery and others)
+  have no engine.
+* No ASIO driver or live input processing; playback uses the Windows audio system.
+* No project save/load: export the files you want to keep.
+* Engines are tuned on test material and a handful of real songs. Results on your songs are measured and reported,
+  never promised; listen to the DIFFERENCE file and use the Listening Lab.
+
+## 7. Troubleshooting
+
+* **The window does not open / is black:** update the graphics driver (OpenGL 3 needed).
+* **No sound:** check the Windows default playback device; the program follows it.
+* **The program stops or Windows becomes very slow on long songs or stem folders:** memory is short. Close other
+  programs; a 12-stem folder needed about 11 GB in testing (roughly 1 GB per stem).
+* **The AI REBUILD card says the AI pack or a model is missing:** copy the `.onnx` files into `AI_PACK` next to the
+  program; `counterwave_cli ai-check` lists what it found.
+
+© 2026 Steven Reliford / The Hybrid Elite Mafia. All rights reserved. Third-party licences: `LICENSES\` and
+`THIRD_PARTY_NOTICES.md`.

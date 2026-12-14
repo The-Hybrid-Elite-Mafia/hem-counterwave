@@ -10,6 +10,7 @@
 //
 // Every control drives RestorationModel / PlaybackEngine state; every number shown is measured. Rack modules
 // without an engine say NOT BUILT and cannot be switched on.
+#include "apps/studio/ListeningLabModel.h"
 #include "apps/studio/PlaybackEngine.h"
 #include "apps/studio/Platform.h"
 #include "apps/studio/RestorationModel.h"
@@ -42,7 +43,7 @@ inline constexpr int kWorkspaceTabs = 7;
 
 class RestorationView {
 public:
-    RestorationView(StudioSession& session, PlaybackEngine& engine, RestorationModel& model);
+    RestorationView(StudioSession& session, PlaybackEngine& engine, RestorationModel& model, ListeningLabModel& listening);
     ~RestorationView();
     RestorationView(const RestorationView&) = delete;
     RestorationView& operator=(const RestorationView&) = delete;
@@ -101,6 +102,7 @@ private:
     StudioSession& session_;
     PlaybackEngine& engine_;
     RestorationModel& model_;
+    ListeningLabModel& lab_;
     ViewFonts f_;
     float s_ = 1.0f;
     ViewActions actions_;
@@ -126,6 +128,16 @@ private:
     // spectrogram textures (OpenGL names), rebuilt when the model's spectrum serial changes
     unsigned tex_[3] = {0, 0, 0};
     std::uint64_t texSerial_[3] = {~0ull, ~0ull, ~0ull};
+
+    // listening lab setup / answers
+    int labKind_ = 0;                // 0 ABX, 1 preference, 2 MUSHRA
+    bool labUse_[5] = {true, true, false, false, false}; // original, restored, gentle, deep, anchor
+    bool labLoop_ = false;
+    int labRepeats_ = 4;
+    char labListener_[64] = "listener";
+    char labNote_[256] = {0};
+    std::vector<float> labScores_;
+    int labScoresTrial_ = -1;
 
     platform::ResourceSampler sampler_;
     platform::ResourceUsage usage_;

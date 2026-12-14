@@ -41,13 +41,22 @@ enum class Source : int {
     Restored = 5,      // the restoration workspace's result (Continuum)
     RestoredDifference = 6, // original - restored (what the restoration removed or added)
     Solo = 7,          // one module's own residual (what that stage alone changed), with the listen boost
+    Listen0 = 8,       // listening lab: blind stimuli. Each plays one slot with its own level-matching gain
+    Listen1 = 9,       // (setListenSource), so the listener cannot tell them apart by label or level.
+    Listen2 = 10,
+    Listen3 = 11,
+    Listen4 = 12,
+    Listen5 = 13,
 };
-constexpr int kSourceCount = 8;
+constexpr int kSourceCount = 14;
+constexpr int kListenSources = 6;
+inline Source listenSource(int i) noexcept { return static_cast<Source>(static_cast<int>(Source::Listen0) + i); }
 const char* sourceLabel(Source s) noexcept;
 
-// Track slots: 0 = original, 1 = gentle, 2 = deep, 3 = restored (restoration workspace), 4 = solo (one stage's residual).
-enum class Slot : int { Original = 0, Gentle = 1, Deep = 2, Restored = 3, Solo = 4 };
-constexpr int kSlotCount = 5;
+// Track slots: 0 = original, 1 = gentle, 2 = deep, 3 = restored (restoration workspace), 4 = solo (one stage's residual),
+// 5 = anchor (listening lab: low-pass anchor of the original).
+enum class Slot : int { Original = 0, Gentle = 1, Deep = 2, Restored = 3, Solo = 4, Anchor = 5 };
+constexpr int kSlotCount = 6;
 
 struct MeterSnapshot {
     float peak[2] = {0.f, 0.f};   // linear peak of the last block per output channel
@@ -76,6 +85,8 @@ public:
     void setRemovedBoostDb(double db) noexcept;   // listen boost for the "removed" sources only, default 0 dB
     void setInputGainDb(double db) noexcept;      // level of the BEFORE source only, default 0 dB (unity, bit-exact)
     void setOutputGainDb(double db) noexcept;     // level of every other source, default 0 dB (unity, bit-exact)
+    // Listening lab: blind source i (0..kListenSources-1) plays 'slot' at 'gainDb' (times the output gain).
+    void setListenSource(int i, Slot slot, double gainDb) noexcept;
     void setLoop(bool enabled, double startSeconds, double endSeconds) noexcept;
     double positionSeconds() const noexcept;
     double durationSeconds() const noexcept;
@@ -97,7 +108,10 @@ private:
 
     // One output sample of a source at a frame, for output channel oc (mapped to a track channel).
     float sourceSample(Source s, std::size_t frame, int trackCh, const Track* const* t) const noexcept;
-    static bool sourceReady(Source s, const Track* const* t) noexcept;
+    // ls: the listen-source slots in force (the audio thread takes them once per block, so a GUI change can never
+    // make it read a slot it did not check).
+    static bool sourceReady(Source s, const Track* const* t, const int* ls) noexcept;
+    static int slotOf(Source s, const int* ls) noexcept; // the track slot a source reads besides the original (0 = only the original)
     void publishMeters(const float* out, std::uint32_t frames, int outChannels) noexcept;
 
     std::atomic<const Track*> slots_[kSlotCount];
@@ -110,6 +124,10 @@ private:
     std::atomic<float> removedGain_{1.0f};
     std::atomic<float> inputGain_{1.0f};
     std::atomic<float> outputGain_{1.0f};
+    std::atomic<int> listenSlot_[kListenSources];
+    std::atomic<float> listenGain_[kListenSources];
+    int blockListenSlot_[kListenSources] = {};      // audio thread: taken once per block
+    float blockListenGain_[kListenSources] = {};
     std::atomic<bool> loopOn_{false};
     std::atomic<std::int64_t> loopStart_{0}, loopEnd_{0};
     std::atomic<int> fadeLen_{480};

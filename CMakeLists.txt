@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(HEMCounterWave VERSION 0.14.0 LANGUAGES CXX)
+project(HEMCounterWave VERSION 1.0.0 LANGUAGES CXX)
 
 # HEM CounterWave — Omega Continuum
 # Phase F/G/H foundation build. No third-party dependencies are required for
@@ -65,6 +65,8 @@ add_library(cw_core STATIC
   engines/declick/GapArbiter.cpp
   engines/declick/OutlierDetectors.cpp
   core/competition/Competition.cpp
+  core/benchmark/Benchmark.cpp
+  core/listening/ListeningTest.cpp
   core/residual/CounterWave.cpp
   core/preservation/MusicalDna.cpp
   engines/clean/CleanStages.cpp
@@ -169,6 +171,12 @@ if(CW_BUILD_STUDIO)
     GIT_TAG 3.4
     GIT_SHALLOW TRUE)
   FetchContent_MakeAvailable(cw_miniaudio cw_imgui cw_glfw)
+  # licence texts of everything compiled into the studio, shipped next to the programs (Phase Y)
+  file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/LICENSES)
+  file(COPY_FILE ${cw_miniaudio_SOURCE_DIR}/LICENSE ${CMAKE_BINARY_DIR}/LICENSES/miniaudio_LICENSE.txt ONLY_IF_DIFFERENT)
+  file(COPY_FILE ${cw_imgui_SOURCE_DIR}/LICENSE.txt ${CMAKE_BINARY_DIR}/LICENSES/DearImGui_LICENSE.txt ONLY_IF_DIFFERENT)
+  file(COPY_FILE ${cw_glfw_SOURCE_DIR}/LICENSE.md ${CMAKE_BINARY_DIR}/LICENSES/GLFW_LICENSE.txt ONLY_IF_DIFFERENT)
+  file(COPY_FILE ${CMAKE_CURRENT_SOURCE_DIR}/docs/licenses/Apache-2.0.txt ${CMAKE_BINARY_DIR}/LICENSES/Roboto_font_Apache-2.0.txt ONLY_IF_DIFFERENT)
   # third-party code: build quietly, our own warning set is for our code
   if(MSVC)
     target_compile_options(glfw PRIVATE /w)
@@ -196,6 +204,7 @@ if(CW_BUILD_STUDIO)
     apps/studio/Media.cpp
     apps/studio/RestorationModel.cpp
     apps/studio/SpectrumImage.cpp
+    apps/studio/ListeningLabModel.cpp
   )
   target_link_libraries(cw_studio PUBLIC cw_core cw_miniaudio)
 
@@ -223,12 +232,20 @@ if(CW_BUILD_STUDIO)
     DEPENDS ${IMGUI_DIR}/misc/fonts/Roboto-Medium.ttf ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedFile.cmake
     VERBATIM)
 
+  set(CW_STUDIO_RESOURCES "")
+  if(WIN32)
+    # icon + version information (Explorer, taskbar, installer shortcuts)
+    file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets/hem_counterwave.ico" CW_ICON_PATH)
+    configure_file(apps/studio/StudioApp.rc.in ${CMAKE_CURRENT_BINARY_DIR}/generated/StudioApp.rc @ONLY)
+    set(CW_STUDIO_RESOURCES ${CMAKE_CURRENT_BINARY_DIR}/generated/StudioApp.rc)
+  endif()
   add_executable(HEM_CounterWave_Studio WIN32
     apps/studio/StudioApp.cpp
     apps/studio/RestorationView.cpp
     apps/studio/HemTheme.cpp
     apps/studio/Platform.cpp
-    ${CW_FONT_CPP})
+    ${CW_FONT_CPP}
+    ${CW_STUDIO_RESOURCES})
   target_link_libraries(HEM_CounterWave_Studio PRIVATE cw_studio cw_imgui)
   if(MSVC)
     target_link_options(HEM_CounterWave_Studio PRIVATE /ENTRY:mainCRTStartup)
@@ -262,6 +279,9 @@ add_executable(counterwave_tests
   tests/integration/test_continuum.cpp
   tests/integration/test_budget.cpp
   tests/integration/test_validation.cpp
+  tests/integration/test_benchmark.cpp
+  tests/integration/test_listening.cpp
+  tests/integration/test_robustness.cpp
   tests/integration/test_diagnostics.cpp
 )
 target_link_libraries(counterwave_tests PRIVATE cw_core)
@@ -283,6 +303,7 @@ if(CW_BUILD_STUDIO)
     tests/studio/test_media.cpp
     tests/studio/test_restoration_model.cpp
     tests/studio/test_spectrum_image.cpp
+    tests/studio/test_listening_lab.cpp
   )
   target_link_libraries(studio_tests PRIVATE cw_studio)
   target_compile_definitions(studio_tests PRIVATE CW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
