@@ -517,6 +517,39 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
     return g;
 }
 
+namespace {
+// v1.2.0: true when spectral peak k is a partial of a harmonic series - a sung or played note, not a ringing
+// resonance. For every way of reading k as harmonic h (1..8) of a fundamental at or above bin h0, at least 3 OTHER
+// harmonics (1..12), including both neighbouring harmonics h-1 and h+1, must show a clear peak within +-0.6% (at least
+// +-1 bin): a local maximum no more than 24 dB below peak k that stands at least 8 dB above the spectrum 4 bins either side. A resonance (room mode, codec ring, filter
+// whistle) is a lone line with no such family; in a dense mix, chance ripples are not clear peaks.
+bool harmonicMember(const std::vector<double>& sdb, std::size_t k, std::size_t h0, std::size_t top) {
+    const std::size_t B = std::min(sdb.size() - 2, top);
+    auto clearPeakNear = [&](double c) {
+        const std::size_t tol = std::max<std::size_t>(1, static_cast<std::size_t>(0.006 * c));
+        if (c + static_cast<double>(tol) + 4.0 >= static_cast<double>(B) || c - static_cast<double>(tol) < 4.0) return false;
+        const std::size_t a = static_cast<std::size_t>(c) - tol, b = static_cast<std::size_t>(c) + tol;
+        for (std::size_t q = a; q <= b; ++q)
+            if (sdb[q] >= sdb[q - 1] && sdb[q] >= sdb[q + 1] && sdb[q] > sdb[k] - 24.0 && sdb[q] - std::max(sdb[q - 4], sdb[q + 4]) >= 8.0)
+                return true;
+        return false;
+    };
+    for (int h = 1; h <= 8; ++h) {
+        const double f0 = static_cast<double>(k) / h;
+        if (f0 < static_cast<double>(h0)) break;
+        // The neighbouring partials (h-1 where h > 1, and h+1) must both be there; chance alignments with other notes
+        // in a dense mix rarely hit both.
+        if (h > 1 && !clearPeakNear(f0 * (h - 1))) continue;
+        if (!clearPeakNear(f0 * (h + 1))) continue;
+        int found = h > 1 ? 2 : 1;
+        for (int j = 1; j <= 12 && found < 3; ++j)
+            if (j != h && j != h - 1 && j != h + 1 && clearPeakNear(f0 * j)) ++found;
+        if (found >= 3) return true;
+    }
+    return false;
+}
+} // namespace
+
 Field resonanceGains(const Field& mag, double fs, std::size_t n, double strength, double thresholdDb, StageStats* st) {
     Field g(mag.frames, mag.bins, 1.0);
     const std::size_t k0 = std::max<std::size_t>(3, hzToBin(2000.0, fs, n, mag.bins));
@@ -531,8 +564,10 @@ Field resonanceGains(const Field& mag, double fs, std::size_t n, double strength
     std::vector<unsigned char> flag(mag.frames * mag.bins, 0);
     std::vector<float> excess(mag.frames * mag.bins, 0.0f);
     std::vector<unsigned char> isPeak(mag.frames * mag.bins, 0);
+    std::vector<unsigned char> harm(mag.frames * mag.bins, 0); // flagged peak that also reads as a note partial
     std::vector<double> sdb(mag.bins), win;
     std::vector<std::size_t> peaks;
+    const std::size_t h0 = std::max<std::size_t>(2, hzToBin(80.0, fs, n, mag.bins)); // lowest fundamental considered
     for (std::size_t f = 0; f < mag.frames; ++f) {
         for (std::size_t k = 0; k < mag.bins; ++k) sdb[k] = 20.0 * std::log10(mag.at(f, k) + kEps);
         peaks.clear();
@@ -551,6 +586,7 @@ Field resonanceGains(const Field& mag, double fs, std::size_t n, double strength
             const double med = median(win);
             if (sdb[k] - other > thresholdDb && sdb[k] - med > 15.0) {
                 flag[f * mag.bins + k] = 1;
+                harm[f * mag.bins + k] = harmonicMember(sdb, k, h0, p1) ? 1 : 0;
                 excess[f * mag.bins + k] = static_cast<float>(sdb[k] - std::max(other, med));
             }
         }
@@ -562,15 +598,22 @@ Field resonanceGains(const Field& mag, double fs, std::size_t n, double strength
     std::vector<double> cut(mag.frames * mag.bins, 0.0);
     std::vector<int> cnt(mag.frames + 1);
     std::vector<double> exs(mag.frames + 1);
+    std::vector<int> hcnt(mag.frames + 1);
     for (std::size_t k = k0; k < k1; ++k) {
         cnt[0] = 0;
         exs[0] = 0.0;
+        hcnt[0] = 0;
         for (std::size_t f = 0; f < mag.frames; ++f) {
-            int any = 0;
+            int any = 0, hm = 0;
             double ex = 0.0;
             for (std::size_t j = k - 1; j <= k + 1; ++j)
-                if (flag[f * mag.bins + j]) { any = 1; ex = std::max(ex, static_cast<double>(excess[f * mag.bins + j])); }
+                if (flag[f * mag.bins + j]) {
+                    any = 1;
+                    hm |= harm[f * mag.bins + j];
+                    ex = std::max(ex, static_cast<double>(excess[f * mag.bins + j]));
+                }
             cnt[f + 1] = cnt[f] + any;
+            hcnt[f + 1] = hcnt[f] + hm;
             exs[f + 1] = exs[f] + ex;
         }
         for (std::size_t f = 0; f < mag.frames; ++f) {
@@ -579,6 +622,9 @@ Field resonanceGains(const Field& mag, double fs, std::size_t n, double strength
             const std::size_t b = std::min(mag.frames, f + static_cast<std::size_t>(kHalf) + 1);
             const int c = cnt[b] - cnt[a];
             if (c * 2 < static_cast<int>(2 * kHalf + 1)) continue;
+            // v1.2.0: a held sung or played note is a steady peak too. When the peak reads as a partial of a harmonic
+            // series in most of its flagged frames, it is a note and is left alone (Fingertips 3:36, 2016 Hz).
+            if ((hcnt[b] - hcnt[a]) * 2 > c) continue;
             const double meanEx = (exs[b] - exs[a]) / c;
             const double cdb = strength * std::clamp(meanEx - 3.0, 0.0, 12.0);
             cut[f * mag.bins + k] = std::max(cut[f * mag.bins + k], cdb);

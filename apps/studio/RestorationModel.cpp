@@ -34,8 +34,8 @@ constexpr std::array<RackModule, kRackSize> kRackTable = {{
     {11, "PHASE ARCHITECT", ModuleKind::Engine, "stereo", "Polarity, channel delay, out-of-phase bass (shares one engine with 21)"},
     {12, "VOCAL RECONSTRUCT", ModuleKind::NotBuilt, "", "Not built for a single mix. The AI vocal rebuild works in Stem View (vocal stem)."},
     {13, "SPECTRAL SURGEON", ModuleKind::NotBuilt, "", "Not built yet: manual spectral editing"},
-    {14, "SPACE RECLAIM", ModuleKind::NotBuilt, "", "Not built yet: reverb / room reduction"},
-    {15, "TRANSIENT FORGE", ModuleKind::NotBuilt, "", "Not built yet: transient smearing repair"},
+    {14, "SPACE RECLAIM", ModuleKind::Engine, "dereverb", "Diffuse room / reverb reduction (stereo). Off unless switched on: reverb is usually meant"},
+    {15, "TRANSIENT FORGE", ModuleKind::Engine, "transient", "Smeared-attack repair (pre-echo before hits). Off unless switched on: new"},
     {16, "GAP RECOVERY", ModuleKind::NotBuilt, "", "Built into IMPULSE ZERO (gap arbiter); no separate control"},
     {17, "HARMONIC INTEGRITY", ModuleKind::Engine, "warble", "Unsteady (warbling) harmonics"},
     {18, "ALIAS GUARD", ModuleKind::NotBuilt, "", "Not built yet: aliasing repair"},
@@ -553,6 +553,8 @@ continuum::Settings RestorationModel::settings() const {
     s.strength = masterPct() / 100.0;
     s.deepSpectral = deep_;
     s.allowGenerative = generative_;
+    s.allowReverbReduction = mods_[13].power; // SPACE RECLAIM (module 14) is scanned only when switched on
+    s.allowTransientRepair = mods_[14].power; // TRANSIENT FORGE (module 15) likewise
     for (const auto& r : kRackTable) {
         if (r.kind != ModuleKind::Engine) continue;
         const auto& m = mods_[static_cast<std::size_t>(r.number - 1)];

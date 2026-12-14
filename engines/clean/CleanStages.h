@@ -86,7 +86,9 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double sampleRate, std::s
 // and 15 dB above the local median is flagged. Only a bin (+-1 bin) flagged in at least half of the surrounding
 // ~270 ms counts as ringing; it is cut by (mean excess - 3 dB), max 12 dB, scaled by strength, on that bin and half on
 // each neighbour. Notes in a harmonic voice or instrument have neighbouring partials of similar level, so they are
-// never isolated enough to be flagged.
+// never isolated enough to be flagged. v1.2.0: a peak that belongs to a harmonic series (at least 3 other harmonics
+// of some fundamental >= 80 Hz present, within 30 dB) is never flagged either: a high note's 2nd or 3rd harmonic can
+// stand alone within +-1/3 octave (Fingertips at 3:36 lost 3-4.6 dB around 2 kHz that way).
 Field resonanceGains(const Field& mag, double sampleRate, std::size_t fftSize, double strength, double thresholdDb,
                      StageStats* st = nullptr);
 
