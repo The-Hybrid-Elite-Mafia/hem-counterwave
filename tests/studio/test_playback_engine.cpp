@@ -274,3 +274,26 @@ TEST(playback_unpublishing_listened_source_falls_back_to_before) {
     CHECK(e.audibleSource() == Source::Before);
     CHECK(out[2399 * 2] == a.sample(4799, 0));
 }
+
+TEST(playback_input_meters_read_the_original_with_input_gain) {
+    PlaybackEngine e;
+    auto a = sineTrack(1.0, 1000.0, 0.25);
+    auto quiet = scaled(a, 0.01f);
+    e.publish(Slot::Original, &a);
+    e.publish(Slot::Gentle, &quiet);
+    // stopped: the input meters stay idle (spec Section 30: meters idle until there is signal)
+    (void)pull(e, 960, 2, 480);
+    CHECK(e.inputMeters().peak[0] == 0.0f && e.inputMeters().rms[0] == 0.0f);
+    e.setInputGainDb(20.0 * std::log10(2.0)); // x2
+    e.selectSource(Source::Gentle);           // listening to something else: input still shows the original
+    e.play();
+    (void)pull(e, 4800, 2, 480);
+    const auto m = e.inputMeters();
+    if (std::fabs(m.peak[0] - 0.5f) > 0.01f) INFO("input peak %.4f rms %.4f", m.peak[0], m.rms[0]);
+    CHECK_NEAR(m.peak[0], 0.5, 0.01);
+    CHECK_NEAR(m.rms[0], 0.5 / std::sqrt(2.0), 0.01);
+    CHECK(e.meters().peak[0] < 0.01f); // the output meter shows what is heard (the quiet track, x1 output gain)
+    e.pause();
+    (void)pull(e, 4800, 2, 480);
+    CHECK(e.inputMeters().peak[0] == 0.0f);
+}

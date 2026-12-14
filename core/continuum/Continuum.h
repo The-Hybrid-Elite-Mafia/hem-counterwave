@@ -31,6 +31,7 @@
 
 #include <expected>
 #include <optional>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -46,6 +47,7 @@ inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "deth
 
 struct Settings {
     double strength = 1.0;            // 0..1, master strength applied to every trajectory
+    std::map<std::string, double> slotStrength; // 0..1 per slot, multiplies the master strength (missing = 1); the studio rack
     bool deepSpectral = false;        // spectral slot (haze / sibilance / resonance) uses Deep Clean settings instead of Gentle
     bool allowGenerative = false;     // the air rebuild synthesises new content: never proposed unless allowed
     std::set<std::string> skip;       // slots the user switched off

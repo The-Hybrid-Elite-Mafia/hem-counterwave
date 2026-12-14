@@ -16,6 +16,7 @@
 #include "engines/neural/AiRebuild.h"
 
 #include <chrono>
+#include <cstdint>
 #include <expected>
 #include <memory>
 #include <string>
@@ -134,6 +135,10 @@ public:
     bool waitForRenders(double timeoutSeconds);
 
     const SongView& song() const noexcept { return song_; }
+    // The audio BEFORE plays (whole song, or the focused stem), shared with the restoration workspace.
+    std::shared_ptr<const AudioBuffer> originalAudio() const noexcept { return original_; }
+    // Changes every time BEFORE changes (open, close, stem focus): the restoration workspace resets on a new value.
+    std::uint64_t songSerial() const noexcept { return serial_; }
     RenderView render(clean::Preset p) const;
     const Track* track(Slot s) const noexcept;
     const Overview* overview(Slot s) const noexcept;
@@ -164,6 +169,7 @@ private:
     PlaybackEngine& engine_;
     SongView song_;
     std::shared_ptr<const AudioBuffer> original_;
+    std::uint64_t serial_ = 0;
     std::unique_ptr<Track> originalTrack_;
     std::unique_ptr<Overview> originalOverview_;
     Lane gentle_, deep_;

@@ -14,12 +14,18 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <objbase.h>
+#include <psapi.h>
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #else
 #include <cstdio>
 #include <cstdlib>
+#include <sys/resource.h>
+#include <unistd.h>
 #endif
+#include <algorithm>
+#include <chrono>
+#include <thread>
 
 namespace cw::studio::platform {
 
@@ -91,5 +97,55 @@ void revealInFolder(const std::string& utf8Path) {
     [[maybe_unused]] int rc = std::system(cmd.c_str());
 }
 #endif
+
+namespace {
+double wallSeconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
+ResourceUsage ResourceSampler::sample() {
+    ResourceUsage u;
+    double cpuSec = -1.0;
+#ifdef _WIN32
+    FILETIME c{}, e{}, k{}, us{};
+    if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &us)) {
+        auto toSec = [](const FILETIME& f) {
+            return static_cast<double>((static_cast<unsigned long long>(f.dwHighDateTime) << 32) | f.dwLowDateTime) * 1e-7;
+        };
+        cpuSec = toSec(k) + toSec(us);
+    }
+    PROCESS_MEMORY_COUNTERS pmc{};
+    pmc.cb = sizeof(pmc);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) u.ramGb = static_cast<double>(pmc.WorkingSetSize) / 1073741824.0;
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms)) u.totalRamGb = static_cast<double>(ms.ullTotalPhys) / 1073741824.0;
+#else
+    rusage ru{};
+    if (getrusage(RUSAGE_SELF, &ru) == 0)
+        cpuSec = static_cast<double>(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) + 1e-6 * static_cast<double>(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec);
+    const long page = sysconf(_SC_PAGESIZE);
+    if (FILE* f = std::fopen("/proc/self/statm", "r")) {
+        long size = 0, resident = 0;
+        if (std::fscanf(f, "%ld %ld", &size, &resident) == 2 && page > 0)
+            u.ramGb = static_cast<double>(resident) * static_cast<double>(page) / 1073741824.0;
+        std::fclose(f);
+    }
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    if (pages > 0 && page > 0) u.totalRamGb = static_cast<double>(pages) * static_cast<double>(page) / 1073741824.0;
+#endif
+    const double wall = wallSeconds();
+    if (cpuSec >= 0.0) {
+        u.valid = true;
+        if (lastCpuSec_ >= 0.0 && wall > lastWallSec_) {
+            const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+            u.cpuPercent = std::clamp(100.0 * (cpuSec - lastCpuSec_) / ((wall - lastWallSec_) * cores), 0.0, 100.0);
+        }
+        lastCpuSec_ = cpuSec;
+        lastWallSec_ = wall;
+    }
+    return u;
+}
 
 } // namespace cw::studio::platform

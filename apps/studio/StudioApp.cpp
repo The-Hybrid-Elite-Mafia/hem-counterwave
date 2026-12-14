@@ -1,17 +1,24 @@
 // HEM CounterWave Studio - the studio window (Phase U).
 //
-// Open (or drop) a song, both cleaning presets render automatically in the background, and you switch
-// instantly between BEFORE / GENTLE / DEEP / WHAT EACH ONE REMOVED while the song keeps playing.
-// SAVE FILES writes the same files as the GENTLE_CLEAN.bat / DEEP_CLEAN.bat tools, next to the song.
+// Two screens:
+//   * RESTORATION WORKSPACE (default, RestorationView): Steven's target layout. Import, ANALYZE the whole song, review
+//     the plan, switch modules on in the 27-module rack, RESTORE, compare A ORIGINAL / B RESTORED / DIFFERENCE, EXPORT.
+//   * QUICK CLEAN: the one-click Gentle / Deep Clean screen and stem folders. You switch instantly between
+//     BEFORE / GENTLE / DEEP / WHAT EACH ONE REMOVED while the song keeps playing; SAVE FILES writes the same files as
+//     the GENTLE_CLEAN.bat / DEEP_CLEAN.bat tools, next to the song.
+// Importing never processes anything (spec Section 30): renders start only when you press RENDER / RESTORE.
 //
 // Everything runs locally. Optional automation flags (used by the build checks, harmless for users):
 //   --open <song or stem folder>  --stem <n> (stem mode: listen to stem n alone)  --select <1-5>  --seek <seconds>  --zoom <start> <end>  --loop <start> <end>
-//   --boost <dB>  --wait-renders  --null-audio  --screenshot <file.ppm>  --frames <n>  --size <w> <h>  --play
+//   --boost <dB>  --wait-renders (quick clean: render Gentle + Deep and wait)  --null-audio  --screenshot <file.ppm>  --frames <n>  --size <w> <h>  --play
 //   --ai-rebuild (stem mode: turn the AI Rebuild on when the folder opens)  --ai-pack <folder>
+//   --workspace restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --source <a|b|c>  --spectrum <a|b|c>
 #include "apps/studio/HemTheme.h"
 #include "apps/studio/Media.h"
 #include "apps/studio/PlaybackEngine.h"
 #include "apps/studio/Platform.h"
+#include "apps/studio/RestorationModel.h"
+#include "apps/studio/RestorationView.h"
 #include "apps/studio/StudioSession.h"
 
 #include "imgui.h"
@@ -86,6 +93,10 @@ struct Options {
     std::string screenshot;
     int frames = 3;
     int width = 0, height = 0;
+    std::string workspace;     // "restore" (default) or "quick"
+    bool analyze = false, restore = false;
+    std::string preset, diagnose, source, spectrum;
+    int tab = 0;
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -108,6 +119,14 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--screenshot" && i + 1 < argc) o.screenshot = argv[++i];
         else if (a == "--frames" && i + 1 < argc) o.frames = std::max(1, std::atoi(argv[++i]));
         else if (a == "--size" && i + 2 < argc) { o.width = std::atoi(argv[++i]); o.height = std::atoi(argv[++i]); }
+        else if (a == "--workspace" && i + 1 < argc) o.workspace = argv[++i];
+        else if (a == "--analyze") o.analyze = true;
+        else if (a == "--restore") o.restore = true;
+        else if (a == "--preset" && i + 1 < argc) o.preset = argv[++i];
+        else if (a == "--diagnose" && i + 1 < argc) o.diagnose = argv[++i];
+        else if (a == "--tab" && i + 1 < argc) o.tab = std::atoi(argv[++i]);
+        else if (a == "--source" && i + 1 < argc) o.source = argv[++i];
+        else if (a == "--spectrum" && i + 1 < argc) o.spectrum = argv[++i];
         else if (a.size() > 0 && a[0] != '-' && o.open.empty()) o.open = a; // "open with" / drag onto the .exe
     }
     return o;
@@ -128,13 +147,14 @@ class StudioApp {
 public:
     StudioApp(GLFWwindow* w, float scale, Options opt) : win_(w), s_(scale), opt_(std::move(opt)) {
         if (!opt_.aiPack.empty()) session_.setAiPackDir(opt_.aiPack);
+        quick_ = opt_.workspace == "quick" || (opt_.workspace.empty() && opt_.waitRenders);
     }
 
     void loadFonts() {
         ImGuiIO& io = ImGui::GetIO();
         ImFontGlyphRangesBuilder rb;
         rb.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        static const ImWchar extra[] = {0x2010, 0x2027, 0x2190, 0x2193, 0x25B6, 0x25B6, 0x25A0, 0x25A0, 0};
+        static const ImWchar extra[] = {0x0394, 0x0394, 0x2010, 0x2027, 0x2190, 0x2193, 0x25B6, 0x25B6, 0x25A0, 0x25A0, 0};
         rb.AddRanges(extra);
         rb.BuildRanges(&ranges_);
         ImFontConfig cfg;
@@ -158,7 +178,12 @@ public:
             const bool ready = opt_.open.empty() || session_.song().loaded || (!status_.empty() && statusError_);
             if (!ready) return false;
             if (session_.song().loaded) {
-                if (opt_.waitRenders) session_.waitForRenders(1800.0);
+                if (opt_.waitRenders) {
+                    session_.startRender(Preset::GentleClean);
+                    session_.startRender(Preset::DeepClean);
+                    session_.waitForRenders(1800.0);
+                }
+                automateRestoration();
                 applyAutomationView();
             }
             autoFrame_ = frameNo;
@@ -171,11 +196,53 @@ public:
         return false;
     }
 
+    // --analyze / --preset / --restore / --diagnose: drive the restoration workspace like a user would, waiting for each job.
+    void automateRestoration() {
+        model_.update();
+        auto report = [](const char* what, const std::expected<void, std::string>& r) {
+            if (!r) std::fprintf(stderr, "%s: %s\n", what, r.error().c_str());
+        };
+        if (opt_.analyze || opt_.restore || !opt_.diagnose.empty()) {
+            report("analyze", model_.startAnalyze());
+            model_.waitIdle(3600.0);
+            std::fprintf(stderr, "analyze: %s (%.1f s)\n", model_.plan() ? "plan ready" : model_.error().c_str(), model_.jobSeconds());
+        }
+        if (!opt_.diagnose.empty()) {
+            report("diagnose", model_.diagnose(opt_.diagnose));
+            if (opt_.preset.empty() && opt_.restore) report("apply diagnosis", model_.applyDiagnosis());
+        }
+        if (!opt_.preset.empty()) report("preset", model_.applyPreset(opt_.preset));
+        if (opt_.restore) {
+            report("restore", model_.startRestore());
+            model_.waitIdle(3600.0);
+            std::fprintf(stderr, "restore: %s (%.1f s)\n", model_.result() ? "done" : model_.error().c_str(), model_.jobSeconds());
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        while (model_.spectrumPending() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(600)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            model_.update();
+        }
+        if (opt_.tab >= 1 && opt_.tab <= kWorkspaceTabs) view_.setTab(static_cast<WorkspaceTab>(opt_.tab - 1));
+        auto kindOf = [](const std::string& k) { return k == "b" ? SpectrumKind::Restored : k == "c" ? SpectrumKind::Difference : SpectrumKind::Original; };
+        if (!opt_.spectrum.empty()) view_.setSpectrumKind(kindOf(opt_.spectrum));
+        if (!opt_.source.empty()) {
+            const Source s = opt_.source == "b" ? Source::Restored : opt_.source == "c" ? Source::RestoredDifference : Source::Before;
+            if (engine_.sourceAvailable(s)) engine_.selectSource(s);
+        }
+    }
+
     void applyAutomationView() {
         if (opt_.stem >= 1 && session_.stemMode()) focusStem(opt_.stem - 1);
-        if (opt_.select >= 1 && opt_.select <= kSourceCount) engine_.selectSource(static_cast<Source>(opt_.select - 1));
-        if (opt_.zoomA >= 0.0 && opt_.zoomB > opt_.zoomA) { viewStart_ = opt_.zoomA; viewLen_ = opt_.zoomB - opt_.zoomA; }
-        if (opt_.loopA >= 0.0 && opt_.loopB > opt_.loopA) setLoop(true, opt_.loopA, opt_.loopB);
+        if (opt_.select >= 1 && opt_.select <= 5) engine_.selectSource(static_cast<Source>(opt_.select - 1));
+        if (opt_.zoomA >= 0.0 && opt_.zoomB > opt_.zoomA) {
+            viewStart_ = opt_.zoomA;
+            viewLen_ = opt_.zoomB - opt_.zoomA;
+            view_.setView(viewStart_, viewLen_);
+        }
+        if (opt_.loopA >= 0.0 && opt_.loopB > opt_.loopA) {
+            if (quick_) setLoop(true, opt_.loopA, opt_.loopB);
+            else view_.setLoop(true, opt_.loopA, opt_.loopB);
+        }
         if (opt_.seek >= 0.0) engine_.seekSeconds(opt_.seek);
         if (opt_.boost > 0.0) { boostDb_ = static_cast<float>(opt_.boost); engine_.setRemovedBoostDb(opt_.boost); }
         if (opt_.play) engine_.play();
@@ -185,7 +252,8 @@ public:
 
     bool busy() const {
         auto rendering = [&](Preset p) { const auto st = session_.render(p).state; return st == RenderState::Running || st == RenderState::Queued; };
-        return engine_.isPlaying() || rendering(Preset::GentleClean) || rendering(Preset::DeepClean) || !pendingOpen_.empty() || openingFrames_ > 0;
+        return engine_.isPlaying() || rendering(Preset::GentleClean) || rendering(Preset::DeepClean) || !pendingOpen_.empty() || openingFrames_ > 0 ||
+               view_.wantsFrames();
     }
 
     void frame() {
@@ -193,8 +261,10 @@ public:
         if (pendingFocus_ != kNoFocus) { const int f = pendingFocus_; pendingFocus_ = kNoFocus; focusStem(f); }
         if (pendingAi_ >= 0) { const bool on = pendingAi_ == 1; pendingAi_ = -1; switchAiRebuild(on); }
         session_.poll();
+        model_.update();
         announceRenders();
-        handleKeys();
+        if (quick_) handleKeys();
+        else view_.handleKeys();
 
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->Pos);
@@ -204,6 +274,18 @@ public:
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::PopStyleVar();
+
+        if (!quick_) {
+            ViewFonts vf{body_, small_, title_, big_};
+            ViewActions va;
+            va.importSong = [this] { openDialog(); };
+            va.importStems = [this] { openFolderDialog(); };
+            va.quickClean = [this] { switchScreen(true); };
+            va.status = [this](const std::string& m, bool e) { status(m, e); };
+            view_.draw(vf, s_, va, status_, statusError_, audioInfo_);
+            ImGui::End();
+            return;
+        }
 
         const float W = vp->Size.x, H = vp->Size.y;
         const float pad = 12.0f * s_;
@@ -234,6 +316,22 @@ public:
 
         drawStatusBar(W, H, statusH);
         ImGui::End();
+    }
+
+    void switchScreen(bool quick) {
+        if (quick == quick_) return;
+        if (model_.busy() && quick) { status("Wait for the current analysis / restore to finish first.", true); return; }
+        quick_ = quick;
+        status_.clear();
+        statusError_ = false;
+        if (quick) {
+            engine_.setLoop(loopOn_, loopA_, loopB_);
+            if (engine_.requestedSource() == Source::Restored || engine_.requestedSource() == Source::RestoredDifference || engine_.requestedSource() == Source::Solo)
+                engine_.selectSource(Source::Before);
+        } else {
+            view_.applyLoop();
+            if (engine_.requestedSource() != Source::Before) engine_.selectSource(Source::Before);
+        }
     }
 
     void shutdown() {
@@ -271,9 +369,10 @@ private:
         viewStart_ = 0.0;
         viewLen_ = session_.song().durationSeconds;
         openOutput();
-        session_.startRender(Preset::GentleClean);
-        session_.startRender(Preset::DeepClean);
-        status("Loaded " + session_.song().name + ". Gentle Clean, then Deep Clean, render in the background; press SPACE to listen to the original now.", false);
+        view_.onSongOpened();
+        status(quick_ ? "Loaded " + session_.song().name + ". Nothing is processed until you ask: press RENDER on Gentle or Deep Clean. SPACE plays the original."
+                      : "Loaded " + session_.song().name + ". Zero state: nothing is processed. Press ANALYZE to scan the whole song.",
+               false);
     }
 
     void openStems(const std::string& folder) {
@@ -297,15 +396,15 @@ private:
             aiFromArgsDone_ = true;
             if (auto a = session_.setAiRebuild(true); !a) aiNote = " AI Rebuild could not start: " + a.error();
         }
-        session_.startRender(Preset::GentleClean);
-        session_.startRender(Preset::DeepClean);
+        view_.onSongOpened();
+        quick_ = true; // stem folders are handled on the quick clean screen
         if (!aiNote.empty()) { status("Loaded " + std::to_string(session_.stems().size()) + " stems." + aiNote, true); return; }
         if (session_.aiRebuild() && !session_.aiRebuildTargets().empty()) {
-            status("Loaded " + std::to_string(session_.stems().size()) + " stems. AI REBUILD is ON: the AI re-renders " + std::to_string(session_.aiRebuildTargets().size()) +
+            status("Loaded " + std::to_string(session_.stems().size()) + " stems. AI REBUILD is ON: press RENDER and the AI re-renders " + std::to_string(session_.aiRebuildTargets().size()) +
                        " stems first (several minutes each), then the rest are cleaned.", false);
             return;
         }
-        status("Loaded " + std::to_string(session_.stems().size()) + " stems. Gentle Clean, then Deep Clean, clean every stem in the background; press SPACE to hear the song now.", false);
+        status("Loaded " + std::to_string(session_.stems().size()) + " stems. Nothing is processed until you ask: press RENDER on Gentle or Deep Clean. SPACE plays the song.", false);
     }
 
     void focusStem(int index) {
@@ -444,8 +543,8 @@ private:
         if (ImGui::IsKeyPressed(ImGuiKey_Home, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false)) engine_.seekSeconds(loopOn_ ? loopA_ : 0.0);
         if (ImGui::IsKeyPressed(ImGuiKey_L, false) && loopB_ > loopA_) setLoop(!loopOn_, loopA_, loopB_);
         if (ImGui::IsKeyPressed(ImGuiKey_O, false) && io.KeyCtrl) openDialog();
-        const ImGuiKey keys[kSourceCount] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4, ImGuiKey_5};
-        for (int i = 0; i < kSourceCount; ++i)
+        const ImGuiKey keys[5] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4, ImGuiKey_5};
+        for (int i = 0; i < 5; ++i)
             if (ImGui::IsKeyPressed(keys[i], false)) selectSource(static_cast<Source>(i));
         if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) engine_.seekSeconds(engine_.positionSeconds() - 5.0);
         if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) engine_.seekSeconds(engine_.positionSeconds() + 5.0);
@@ -672,7 +771,9 @@ private:
 
     void drawCleanPanel(float w, float h) {
         ImGui::BeginChild("##clean", ImVec2(w, h), ImGuiChildFlags_Borders);
-        panelTitle("AUTOMATIC CLEANING  \xC2\xB7  MASTERING BYPASSED");
+        if (hemButton("RESTORATION WORKSPACE", ImVec2(-1, 30 * s_), false, !session_.rendering())) switchScreen(false);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The full restoration screen: 27-module rack, plan, Continuum, A/B/Difference.");
+        panelTitle("ONE-CLICK CLEANING  \xC2\xB7  MASTERING BYPASSED");
         ImGui::Spacing();
         const float inner = ImGui::GetContentRegionAvail().x;
         presetCard(Preset::GentleClean, inner);
@@ -898,8 +999,8 @@ private:
         const Source cur = engine_.requestedSource();
         const float gapX = ImGui::GetStyle().ItemSpacing.x;
         const float bw = (ImGui::GetContentRegionAvail().x - 4 * gapX) / 5.0f;
-        const char* labels[kSourceCount] = {"1  BEFORE", "2  GENTLE CLEAN", "3  DEEP CLEAN", "4  GENTLE REMOVED", "5  DEEP REMOVED"};
-        for (int i = 0; i < kSourceCount; ++i) {
+        const char* labels[5] = {"1  BEFORE", "2  GENTLE CLEAN", "3  DEEP CLEAN", "4  GENTLE REMOVED", "5  DEEP REMOVED"};
+        for (int i = 0; i < 5; ++i) {
             if (i) ImGui::SameLine();
             const Source s = static_cast<Source>(i);
             if (hemButton(labels[i], ImVec2(bw, 32 * s_), cur == s, engine_.sourceAvailable(s), i >= 3 ? hem::kAmber : hem::kCyan)) selectSource(s);
@@ -1054,7 +1155,7 @@ private:
                 ImGui::PushFont(small_);
                 ImGui::TextUnformatted(
                     "1. Drop a song (WAV, FLAC or MP3) onto the window, or press OPEN SONG.\n"
-                    "2. Gentle Clean, then Deep Clean, render by themselves (about a minute each for a 4-minute song). Press SPACE to hear the original meanwhile.\n"
+                    "2. Press RENDER on Gentle Clean and / or Deep Clean (about a minute each for a 4-minute song). Nothing is processed before you ask. SPACE plays the original meanwhile.\n"
                     "3. Press 1 BEFORE, 2 GENTLE, 3 DEEP to compare at the same spot. 4 and 5 play only what each one removed.\n"
                     "4. Shift-drag over the waveform to loop a section; L turns the loop on/off. Mouse wheel zooms, double-click shows the whole song.\n"
                     "5. SAVE FILES writes <song>_GENTLE_CLEAN.wav (or DEEP), the DIFFERENCE file and a report next to your song. Your original is never changed.\n"
@@ -1096,6 +1197,9 @@ private:
     PlaybackEngine engine_;
     StudioSession session_{engine_};
     AudioOutput output_;
+    RestorationModel model_{session_, engine_};
+    RestorationView view_{session_, engine_, model_};
+    bool quick_ = false;
 
     std::string pendingOpen_;
     static constexpr int kNoFocus = -1000;

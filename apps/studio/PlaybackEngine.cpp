@@ -12,22 +12,27 @@ const char* sourceLabel(Source s) noexcept {
     case Source::Deep: return "DEEP CLEAN";
     case Source::GentleRemoved: return "WHAT GENTLE REMOVED";
     case Source::DeepRemoved: return "WHAT DEEP REMOVED";
+    case Source::Restored: return "RESTORED";
+    case Source::RestoredDifference: return "DIFFERENCE";
+    case Source::Solo: return "SOLO (ONE MODULE'S CHANGE)";
     }
     return "?";
 }
 
 namespace {
 float dbToLin(double db) { return static_cast<float>(std::pow(10.0, db / 20.0)); }
-int cleanSlotOf(int source) { // 1,3 -> gentle slot; 2,4 -> deep slot
+int cleanSlotOf(int source) { // 1,3 -> gentle slot; 2,4 -> deep slot; 5,6 -> restored slot; 7 -> solo slot
     if (source == 1 || source == 3) return 1;
     if (source == 2 || source == 4) return 2;
+    if (source == 5 || source == 6) return 3;
+    if (source == 7) return 4;
     return 0;
 }
 } // namespace
 
 PlaybackEngine::PlaybackEngine() {
     for (auto& s : slots_) s.store(nullptr);
-    for (int c = 0; c < 2; ++c) { meterPeak_[c].store(0.f); meterRms_[c].store(0.f); }
+    for (int c = 0; c < 2; ++c) { meterPeak_[c].store(0.f); meterRms_[c].store(0.f); inPeak_[c].store(0.f); inRms_[c].store(0.f); }
 }
 
 void PlaybackEngine::publish(Slot slot, const Track* track) noexcept {
@@ -69,6 +74,8 @@ void PlaybackEngine::selectSource(Source s) noexcept { requestedSource_.store(st
 Source PlaybackEngine::requestedSource() const noexcept { return static_cast<Source>(requestedSource_.load()); }
 Source PlaybackEngine::audibleSource() const noexcept { return static_cast<Source>(audibleOut_.load()); }
 void PlaybackEngine::setMonitorGainDb(double db) noexcept { monitorGain_.store(db == 0.0 ? 1.0f : dbToLin(db)); }
+void PlaybackEngine::setInputGainDb(double db) noexcept { inputGain_.store(dbToLin(db)); }
+void PlaybackEngine::setOutputGainDb(double db) noexcept { outputGain_.store(dbToLin(db)); }
 void PlaybackEngine::setRemovedBoostDb(double db) noexcept { removedGain_.store(db == 0.0 ? 1.0f : dbToLin(db)); }
 
 void PlaybackEngine::setLoop(bool enabled, double startSeconds, double endSeconds) noexcept {
@@ -97,6 +104,13 @@ MeterSnapshot PlaybackEngine::meters() const noexcept {
     return m;
 }
 
+MeterSnapshot PlaybackEngine::inputMeters() const noexcept {
+    MeterSnapshot m;
+    for (int c = 0; c < 2; ++c) { m.peak[c] = inPeak_[c].load(); m.rms[c] = inRms_[c].load(); }
+    m.blocks = blocks_.load();
+    return m;
+}
+
 void PlaybackEngine::setFadeMilliseconds(double ms) noexcept {
     const Track* o = slots_[0].load(std::memory_order_acquire);
     const double fs = o && o->sampleRate > 0.0 ? o->sampleRate : 48000.0;
@@ -106,12 +120,17 @@ void PlaybackEngine::setFadeMilliseconds(double ms) noexcept {
 float PlaybackEngine::sourceSample(Source s, std::size_t frame, int trackCh, const Track* const* t) const noexcept {
     const Track* o = t[0];
     const float orig = o->sample(frame, trackCh);
+    const float rg = removedGain_.load(std::memory_order_relaxed);
+    const float og = outputGain_.load(std::memory_order_relaxed);
     switch (s) {
-    case Source::Before: return orig;
-    case Source::Gentle: return t[1]->sample(frame, trackCh);
-    case Source::Deep: return t[2]->sample(frame, trackCh);
-    case Source::GentleRemoved: return (orig - t[1]->sample(frame, trackCh)) * removedGain_.load(std::memory_order_relaxed);
-    case Source::DeepRemoved: return (orig - t[2]->sample(frame, trackCh)) * removedGain_.load(std::memory_order_relaxed);
+    case Source::Before: return orig * inputGain_.load(std::memory_order_relaxed);
+    case Source::Gentle: return t[1]->sample(frame, trackCh) * og;
+    case Source::Deep: return t[2]->sample(frame, trackCh) * og;
+    case Source::GentleRemoved: return (orig - t[1]->sample(frame, trackCh)) * rg * og;
+    case Source::DeepRemoved: return (orig - t[2]->sample(frame, trackCh)) * rg * og;
+    case Source::Restored: return t[3]->sample(frame, trackCh) * og;
+    case Source::RestoredDifference: return (orig - t[3]->sample(frame, trackCh)) * rg * og;
+    case Source::Solo: return t[4]->sample(frame, trackCh) * rg * og;
     }
     return 0.f;
 }
@@ -141,6 +160,7 @@ void PlaybackEngine::render(float* out, std::uint32_t frames, int outChannels) n
     if (!o || o->frames == 0 || o->channels <= 0) {
         std::fill(out, out + total, 0.f);
         playingOut_.store(false);
+        for (int c = 0; c < 2; ++c) { inPeak_[c].store(0.f, std::memory_order_relaxed); inRms_[c].store(0.f, std::memory_order_relaxed); }
         publishMeters(out, frames, outChannels);
         return;
     }
@@ -187,6 +207,10 @@ void PlaybackEngine::render(float* out, std::uint32_t frames, int outChannels) n
     const bool loopValid = loopOn && loopEnd > loopStart + static_cast<std::size_t>(2 * fadeLen) && loopEnd <= n;
 
     const int tc = o->channels;
+    const float ig = inputGain_.load(std::memory_order_relaxed);
+    float inPk[2] = {0.f, 0.f};
+    double inSs[2] = {0.0, 0.0};
+    std::uint32_t inCount = 0;
     for (std::uint32_t i = 0; i < frames; ++i) {
         float* frameOut = out + static_cast<std::size_t>(i) * static_cast<std::size_t>(outChannels);
         if (mode_ == Mode::Stopped) {
@@ -234,8 +258,18 @@ void PlaybackEngine::render(float* out, std::uint32_t frames, int outChannels) n
             const float v = fadingFrom_ >= 0 ? a * cur + (1.0f - a) * old : cur;
             frameOut[c] = (g == 1.0f) ? v : v * g;
         }
+        for (int c = 0; c < 2; ++c) {
+            const float v = o->sample(f, std::min(c, tc - 1)) * ig;
+            inPk[c] = std::max(inPk[c], std::fabs(v));
+            inSs[c] += static_cast<double>(v) * v;
+        }
+        ++inCount;
         if (fadingFrom_ >= 0 && ++xfadePos_ >= fadeLen) fadingFrom_ = -1;
         if (pos_ < n) ++pos_;
+    }
+    for (int c = 0; c < 2; ++c) {
+        inPeak_[c].store(inPk[c], std::memory_order_relaxed);
+        inRms_[c].store(inCount ? static_cast<float>(std::sqrt(inSs[c] / inCount)) : 0.f, std::memory_order_relaxed);
     }
     posOut_.store(pos_, std::memory_order_relaxed);
     audibleOut_.store(current_, std::memory_order_relaxed);

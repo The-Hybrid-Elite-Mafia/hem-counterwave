@@ -1,0 +1,135 @@
+#pragma once
+// HEM CounterWave Studio - the main full-song restoration workspace (Phase U), drawn with Dear ImGui.
+//
+// Layout follows Steven's target mockup (ui_target/steven_target_layout_2026-12-13.jpg):
+//   header (HEM crown, COUNTERWAVE / OMEGA CONTINUUM), toolbar (IMPORT, ANALYZE, REVIEW PLAN, RESTORE, COMPARE,
+//   EXPORT, UNDO, REDO), the 27-module RESTORATION ENGINE RACK on the left, the centre workspace with tabs
+//   (ANALYSIS, SPECTRAL SURGERY, WAVEFORM, STEM VIEW, COMPETITION LAB, LISTENING LAB, REPORTS) and the transport,
+//   the HEM CONTINUUM knob, RESTORATION PLAN, DIAGNOSTIC ASSISTANT and MUSICAL DNA PROTECTION on the right, and
+//   INPUT / MONITOR / OUTPUT / LOUDNESS along the bottom.
+//
+// Every control drives RestorationModel / PlaybackEngine state; every number shown is measured. Rack modules
+// without an engine say NOT BUILT and cannot be switched on.
+#include "apps/studio/PlaybackEngine.h"
+#include "apps/studio/Platform.h"
+#include "apps/studio/RestorationModel.h"
+#include "apps/studio/StudioSession.h"
+
+#include "imgui.h"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace cw::studio {
+
+struct ViewFonts {
+    ImFont* body = nullptr;
+    ImFont* small = nullptr;
+    ImFont* title = nullptr;
+    ImFont* big = nullptr;
+};
+
+struct ViewActions {
+    std::function<void()> importSong;    // native open dialog
+    std::function<void()> importStems;   // native folder dialog
+    std::function<void()> quickClean;    // switch to the Gentle / Deep + stems screen
+    std::function<void(const std::string&, bool)> status; // status bar message (text, isError)
+};
+
+enum class WorkspaceTab : int { Analysis = 0, Spectral, Waveform, StemView, Competition, Listening, Reports };
+inline constexpr int kWorkspaceTabs = 7;
+
+class RestorationView {
+public:
+    RestorationView(StudioSession& session, PlaybackEngine& engine, RestorationModel& model);
+    ~RestorationView();
+    RestorationView(const RestorationView&) = delete;
+    RestorationView& operator=(const RestorationView&) = delete;
+
+    void draw(const ViewFonts& fonts, float scale, const ViewActions& actions, const std::string& statusMsg, bool statusError,
+              const std::string& audioInfo);
+    void handleKeys();
+    void onSongOpened(); // whole-song view, loop off
+    void applyLoop();    // re-send this screen's loop to the engine (after switching screens)
+
+    void setTab(WorkspaceTab t) { tab_ = t; tabRequest_ = true; }
+    WorkspaceTab tab() const noexcept { return tab_; }
+    void setSpectrumKind(SpectrumKind k) { specKind_ = k; }
+    void setView(double start, double len) { viewStart_ = start; viewLen_ = len; }
+    void setLoop(bool on, double a, double b);
+    bool wantsFrames() const; // something is moving (job, playback, spectrogram on its way)
+
+private:
+    // layout pieces
+    void drawHeader(float W, float h);
+    void drawToolbar(float w, float h);
+    void drawRack(float w, float h);
+    void drawCentre(float w, float h);
+    void drawRight(float w, float h);
+    void drawBottom(float w, float h);
+    void drawStatusBar(float W, float H, float h);
+    // centre tabs
+    void tabAnalysis(float w, float h);
+    void tabSpectral(float w, float h);
+    void tabWaveform(float w, float h);
+    void tabStemView(float w, float h);
+    void tabCompetition(float w, float h);
+    void tabListening(float w, float h);
+    void tabReports(float w, float h);
+    void drawTransport(float w, float h);
+    // drawing helpers
+    void lane(ImDrawList* dl, ImVec2 a, ImVec2 b, const char* tag, const char* title, const char* sub, int which, bool hot);
+    void ruler(ImDrawList* dl, ImVec2 a, ImVec2 b);
+    void spectrogram(ImDrawList* dl, ImVec2 a, ImVec2 b, SpectrumKind k, bool scales);
+    void maps(ImDrawList* dl, ImVec2 a, ImVec2 b);
+    void playhead(ImDrawList* dl, float top, float bottom, float x0, float w);
+    void timeInteraction(const char* id, ImVec2 a, ImVec2 b);
+    void meterBar(ImDrawList* dl, ImVec2 a, ImVec2 b, const MeterSnapshot& m, float* peakDisp, float* holdDisp, float* holdAge);
+    bool knob(const char* id, float* value, float vmin, float vmax, float radius, const char* fmt, ImU32 accent, bool enabled = true);
+    bool button(const char* label, ImVec2 size, bool active, bool enabled = true, ImU32 accent = 0);
+    bool switchToggle(const char* id, bool on, bool enabled = true);
+    void title(const char* t, ImU32 col = 0);
+    void act(std::expected<void, std::string> r, const std::string& okMsg);
+    void selectSource(Source s);
+    void nextDefect(int dir);
+    unsigned textureFor(SpectrumKind k);
+    double timeToX(double t, float x0, float w) const;
+    double xToTime(float x, float x0, float w) const;
+    std::string modeText() const;
+
+    StudioSession& session_;
+    PlaybackEngine& engine_;
+    RestorationModel& model_;
+    ViewFonts f_;
+    float s_ = 1.0f;
+    ViewActions actions_;
+
+    WorkspaceTab tab_ = WorkspaceTab::Analysis;
+    bool tabRequest_ = true;
+    SpectrumKind specKind_ = SpectrumKind::Original;
+    double viewStart_ = 0.0, viewLen_ = 0.0;
+    bool loopOn_ = false, follow_ = true;
+    double loopA_ = 0.0, loopB_ = 0.0, dragAnchor_ = 0.0;
+    bool dragging_ = false;
+    int reportTab_ = 0;
+    char describe_[512] = {0};
+    std::string presetPick_;
+
+    // gains shown on the knobs (dB), mirrored from the model each frame
+    float inGain_ = 0.0f, outGain_ = 0.0f, master_ = 0.0f;
+
+    // meters
+    float inPeak_[2] = {0, 0}, inHold_[2] = {0, 0}, inAge_[2] = {0, 0};
+    float outPeak_[2] = {0, 0}, outHold_[2] = {0, 0}, outAge_[2] = {0, 0};
+
+    // spectrogram textures (OpenGL names), rebuilt when the model's spectrum serial changes
+    unsigned tex_[3] = {0, 0, 0};
+    std::uint64_t texSerial_[3] = {~0ull, ~0ull, ~0ull};
+
+    platform::ResourceSampler sampler_;
+    platform::ResourceUsage usage_;
+    double usageAt_ = -10.0;
+};
+
+} // namespace cw::studio

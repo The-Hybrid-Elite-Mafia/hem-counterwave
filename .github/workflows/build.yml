@@ -67,10 +67,15 @@ jobs:
           xvfb-run -a -s "-screen 0 1600x940x24" ./build/HEM_CounterWave_Studio --open tests/data/studio/tone_440_660.wav \
             --null-audio --wait-renders --select 2 --play --frames 10 --size 1600 940 --screenshot studio_smoke.ppm
           test -s studio_smoke.ppm
+          xvfb-run -a -s "-screen 0 1600x940x24" ./build/HEM_CounterWave_Studio --open tests/data/studio/tone_440_660.wav \
+            --null-audio --analyze --preset "Clicks only" --source a --play --frames 10 --size 1600 940 --screenshot studio_workspace.ppm
+          test -s studio_workspace.ppm
       - uses: actions/upload-artifact@v4
         with:
           name: studio_smoke_screenshot
-          path: studio_smoke.ppm
+          path: |
+            studio_smoke.ppm
+            studio_workspace.ppm
       - name: Sanitizer build (ASan + UBSan)
         run: |
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCW_ENABLE_SANITIZERS=ON
