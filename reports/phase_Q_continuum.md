@@ -91,7 +91,8 @@ warble detector needs tightening before it goes into a default chain. `--skip wa
 ## Honest limits
 
 - On the lab song the spectral cleanup removes almost as much from the clean first half as from the hazy second
-  half (only about 2 dB more where the haze is). The Gentle haze and sibilance stages themselves barely tell this lab
+  half (about 2 dB more where the haze is on Linux, 0 dB on the Windows build, where the lab material differs in its
+  last bits). The Gentle haze and sibilance stages themselves barely tell this lab
   haze from clean music; Continuum can only follow what they change. Improving the haze detector is engine work for
   a later phase.
 - On clean lab material decrackle still proposes repairs on plucked notes and the spectral cleanup still proposes
