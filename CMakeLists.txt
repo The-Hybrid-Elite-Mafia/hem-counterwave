@@ -74,6 +74,7 @@ add_library(cw_core STATIC
   engines/decrackle/Decrackle.cpp
   engines/dethump/Dethump.cpp
   engines/denoise/Denoise.cpp
+  engines/dereverb/Dereverb.cpp
   engines/defizz/Defizz.cpp
   engines/air/Air.cpp
   engines/declip/Declip.cpp
@@ -283,6 +284,7 @@ add_executable(counterwave_tests
   tests/integration/test_listening.cpp
   tests/integration/test_robustness.cpp
   tests/integration/test_diagnostics.cpp
+  tests/integration/test_space_reclaim.cpp
 )
 target_link_libraries(counterwave_tests PRIVATE cw_core)
 target_compile_definitions(counterwave_tests PRIVATE CW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

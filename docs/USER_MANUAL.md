@@ -46,6 +46,11 @@ Doing it by hand, step by step:
      **ASK**, then **APPLY SUGGESTION**;
    * set modules by hand in the **RESTORATION ENGINE RACK** (power button + strength slider). Modules marked
      **NOT BUILT** have no engine yet and cannot be switched on.
+     **14 SPACE RECLAIM** (reverb / room reduction) is never part of the scan unless you switch it on before
+     ANALYZE (also before AUTO RESTORE), because most reverb in a song is meant to be there. It works on stereo songs:
+     it turns down sound that is decorrelated between left and right (what a room adds) and keeps dry, centred sound,
+     attacks and everything below 120 Hz. It only proposes a repair when the song's tails are clearly more diffuse
+     than its attacks; it cannot tell reverb from deliberately wide parts such as double-tracked guitars.
    The **HEM CONTINUUM** knob is the master strength. The **MUSICAL DNA PROTECTION** switches keep vocals, drums,
    instruments, dynamics, stereo image and intentional effects from being damaged.
 4. **RESTORE**. Every stage is checked against the song's Musical DNA and a correction budget; a stage that would

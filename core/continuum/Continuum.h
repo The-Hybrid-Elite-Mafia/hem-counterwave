@@ -43,13 +43,15 @@ const char* toString(Scale s) noexcept;
 
 // Engine slots in execution order.
 inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "dethump", "hum", "denoise",
-                                         "defizz", "spectral", "warble", "stereo", "air"};
+                                         "dereverb", "defizz", "spectral", "warble", "stereo", "air"};
 
 struct Settings {
     double strength = 1.0;            // 0..1, master strength applied to every trajectory
     std::map<std::string, double> slotStrength; // 0..1 per slot, multiplies the master strength (missing = 1); the studio rack
     bool deepSpectral = false;        // spectral slot (haze / sibilance / resonance) uses Deep Clean settings instead of Gentle
     bool allowGenerative = false;     // the air rebuild synthesises new content: never proposed unless allowed
+    bool allowReverbReduction = false; // Space Reclaim (dereverb): reverb in a mix is usually intended, so the slot is
+                                       // not even scanned unless the user switched it on (rack module 14 / --reverb)
     std::set<std::string> skip;       // slots the user switched off
     dna::Settings dna;                // Musical DNA profile and user overrides
     budget::Level budget = budget::Level::Normal; // Phase R correction budget (cumulative damage prevention); Off = DNA only
