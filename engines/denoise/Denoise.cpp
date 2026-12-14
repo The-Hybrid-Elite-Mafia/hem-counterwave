@@ -368,11 +368,65 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
 
 bool floorIsStationary(const NoiseProfile& p, const NoiseConfig& cfg) { return p.exposedFraction >= cfg.stationaryFraction; }
 
+std::vector<double> bandWeights(const NoiseConfig& cfg, double sr) {
+    const std::size_t bins = cfg.fftSize / 2 + 1;
+    std::vector<double> wb(bins, 1.0);
+    const double binHz = sr / static_cast<double>(cfg.fftSize);
+    constexpr double pi = 3.14159265358979323846;
+    const double ramp = std::pow(2.0, 1.0 / 3.0); // 1/3 octave
+    for (std::size_t k = 0; k < bins; ++k) {
+        const double fz = static_cast<double>(k) * binHz;
+        double v = 1.0;
+        if (cfg.lowHz > 0.0) {
+            const double a = cfg.lowHz / ramp;
+            if (fz <= a) v = 0.0;
+            else if (fz < cfg.lowHz) v *= 0.5 - 0.5 * std::cos(pi * std::log(fz / a) / std::log(ramp));
+        }
+        if (cfg.highHz > 0.0) {
+            const double b = cfg.highHz * ramp;
+            if (fz >= b) v = 0.0;
+            else if (fz > cfg.highHz) v *= 0.5 + 0.5 * std::cos(pi * std::log(fz / cfg.highHz) / std::log(ramp));
+        }
+        wb[k] = v;
+    }
+    return wb;
+}
+
+std::vector<double> attackProtection(const std::vector<double>& x, const NoiseConfig& cfg, double sr) {
+    const std::size_t frames = stft::frameCount(x.size(), cfg.fftSize, cfg.hop);
+    std::vector<double> prot(frames, 0.0);
+    if (cfg.attackGuardMs <= 0.0 || frames == 0) return prot;
+    const auto wb = bandWeights(cfg, sr);
+    std::vector<double> e(frames, 0.0);
+    stft::forEachFrame(x, cfg.fftSize, cfg.hop, [&](std::size_t f, const std::vector<std::complex<double>>& X) {
+        double s = 0.0;
+        for (std::size_t k = 0; k < wb.size() && k < X.size(); ++k) s += wb[k] * std::norm(X[k]);
+        if (f < frames) e[f] = s;
+    });
+    const double hopMs = 1000.0 * static_cast<double>(cfg.hop) / sr;
+    const auto hold = static_cast<std::size_t>(std::ceil(cfg.attackGuardMs / hopMs));
+    const double rise = std::pow(10.0, cfg.attackRiseDb / 10.0);
+    for (std::size_t f = 1; f < frames; ++f) {
+        double ref = e[f - 1];
+        for (std::size_t j = 2; j <= 3 && j <= f; ++j) ref = std::min(ref, e[f - j]);
+        if (!(e[f] > rise * std::max(ref, 1e-30))) continue;
+        const std::size_t from = f - 1;
+        for (std::size_t i = from; i < frames && i <= f + 2 * hold; ++i) {
+            const double v = i <= f + hold ? 1.0 : 1.0 - static_cast<double>(i - f - hold) / static_cast<double>(hold + 1);
+            prot[i] = std::max(prot[i], v);
+        }
+    }
+    return prot;
+}
+
 std::vector<std::vector<double>> denoiseChannel(const std::vector<double>& x, const NoiseProfile& prof, const NoiseConfig& cfg,
                                                 double strength, const std::vector<const std::vector<double>*>& shadows,
                                                 DenoiseStats* stats) {
     const std::size_t bins = cfg.fftSize / 2 + 1;
     const double w = std::clamp(strength, 0.0, 1.0);
+    const double srUsed = prof.sampleRate > 0.0 ? prof.sampleRate : 48000.0;
+    const auto wb = bandWeights(cfg, srUsed);
+    const auto prot = attackProtection(x, cfg, srUsed);
     const double gMin = std::pow(10.0, -cfg.reductionDb / 20.0);
     const double xiMin = std::pow(10.0, cfg.xiMinDb / 10.0);
     std::vector<double> prevA2(bins, 0.0); // G^2 * gamma of the previous frame (decision-directed term)
@@ -385,12 +439,13 @@ std::vector<std::vector<double>> denoiseChannel(const std::vector<double>& x, co
         for (std::size_t k = 0; k < bins; ++k) {
             const double lam = prof.lambdaAt(f, k);
             double g = 1.0;
-            if (lam > 0.0) {
+            if (lam > 0.0 && wb[k] > 0.0) {
                 const double gamma = std::norm(X[k]) / lam;
                 const double xi = std::max(xiMin, cfg.ddAlpha * prevA2[k] + (1.0 - cfg.ddAlpha) * std::max(gamma - 1.0, 0.0));
                 const double G = std::max(lsaGain(xi, std::max(gamma, 1e-12)), gMin);
                 prevA2[k] = G * G * gamma;
-                g = 1.0 - w * (1.0 - G);
+                const double guard = f < prot.size() ? prot[f] : 0.0;
+                g = 1.0 - w * wb[k] * (1.0 - guard) * (1.0 - G);
             } else {
                 prevA2[k] = 0.0;
             }
@@ -426,6 +481,11 @@ std::vector<ParameterSpec> makeSpecs() {
          "Centred window in which the noise floor is searched (minimum statistics)"},
         {"force", "Process even if the floor is not stationary", Unit::Count, 0.0, 1.0, 0.0,
          "0 = only a confirmed stationary floor is offered for repair (default); 1 = always offer it"},
+        {"low_hz", "Lowest frequency touched", Unit::Hertz, 0.0, 20000.0, 0.0,
+         "0 = no lower limit. AIR BED mode: set e.g. 900 so kick and 808 are never touched"},
+        {"high_hz", "Highest frequency touched", Unit::Hertz, 0.0, 24000.0, 0.0, "0 = no upper limit"},
+        {"attack_guard_ms", "Hit guard", Unit::Milliseconds, 0.0, 200.0, 0.0,
+         "0 = off. AIR BED mode: drum hits keep their attack for this long; only the bed between hits is cut"},
     };
 }
 } // namespace
@@ -468,6 +528,9 @@ NoiseConfig DenoiseEngine::config() const {
     auto c = configForRate(sampleRate_);
     c.reductionDb = params_.at("reduction_db");
     c.minWindowSec = params_.at("min_window_ms") / 1000.0;
+    c.lowHz = params_.at("low_hz");
+    c.highHz = params_.at("high_hz");
+    c.attackGuardMs = params_.at("attack_guard_ms");
     return c;
 }
 
