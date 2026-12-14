@@ -70,6 +70,12 @@ A standalone C++23 audio restoration lab for AI-generated music: the engine core
   Acceptance criteria are frozen by SHA-256 before the held-out set opens; each module comes out validated,
   restricted, experimental or unavailable. `validate-real original.wav restored.wav` reports what can be said about a
   real song without a clean reference. See `reports/phase_S_validation.md`.
+- **Plain-English diagnostic assistant** (`counterwave_cli diagnose song.wav --say "the singer sounds underwater"`):
+  turns everyday words into possible causes (offline word table, no AI model, no internet), measures each cause on
+  the whole song, and explains what was detected, what is only suspected, what it would repair and preserve, what
+  might be lost or synthesised, how confident it is and whether those repairs passed validation. `--restore` runs
+  exactly the proposed repairs through Continuum; when nothing is found it does nothing. `explain "..."` shows what
+  it would check. See `reports/phase_T_diagnostic_assistant.md`.
 - **Competition lab** (`counterwave_cli compete`): six gap-repair methods, three click detectors and a per-click referee
   compete on the ground-truth lab under objectives fixed before the run; the simplest method that meets them all wins,
   or the lab abstains. First result: nobody qualified, LSAR and the AR detector stay. The referee (`restore --method
@@ -89,6 +95,8 @@ counterwave_cli budget song.wav song_clean.wav                            # how 
 counterwave_cli clean song.wav out.wav --preset gentle --budget           # stage-by-stage budget audit of the preset
 counterwave_cli validate results/ --split held-out --criteria validation/criteria_v1.json   # independent validation report
 counterwave_cli validate-real song.wav song_restored.wav                  # real song: detectors before/after, DNA, budget
+counterwave_cli diagnose song.wav --say "the cymbals sound fake" --out diag/        # describe it in your own words
+counterwave_cli diagnose song.wav --say "there is clicking" --out fixed/ --restore  # ... and repair exactly what was found
 counterwave_cli dna song.wav --out dna_folder/                             # what the guard protects, plus the protection map
 counterwave_cli clean-stems out_folder/ vocals.wav drums.wav bass.wav other.wav --preset gentle
 counterwave_cli stems   "Fingertips stems/" --preset gentle                # whole song as 12-13 stems (folder); or drag the folder onto STEMS_GENTLE_CLEAN.bat

@@ -1,0 +1,72 @@
+HEM DIAGNOSTIC ASSISTANT
+
+You said: "Something sounds wrong, but I cannot explain it."
+I heard that as: something wrong that is hard to describe.
+That is a starting point, not a diagnosis: every possible cause below was checked by measuring the song.
+
+POSSIBLE CAUSES CHECKED
+  [not found] hard clipping (flattened peaks): nothing measured
+  [found] clicks and pops: 3 repairable event(s), at 1:12.5 1:58.5 2:41.6 3:04.4
+  [found] dense crackle: 65 repairable event(s), first at 0:11.2 0:12.1 0:37.3 0:37.6 0:38.1
+  [found] low thumps and pulses: 2 repairable event(s), at 2:41.6
+  [found] a hum, buzz or steady tone: 2 repairable event(s) at 850.0 Hz
+  [possible] a steady hiss / noise floor: only uncertain signs: 2 noise-floor-unconfirmed (the engine does not repair these on its own)
+  [possible] fizz: random high-frequency spikes: only uncertain signs: 2 fizz-unconfirmed (the engine does not repair these on its own)
+  [found] AI haze / shimmer smeared over the high frequencies: the haze / sibilance / resonance stage would change the song by -34.1 dB relative to the song, in 111 region(s)
+  [found] unsteady harmonics (each overtone wobbling on its own): 4 repairable event(s), at 0:00.0 2:20.0 3:47.0; 5.0 s of unsteady harmonics
+  [not found] polarity, channel delay or out-of-phase bass: left/right correlation 0.71, bass correlation 0.77, width -7.7 dB, best alignment at 0 samples
+  [not found] a cut-off top end (missing air band): top-end cutoff 20133 Hz, air band -12.2 dB re the presence band, treble slope -12.0 dB/octave
+
+WHAT THE SOFTWARE DETECTED
+  - clicks and pops: 3 repairable event(s), at 1:12.5 1:58.5 2:41.6 3:04.4.
+  - dense crackle: 65 repairable event(s), first at 0:11.2 0:12.1 0:37.3 0:37.6 0:38.1.
+  - low thumps and pulses: 2 repairable event(s), at 2:41.6.
+  - a hum, buzz or steady tone: 2 repairable event(s) at 850.0 Hz.
+  - AI haze / shimmer smeared over the high frequencies: the haze / sibilance / resonance stage would change the song by -34.1 dB relative to the song, in 111 region(s).
+  - unsteady harmonics (each overtone wobbling on its own): 4 repairable event(s), at 0:00.0 2:20.0 3:47.0; 5.0 s of unsteady harmonics.
+
+WHAT IT SUSPECTS (NOT CONFIRMED)
+  - a steady hiss / noise floor: only uncertain signs: 2 noise-floor-unconfirmed (the engine does not repair these on its own). A constant broadband noise floor is heard as hiss or static.
+  - fizz: random high-frequency spikes: only uncertain signs: 2 fizz-unconfirmed (the engine does not repair these on its own). Short random spikes above about 4 kHz sound like sizzle on cymbals and S sounds.
+
+WHAT IT PROPOSES TO REPAIR
+  - Click repair (Impulse Zero): only the click samples are replaced
+  - Crackle repair: only the crackle samples are replaced
+  - Pulse and thump repair: only the pulse samples are replaced
+  - Hum and steady-tone removal (Hum Null): only the fitted steady tones are subtracted
+  - Haze, sibilance and resonance cleanup: digital haze, harsh sibilance and ringing resonances are turned down where they occur
+  - Warble smoothing (Harmonic Integrity): held notes with independently jittering harmonics are smoothed
+
+WHAT IT WILL PRESERVE
+  - Click repair (Impulse Zero): everything between clicks; dense drum rolls are protected
+  - Crackle repair: transients that look like crackle are protected
+  - Pulse and thump repair: dense rolls are protected
+  - Hum and steady-tone removal (Hum Null): everything that is not a never-moving tone
+  - Haze, sibilance and resonance cleanup: vocal body and drum hits (checked)
+  - Warble smoothing (Harmonic Integrity): vibrato (it moves all harmonics together)
+  - Always: the original file is never changed; every stage is checked against the song's Musical DNA (Full mix profile) and the correction budget, and backed off or rejected if it hurts.
+
+WHAT MIGHT BE LOST OR ESTIMATED
+  - Click repair (Impulse Zero): the replaced samples (AR interpolation)
+  - Crackle repair: the replaced samples
+  - Pulse and thump repair: the replaced samples
+  - Hum and steady-tone removal (Hum Null): nothing
+  - Haze, sibilance and resonance cleanup: nothing
+  - Warble smoothing (Harmonic Integrity): smoothed partials
+  - Anything removed is kept in the DIFFERENCE file, so you can hear exactly what was taken out.
+
+WHAT WOULD NEED SYNTHESIS
+  - nothing: no new content would be invented
+
+HAS THE PROPOSED PROCESSING BEEN VALIDATED?
+  - Click repair (Impulse Zero): restricted (repairs well (+4.8 dB) but took 2 hi-hat hits for clicks on clean material)
+  - Crackle repair: experimental (finds only about a quarter of lab crackles)
+  - Pulse and thump repair: experimental (finds about half of the lab pulses)
+  - Hum and steady-tone removal (Hum Null): experimental (can mistake long sustained plucked notes for steady tones)
+  - Haze, sibilance and resonance cleanup: not validated (not in the phase S suite; the budget showed its sibilance part can dull the top end)
+  - Warble smoothing (Harmonic Integrity): not validated (not in the phase S suite; its real-song flags are unconfirmed by ear)
+
+HOW CONFIDENT IT IS
+  Medium: 6 likely cause(s) measured, mean detector confidence 0.58. Detector confidences are rules of thumb, not calibrated probabilities. None of the proposed modules has passed the independent validation yet.
+
+To run exactly this repair: counterwave_cli continuum <song.wav> --out <folder> --approve declick,decrackle,dethump,hum,spectral,warble
