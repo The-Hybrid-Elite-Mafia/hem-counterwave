@@ -1,5 +1,15 @@
 # HEM CounterWave release notes
 
+## 1.1.1 — tuning pass (Continuum, sibilance)
+
+* **HEM Continuum** no longer treats sustained notes as hum: the hum slot only repairs a real 50 / 60 Hz mains hum
+  family. Full-length lab songs: SDR gain -3.0 / -4.7 dB -> +1.5 / +1.5 dB; change to a clean song -24 / -21 dB ->
+  -40 / -42 dB. Real songs now pass the correction budget.
+* **Sibilance stage** (Gentle / Deep Clean): softer, per-bin shaped cut with a built-in top-end limit. Full
+  Fingertips song, Gentle: top end turned down 1.23 -> 0.38 dB, worst band 2.07 -> 0.60 dB (inside the budget);
+  Deep: 1.61 -> 1.00 dB. Deep can still go further on a song really full of harsh "s" sounds.
+* Before / after numbers: `reports/tuning_v1_1_1.md`.
+
 ## 1.1.0 — one-press AUTO RESTORE
 
 * **AUTO RESTORE** button (restoration workspace toolbar): ANALYZE → approve every proposed repair → RESTORE →

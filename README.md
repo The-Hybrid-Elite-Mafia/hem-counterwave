@@ -1,12 +1,12 @@
 # HEM CounterWave — Omega Continuum
-**Hybrid Elite Mafia Audio Sciences** · version 1.1.0 (phases A-Y: engines, Continuum, validation, diagnosis, studio workspace, benchmark, listening lab, installer)
+**Hybrid Elite Mafia Audio Sciences** · version 1.1.1 (phases A-Y: engines, Continuum, validation, diagnosis, studio workspace, benchmark, listening lab, installer)
 
 A standalone C++23 audio restoration lab for AI-generated music: the engine core, a command-line tool and
 **HEM CounterWave Studio**, the desktop window.
 
 ## Install (Windows)
-Run `HEM_CounterWave_1.1.0_Setup_x64.exe` (per-user, no administrator rights; Start menu, optional desktop shortcut
-and "Open with" for WAV / FLAC / MP3), or unzip the portable `HEM_CounterWave_1.1.0_windows_x64.zip`. Full guide:
+Run `HEM_CounterWave_1.1.1_Setup_x64.exe` (per-user, no administrator rights; Start menu, optional desktop shortcut
+and "Open with" for WAV / FLAC / MP3), or unzip the portable `HEM_CounterWave_1.1.1_windows_x64.zip`. Full guide:
 [docs/USER_MANUAL.md](docs/USER_MANUAL.md). Release notes: [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md).
 
 ## HEM CounterWave Studio (Windows: `HEM_CounterWave_Studio.exe`)

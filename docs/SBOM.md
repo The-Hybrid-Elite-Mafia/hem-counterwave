@@ -1,8 +1,8 @@
-# Software bill of materials (1.1.0)
+# Software bill of materials (1.1.1)
 
 | Component | Version | Licence | Use | Shipped |
 |---|---|---|---|---|
-| HEM CounterWave first-party code | 1.1.0 | All rights reserved, Steven Reliford / The Hybrid Elite Mafia | everything in this repo | yes |
+| HEM CounterWave first-party code | 1.1.1 | All rights reserved, Steven Reliford / The Hybrid Elite Mafia | everything in this repo | yes |
 | C++ standard library (MSVC static CRT on Windows) | toolchain | toolchain | runtime | compiled in |
 | miniaudio | 0.11.26 (git tag) | Public domain (Unlicense) or MIT-0 | studio: WAV/MP3/FLAC decoding, audio output (WASAPI on Windows) | compiled in |
 | Dear ImGui | v1.91.9b (git tag) | MIT | studio window | compiled in |

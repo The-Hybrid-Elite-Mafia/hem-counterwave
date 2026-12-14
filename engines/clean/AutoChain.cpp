@@ -62,7 +62,9 @@ Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double 
     for (int k = 0; k < 3; ++k) {
         if (!s.enableStage[k + 2] || str[k] <= 0.0) { st[k] = {}; if (each) each[k] = Field(c.mag.frames, c.mag.bins, 1.0); continue; }
         Field g = k == 0 ? shimmerHazeGains(m, c.hp, fs, c.n, str[k], &st[k])
-                : k == 1 ? sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k])
+                : k == 1 ? sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k], s.sibilanceRatio,
+                                          s.sibilanceMaxCutDb, s.sibilanceShaped, s.sibilanceSongLimitDb, s.sibilancePhraseLimitDb,
+                                          s.sibilanceBurstCreditDb)
                          : resonanceGains(m, fs, c.n, str[k], s.resonanceThresholdDb, &st[k]);
         for (std::size_t i = 0; i < m.v.size(); ++i) { m.v[i] *= g.v[i]; total.v[i] *= g.v[i]; }
         if (each) each[k] = std::move(g);
@@ -290,6 +292,10 @@ ChainSettings presetSettings(Preset p) {
         s.stageScale[1] = 1.0;
         s.stageScale[2] = 1.0;
         s.sibilanceThresholdDb = 6.0;
+        s.sibilanceRatio = 0.5;     // v1.0.1 (was 1 x excess, max 12 dB, whole band)
+        s.sibilanceMaxCutDb = 6.0;
+        s.sibilanceShaped = true;
+        s.sibilanceBurstCreditDb = 0.0; // v1.1.1: Gentle never turns a top-end band down past the limits
         s.resonanceThresholdDb = 8.0;
         s.declickK = 12.0;
     } else {
@@ -298,7 +304,11 @@ ChainSettings presetSettings(Preset p) {
         s.stageScale[0] = 1.0;
         s.stageScale[1] = 1.0;
         s.stageScale[2] = 1.0;
-        s.sibilanceThresholdDb = 4.0;
+        s.sibilanceThresholdDb = 5.0; // v1.0.1 (was 4 dB)
+        s.sibilanceRatio = 0.35;    // v1.0.1 (was 1 x excess, max 12 dB, whole band)
+        s.sibilanceMaxCutDb = 5.0;
+        s.sibilanceShaped = true;
+        s.sibilanceBurstCreditDb = 2.0; // v1.1.1: Deep may go further on a song that really is full of harsh "s" sounds
         s.resonanceThresholdDb = 7.0;
         s.declickK = 10.0;
     }
