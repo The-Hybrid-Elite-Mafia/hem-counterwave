@@ -10,6 +10,7 @@
 #include <exception>
 #include <filesystem>
 #include <mutex>
+#include <stdexcept>
 #include <new>
 #include <optional>
 #include <sstream>
@@ -341,6 +342,11 @@ std::expected<SessionResult, std::string> runStemSession(std::vector<StemInput>&
                 }
                 AudioBuffer out;
                 auto rep = clean::runCleanupStages(stems[i].audio, s, out, true);
+                if (o.guard) {
+                    auto g = o.guard(i, stems[i].label, stems[i].audio, std::move(out), rep);
+                    if (!g) throw std::runtime_error(g.error());
+                    out = std::move(*g);
+                }
                 if (!rep.stages.empty()) {
                     if (bleedDb[i].empty()) rep.stages[0].status = active < 2 ? "skipped: fewer than two non-silent stems" : rep.stages[0].status;
                     else rep.stages[0].status = "applied (see stem session report)";

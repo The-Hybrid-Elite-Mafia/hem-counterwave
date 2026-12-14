@@ -216,6 +216,131 @@ def conflicts_reference(x, residuals, n=2048, thr_db=-60.0):
     return out
 
 
+def yin_reference(x, fs, min_hz=60.0, max_hz=1000.0, threshold=0.15):
+    """YIN (de Cheveigne & Kawahara 2002) with direct sums: difference function, cumulative mean
+    normalisation, first dip below the threshold followed down to its minimum, parabolic refinement."""
+    n = len(x)
+    W = n // 2
+    tau_max = min(int(np.floor(fs / min_hz)), W)
+    tau_min = max(2, int(np.floor(fs / max_hz)))
+    d = np.zeros(tau_max + 2)
+    d[0] = 1.0
+    running = 0.0
+    for tau in range(1, tau_max + 2):
+        if tau + W > n:
+            break
+        diff = np.sum((x[:W] - x[tau:tau + W]) ** 2)
+        running += diff
+        d[tau] = diff * tau / running if running > 0 else 1.0
+    last = min(tau_max, n - W)
+    tau = 0
+    t = tau_min
+    while t <= last:
+        if d[t] < threshold:
+            while t + 1 <= last and d[t + 1] < d[t]:
+                t += 1
+            tau = t
+            break
+        t += 1
+    if tau == 0:
+        tau = tau_min + int(np.argmin(d[tau_min:last + 1]))
+    shift = 0.0
+    if 1 <= tau and tau + 1 <= last:
+        den = d[tau - 1] - 2 * d[tau] + d[tau + 1]
+        if abs(den) > 1e-12:
+            s = 0.5 * (d[tau - 1] - d[tau + 1]) / den
+            if abs(s) < 1:
+                shift = s
+    return fs / (tau + shift), d[tau]
+
+
+def third_octave_bands(fs):
+    bands = []
+    k = 0
+    while True:
+        c = 25.0 * 2.0 ** (k / 3.0)
+        hi = c * 2.0 ** (1.0 / 6.0)
+        if hi > fs / 2:
+            break
+        bands.append((c * 2.0 ** (-1.0 / 6.0), c, hi))
+        k += 1
+    return bands
+
+
+def frames_of(x, n, hop):
+    N = len(x)
+    T = (N - 1 + hop - 1) // hop + 1
+    pad = np.concatenate([np.zeros(n // 2), x, np.zeros(n + hop * 2)])
+    return np.array([pad[f * hop: f * hop + n] for f in range(T)])  # frame f centred on sample f*hop
+
+
+def dna_features_reference(L, R, fs, n, hop):
+    w = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(n) / n)
+    XL = np.fft.rfft(frames_of(L, n, hop) * w, axis=1)
+    XR = np.fft.rfft(frames_of(R, n, hop) * w, axis=1)
+    M = 0.5 * (XL + XR)
+    P = np.abs(M) ** 2
+    f = np.arange(n // 2 + 1) * fs / n
+    bands = third_octave_bands(fs)
+    bandE = np.zeros((P.shape[0], len(bands)))
+    for b, (lo, c, hi) in enumerate(bands):
+        sel = (f >= lo) & (f < hi) & (np.arange(len(f)) > 0)
+        bandE[:, b] = P[:, sel].sum(axis=1)
+    groups = np.where(f < 250, 0, np.where(f < 2000, 1, np.where(f < 8000, 2, 3)))
+    st = np.zeros((P.shape[0], 12))
+    for g in range(4):
+        sel = (groups == g) & (np.arange(len(f)) > 0)
+        st[:, 3 * g] = (np.abs(XL[:, sel]) ** 2).sum(axis=1)
+        st[:, 3 * g + 1] = (np.abs(XR[:, sel]) ** 2).sum(axis=1)
+        st[:, 3 * g + 2] = (XL[:, sel] * np.conj(XR[:, sel])).real.sum(axis=1)
+    mag = np.abs(M)
+    prev = np.vstack([np.zeros((1, mag.shape[1])), mag[:-1]])
+    rise = np.maximum(0.0, mag - prev)
+    cls = np.where(f < 200, 0, np.where(f < 4000, 1, 2))
+    flux = np.zeros((P.shape[0], 3))
+    for c in range(3):
+        sel = (cls == c) & (np.arange(len(f)) > 0)
+        flux[:, c] = rise[:, sel].sum(axis=1)
+    chroma = np.zeros((P.shape[0], 12))
+    for k in range(len(f)):
+        if 55.0 <= f[k] <= 5000.0:
+            pc = int(np.round(12 * np.log2(f[k] / 440.0)))
+            chroma[:, pc % 12] += mag[:, k]
+    return bandE, st, flux, chroma
+
+
+def protection_reference(x, cand, mask, fs, n, hop):
+    """y = x + WOLA[(1 - p) * STFT(cand - x)] with periodic Hann analysis and synthesis windows."""
+    w = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(n) / n)
+    N = len(x)
+    d = cand - x
+    T = mask.shape[0]
+    f = np.arange(n // 2 + 1) * fs / n
+    bands = third_octave_bands(fs)
+    bidx = np.zeros(len(f), dtype=int)
+    for k, fk in enumerate(f):
+        if fk < bands[0][0]:
+            bidx[k] = 0
+            continue
+        bidx[k] = len(bands) - 1
+        for b, (lo, c, hi) in enumerate(bands):
+            if fk < hi:
+                bidx[k] = b
+                break
+    acc = np.zeros(N + n * 2)
+    nrm = np.zeros(N + n * 2)
+    pad = np.concatenate([np.zeros(n // 2), d, np.zeros(n + hop * 2)])
+    for fr in range(T):
+        seg = pad[fr * hop: fr * hop + n] * w
+        S = np.fft.rfft(seg) * (1.0 - mask[fr, bidx])
+        out = np.fft.irfft(S, n)
+        acc[fr * hop: fr * hop + n] += out * w
+        nrm[fr * hop: fr * hop + n] += w * w
+    acc = acc[n // 2: n // 2 + N]
+    nrm = nrm[n // 2: n // 2 + N]
+    return x + acc / nrm
+
+
 def main():
     exe, work = sys.argv[1], Path(sys.argv[2])
     work.mkdir(parents=True, exist_ok=True)
@@ -323,6 +448,30 @@ def main():
     same = len(ref) == len(got) and all(int(r[0]) == int(g[0]) and int(r[1]) == int(g[1]) and int(r[2]) == int(g[2]) and abs(r[3] - g[3]) < 1e-9
                                         for r, g in zip(ref, got))
     check("counterwave_conflicts", same, f"python {[(a, b, k, round(float(f), 4)) for a, b, k, f in ref]} vs C++ {[(int(a), int(b), int(k), round(float(f), 4)) for a, b, k, f in got]}")
+
+    # 10) Phase P Musical DNA: YIN, frame features, protection gate
+    yin_in = load(work, "dna_yin_in.f64")
+    f0_ref, ap_ref = yin_reference(yin_in, 48000.0)
+    f0_cpp, ap_cpp = load(work, "dna_yin_out.f64")
+    check("dna_yin_pitch", abs(f0_ref - f0_cpp) <= 1e-6 * f0_ref and abs(ap_ref - ap_cpp) < 1e-9 and abs(f0_ref - 196.5) < 0.5,
+          f"python {f0_ref:.6f} Hz (aperiodicity {ap_ref:.2e}) vs C++ {f0_cpp:.6f} Hz ({ap_cpp:.2e}); true 196.5 Hz")
+    meta = load(work, "dna_meta.f64").astype(int)
+    n, hop, T, NB = meta
+    L, R = load(work, "dna_l.f64"), load(work, "dna_r.f64")
+    bandE, st, flux, chroma = dna_features_reference(L, R, 48000.0, n, hop)
+    ok = bandE.shape == (T, NB)
+    def rel(a, b):
+        return float(np.max(np.abs(a - b)) / max(1e-30, np.max(np.abs(a))))
+    e1 = rel(bandE, load(work, "dna_bandE.f64").reshape(T, NB)) if ok else 1.0
+    e2 = rel(st, load(work, "dna_stereo.f64").reshape(T, 12)) if ok else 1.0
+    e3 = rel(flux, load(work, "dna_flux.f64").reshape(T, 3)) if ok else 1.0
+    e4 = rel(chroma, load(work, "dna_chroma.f64").reshape(T, 12)) if ok else 1.0
+    check("dna_frame_features", ok and max(e1, e2, e3, e4) < 1e-5,
+          f"{T} frames x {NB} bands; max rel err band {e1:.1e}, stereo {e2:.1e}, flux {e3:.1e}, chroma {e4:.1e} (single-precision storage)")
+    mask = load(work, "dna_mask.f64").reshape(T, NB)
+    prot_ref = protection_reference(L, load(work, "dna_cand_l.f64"), mask, 48000.0, n, hop)
+    err = np.max(np.abs(prot_ref - load(work, "dna_prot_l.f64")))
+    check("dna_protection_gate", err < 1e-12, f"max abs err {err:.2e}")
 
     (work / "python_reference_results.json").write_text(json.dumps(
         {"numpy": np.__version__, "results": RESULTS}, indent=2))

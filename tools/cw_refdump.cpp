@@ -9,6 +9,10 @@
 #include "core/lab/SpectralDefects.h"
 #include "core/residual/CounterWave.h"
 #include "engines/clean/AutoChain.h"
+#include "core/preservation/MusicalDna.h"
+
+#include <cmath>
+#include <numbers>
 
 #include <cstdio>
 #include <filesystem>
@@ -146,6 +150,44 @@ int main(int argc, char** argv) {
             cf.push_back(c.sharedTileFraction);
         }
         dump(d + "/cw_conflicts.f64", cf);
+    }
+    // 9) Phase P Musical DNA: YIN on one window, frame features of a short stereo signal, and the protection gate.
+    {
+        const double fs = 48000.0;
+        std::vector<double> win(2048);
+        for (std::size_t i = 0; i < win.size(); ++i) {
+            const double t = static_cast<double>(i) / fs;
+            win[i] = 0.3 * std::sin(2.0 * std::numbers::pi * 196.5 * t) + 0.15 * std::sin(2.0 * std::numbers::pi * 393.0 * t + 0.4) +
+                     0.05 * std::sin(2.0 * std::numbers::pi * 589.5 * t + 1.1);
+        }
+        dump(d + "/dna_yin_in.f64", win);
+        const auto [f0, ap] = dna::yin(win.data(), win.size(), fs);
+        dump(d + "/dna_yin_out.f64", {f0, ap});
+
+        AudioBuffer st = lab::makeCleanStereo(lab::Material::Mix, fs, 0.5, 77);
+        dump(d + "/dna_l.f64", st.channel(0));
+        dump(d + "/dna_r.f64", st.channel(1));
+        const auto F = dna::extractFeatures(st, 1);
+        auto asD = [](const std::vector<float>& v) { return std::vector<double>(v.begin(), v.end()); };
+        dump(d + "/dna_meta.f64", {static_cast<double>(F.fftSize), static_cast<double>(F.hop), static_cast<double>(F.frames), static_cast<double>(F.bands)});
+        dump(d + "/dna_bandE.f64", asD(F.bandE));
+        dump(d + "/dna_stereo.f64", asD(F.stereo));
+        dump(d + "/dna_flux.f64", asD(F.flux));
+        dump(d + "/dna_chroma.f64", asD(F.chroma));
+
+        // Protection gate with a deterministic mask; candidate = the signal with haze added.
+        AudioBuffer cand = st;
+        lab::addInto(cand, lab::makeHaze(st, -25.0, 5));
+        auto D = dna::MusicalDna::analyze(st, {});
+        if (!D) { std::fprintf(stderr, "dna analyze failed\n"); return 1; }
+        dna::Mask m = D->mask();
+        for (std::size_t f = 0; f < m.frames; ++f)
+            for (std::size_t bb = 0; bb < m.bands; ++bb) m.p[f * m.bands + bb] = static_cast<float>(0.5 + 0.5 * std::sin(0.37 * static_cast<double>(f) + 0.11 * static_cast<double>(bb)));
+        auto prot = dna::applyProtection(st, cand, m);
+        if (!prot) { std::fprintf(stderr, "applyProtection failed\n"); return 1; }
+        dump(d + "/dna_cand_l.f64", cand.channel(0));
+        dump(d + "/dna_prot_l.f64", prot->channel(0));
+        dump(d + "/dna_mask.f64", asD(m.p));
     }
     std::printf("reference dump written to %s\n", d.c_str());
     return 0;

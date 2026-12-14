@@ -43,6 +43,13 @@ A standalone C++23 audio restoration lab for AI-generated music: the engine core
   proves the stages add up exactly to the total change, flags stages that undo or repeat each other's work, and can
   reject a stage or a whole class of change (`--reject 2`, `--reject-class D`). Output unchanged. See
   `reports/phase_O_counterwave_core.md`.
+- **Musical DNA protection** (`dna`, `dna-check`, `clean --dna <profile>`, `stems --dna auto`): measures what makes the
+  original musical (pitch, vibrato, formants, kick/pick/drum attacks, bass, timing, tempo, harmony, dynamics, stereo,
+  ambience, intentional distortion, timbre, balance) with instrument profiles for vocals, drums, bass, guitars, keys,
+  synth, orchestral and full mixes, builds a protected-region map, and judges every correction against it. A correction
+  that damages the music is restored where it hurts, backed off, or rejected (the original is kept). User overrides:
+  `--protect 12.5-14[@2000-8000]`, `--allow 30-31`, `--dna-off id`, `--dna-limit id=value`. Off unless asked for.
+  See `reports/phase_P_musical_dna.md`.
 - **Competition lab** (`counterwave_cli compete`): six gap-repair methods, three click detectors and a per-click referee
   compete on the ground-truth lab under objectives fixed before the run; the simplest method that meets them all wins,
   or the lab abstains. First result: nobody qualified, LSAR and the AR detector stay. The referee (`restore --method
@@ -55,6 +62,8 @@ counterwave_cli restore song.wav song_fixed.wav --approve --residual what_change
 counterwave_cli bypass-check song.wav copy.wav           # proves the pass-through is bit-identical
 counterwave_cli clean song.wav song_clean.wav --preset gentle --difference removed.wav --report r.json
 counterwave_cli clean song.wav song_clean.wav --preset deep  # stronger, for rough Suno tracks
+counterwave_cli clean song.wav song_clean.wav --preset deep --dna mix      # same, guarded by the Musical DNA checks
+counterwave_cli dna song.wav --out dna_folder/                             # what the guard protects, plus the protection map
 counterwave_cli clean-stems out_folder/ vocals.wav drums.wav bass.wav other.wav --preset gentle
 counterwave_cli stems   "Fingertips stems/" --preset gentle                # whole song as 12-13 stems (folder); or drag the folder onto STEMS_GENTLE_CLEAN.bat
 counterwave_cli stems   "Fingertips stems/" --ai-rebuild all            # same, AI Rebuild on every stem that has a model (needs AI_PACK)
