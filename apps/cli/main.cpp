@@ -28,6 +28,7 @@
 #include "engines/defizz/Defizz.h"
 #include "engines/denoise/Denoise.h"
 #include "engines/dereverb/Dereverb.h"
+#include "engines/transient/TransientForge.h"
 #include "engines/dethump/Dethump.h"
 #include "engines/stems/StemSession.h"
 #include "engines/neural/AiRebuild.h"
@@ -75,7 +76,7 @@ int usage() {
         "                        [--budget [normal|strict]] [--budget-report audit.json]   (correction budget audit, report only)\n"
         "                        [--dna mix|vocals|drums|bass|guitars|keys|synth|orchestral [--dna-report r.json] + DNA options]\n"
         "  counterwave_cli continuum <in.wav> [--out folder] [--approve all|declick,hum,...] [--strength 0-100] [--deep]\n"
-        "                          [--skip id,id] [--generative] [--reverb] [--dna mix|vocals|...] [--budget normal|strict|off] + DNA options\n"
+        "                          [--skip id,id] [--generative] [--reverb] [--transients] [--dna mix|vocals|...] [--budget normal|strict|off] + DNA options\n"
         "                          (HEM Continuum full-song plan / restore)\n"
         "  counterwave_cli budget    <original.wav> <candidate.wav> [--level normal|strict] [--report r.json]   (correction budget)\n"
         "  counterwave_cli dna       <in.wav> [--profile mix|vocals|...] [--out folder] + DNA options   (Musical DNA of a recording)\n"
@@ -97,6 +98,8 @@ int usage() {
         "  counterwave_cli hum       <in.wav> [<out.wav>] [--difference removed.wav]   (mains hum family, steady whines)\n"
         "  counterwave_cli warble    <in.wav> [<out.wav>] [--difference removed.wav] [--set threshold_cents=0.5-20]\n"        "  counterwave_cli dereverb  <in.wav> [<out.wav>] [--difference removed.wav] [--set reduction_db=3-24] [--set t60_ms=100-5000]\n"
         "                          [--set force=1]   (SPACE RECLAIM: diffuse room / reverb reduction, stereo)\n"
+        "  counterwave_cli transient <in.wav> [<out.wav>] [--difference removed.wav] [--set min_smear_ms=2-40]\n"
+        "                          [--set reduction_db=3-30] [--set enhance_db=0-6]   (TRANSIENT FORGE: smeared attacks)\n"
         "'air' measures a hard treble cutoff (encoder low-pass). With an output it adds a SYNTHESISED high band above\n"
         "the cutoff (copied and tilted from the octave below; not recovered original audio). The difference file then\n"
         "holds minus the added band.\n"
@@ -109,6 +112,10 @@ int usage() {
         "cut. It repairs only when the song's tails are clearly more diffuse than its onsets ('excess-reverb'); --set force=1\n"
         "overrides that. It cannot tell reverb from deliberately wide parts (double-tracked guitars). In 'continuum' it\n"
         "only runs with --reverb.\n"
+        "'transient' (Transient Forge) finds hits whose attack is smeared: energy that swells in over 5 ms or more before\n"
+        "the hit (pre-echo, blur). It turns only that swell down to the level before it; the hit itself and everything after\n"
+        "it are never touched, so timing and groove stay. --set enhance_db lifts every attack instead: a subjective\n"
+        "enhancement, not a repair, kept under the input's peak. In 'continuum' it only runs with --transients.\n"
         "'hum' finds tones that never stop and never move (mains hum with its harmonics, line whine) and subtracts only\n"
         "the fitted tones. 'warble' finds held notes whose harmonics jitter independently of each other (watery codec\n"
         "smear; vibrato is not counted) and smooths them; it is a partial repair, not a waveform restoration.\n"
@@ -293,6 +300,7 @@ std::expected<continuum::Settings, std::string> parseContinuumSettings(int argc,
     s.deepSpectral = hasFlag(argc, argv, "--deep");
     s.allowGenerative = hasFlag(argc, argv, "--generative");
     s.allowReverbReduction = hasFlag(argc, argv, "--reverb");
+    s.allowTransientRepair = hasFlag(argc, argv, "--transients");
     for (const auto& id : splitList(argValue(argc, argv, "--skip"))) s.skip.insert(id);
     auto prof = dna::parseProfile(argValue(argc, argv, "--dna", "mix"));
     if (!prof) return std::unexpected(prof.error());
@@ -1273,6 +1281,7 @@ int main(int argc, char** argv) {
     if (cmd == "dethump" && argc >= 3) { dethump::DethumpEngine e; return cmdImpulseEngine(argc, argv, e, "pulses/thumps", "4"); }
     if (cmd == "denoise" && argc >= 3) { denoise::DenoiseEngine e; return cmdImpulseEngine(argc, argv, e, "noise floor", nullptr); }
     if (cmd == "dereverb" && argc >= 3) { dereverb::DereverbEngine e; return cmdImpulseEngine(argc, argv, e, "room / reverb", nullptr); }
+    if (cmd == "transient" && argc >= 3) { transient::TransientEngine e; return cmdImpulseEngine(argc, argv, e, "smeared attacks", nullptr); }
     if (cmd == "defizz" && argc >= 3) { defizz::DefizzEngine e; return cmdImpulseEngine(argc, argv, e, "fizz", nullptr); }
     if (cmd == "declip" && argc >= 3) { declip::DeclipEngine e; return cmdImpulseEngine(argc, argv, e, "hard clipping", nullptr); }
     if (cmd == "stereo" && argc >= 3) { stereo::StereoEngine e; (void)e.setParameter("apply_fixes", 1.0); return cmdImpulseEngine(argc, argv, e, "stereo/phase defects", nullptr); }

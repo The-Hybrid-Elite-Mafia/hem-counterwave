@@ -10,6 +10,7 @@
 #include "engines/denoise/Denoise.h"
 #include "engines/dereverb/Dereverb.h"
 #include "engines/dethump/Dethump.h"
+#include "engines/transient/TransientForge.h"
 #include "engines/hum/HumNull.h"
 #include "engines/stereo/StereoPhase.h"
 #include "engines/warble/Warble.h"
@@ -58,6 +59,9 @@ const SlotInfo kInfo[] = {
      "diffuse room / reverb sound is turned down where it is clearly decorrelated between left and right",
      "dry, coherent sound (vocals, bass, drums in the centre), attacks, everything below 120 Hz",
      "the reverb estimate (statistical)"},
+    {"transient", "Smeared-attack repair (Transient Forge)", Scale::Local, residual::Provenance::Deterministic, false, 0, 0, 0.005, 0.005,
+     "the swelling smear just before a smeared hit is turned down to the background",
+     "every hit itself and everything after it, held notes, groove and timing", "nothing"},
     {"defizz", "Fizz smoothing", Scale::Local, residual::Provenance::Deterministic, false, 4000, 0, 0.05, 0.05,
      "flickering high bands are smoothed", "everything below 4 kHz", "nothing"},
     {"spectral", "Haze, sibilance and resonance cleanup", Scale::Local, residual::Provenance::Deterministic, false, 2000, 0, 0.05, 0.05,
@@ -85,6 +89,7 @@ std::unique_ptr<IEngine> makeEngine(const std::string& id) {
     if (id == "hum") return std::make_unique<hum::HumEngine>();
     if (id == "denoise") return std::make_unique<denoise::DenoiseEngine>();
     if (id == "dereverb") return std::make_unique<dereverb::DereverbEngine>();
+    if (id == "transient") return std::make_unique<transient::TransientEngine>();
     if (id == "defizz") return std::make_unique<defizz::DefizzEngine>();
     if (id == "warble") return std::make_unique<warble::WarbleEngine>();
     if (id == "stereo") return std::make_unique<stereo::StereoEngine>();
@@ -100,6 +105,7 @@ bool actionable(const std::string& slot, const DetectedEvent& e, bool deep) {
     if (slot == "hum") return e.kind == "hum" || e.kind == "steady-tone";
     if (slot == "denoise") return e.kind == "noise-floor";
     if (slot == "dereverb") return e.kind == "excess-reverb";
+    if (slot == "transient") return e.kind == "smeared-attack";
     if (slot == "defizz") return e.kind == "fizz";
     if (slot == "warble") return e.kind == "warble";
     if (slot == "stereo") return e.kind == "polarity-inverted" || e.kind == "channel-delay" || e.kind == "bass-out-of-phase";
@@ -354,7 +360,7 @@ double slotStrengthOf(const Settings& s, const std::string& id) {
 std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s) {
     if (x.channels() < 1 || x.frames() == 0) return std::unexpected("Continuum: empty audio");
     for (const auto& id : s.skip)
-        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, denoise, dereverb, defizz, spectral, warble, stereo, air)"));
+        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, denoise, dereverb, transient, defizz, spectral, warble, stereo, air)"));
     if (!(s.strength >= 0.0 && s.strength <= 1.0)) return std::unexpected("Continuum: strength must be 0-100%");
     for (const auto& [id, v] : s.slotStrength) {
         if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' in the per-module strengths");
@@ -398,6 +404,11 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s
         }
         if (id == std::string("dereverb") && !s.allowReverbReduction) {
             a.abstainReason = "off unless you switch it on: reverb in a mix is usually meant to be there";
+            p.actions.push_back(std::move(a));
+            continue;
+        }
+        if (id == std::string("transient") && !s.allowTransientRepair) {
+            a.abstainReason = "off unless you switch it on: new, not yet judged by ear on real songs";
             p.actions.push_back(std::move(a));
             continue;
         }

@@ -50,8 +50,8 @@ TEST(restoration_rack_is_honest_and_complete) {
         }
         notBuilt += m.kind == ModuleKind::NotBuilt;
     }
-    CHECK(slots.size() == 12u); // every Continuum engine slot is on the rack (v1.2.0: + dereverb, module 14 SPACE RECLAIM)
-    CHECK(notBuilt == 10);
+    CHECK(slots.size() == 13u); // every Continuum engine slot is on the rack (v1.2.0: + dereverb 14, transient 15)
+    CHECK(notBuilt == 9);
 }
 
 TEST(restoration_zero_state_and_controls) {
@@ -74,6 +74,8 @@ TEST(restoration_zero_state_and_controls) {
     CHECK(!m.setStrength(13, 50.0).has_value());
     CHECK(m.setPower(14, true).has_value() && m.settings().allowReverbReduction); // Space Reclaim is real and opt-in
     CHECK(m.setPower(14, false).has_value() && !m.settings().allowReverbReduction);
+    CHECK(m.setPower(15, true).has_value() && m.settings().allowTransientRepair); // Transient Forge is real and opt-in
+    CHECK(m.setPower(15, false).has_value() && !m.settings().allowTransientRepair);
     CHECK(!m.setPower(25, true).has_value());
     CHECK(!m.setPower(6, true).has_value());
     m.setAllowGenerative(true);

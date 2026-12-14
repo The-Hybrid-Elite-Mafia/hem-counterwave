@@ -1,5 +1,17 @@
 # HEM CounterWave release notes
 
+## 1.2.0 — Space Reclaim, Transient Forge, resonance note gate
+
+* **14 SPACE RECLAIM** (`dereverb`): diffuse room / reverb reduction for stereo songs. Off unless switched on (rack
+  power, `continuum --reverb`). Lab: late-reverb error -1.85 -> -3.66 dB; a dry mix is not changed.
+* **15 TRANSIENT FORGE** (`transient`): turns down the smear that swells in before a smeared hit, never the hit
+  itself. Off unless switched on (rack power, `continuum --transients`). Lab: 17-19 of 30 smeared hits found, smear
+  before them -1.8 to -2.6 dB, attacks untouched, nothing found in clean material. Optional attack lift
+  (`enhance_db`) is labelled as an enhancement.
+* **Resonance stage** no longer cuts a held note's partials (Fingertips 3:36, 2016 Hz). Gentle Clean now keeps the
+  whole correction budget on Fingertips.
+* Numbers: `reports/v1_2_0_space_reclaim_transient_forge.md`.
+
 ## 1.1.1 — tuning pass (Continuum, sibilance)
 
 * **HEM Continuum** no longer treats sustained notes as hum: the hum slot only repairs a real 50 / 60 Hz mains hum
