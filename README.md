@@ -1,18 +1,25 @@
 # HEM CounterWave — Omega Continuum
-**Hybrid Elite Mafia Audio Sciences** · version 0.2.0 (Phases F, G, H foundation + Continuum auto-chain + first studio window)
+**Hybrid Elite Mafia Audio Sciences** · version 0.14.0 (phases A-U: engines, Continuum, validation, diagnosis, full studio workspace)
 
 A standalone C++23 audio restoration lab for AI-generated music: the engine core, a command-line tool and
 **HEM CounterWave Studio**, the desktop window.
 
 ## HEM CounterWave Studio (Windows: `HEM_CounterWave_Studio.exe`)
-1. Double-click the program, then drop a song (WAV, FLAC or MP3) onto the window, or press **OPEN SONG**.
-2. **Gentle Clean** and then **Deep Clean** render by themselves in the background (about a minute each for a
-   4-minute song). Press **SPACE** to listen to the original meanwhile.
-3. Press **1** BEFORE, **2** GENTLE, **3** DEEP to switch at the same spot in the song (click-free 10 ms crossfade).
-   **4** and **5** play only what each preset removed; the *Removed boost* slider makes that louder to hear.
-4. Shift-drag over the waveform to loop a section (**L** toggles the loop). Mouse wheel zooms, double-click shows the whole song.
-5. **SAVE FILES** writes `<song>_GENTLE_CLEAN.wav` (or DEEP), the `_DIFFERENCE.wav` file and the report next to the
-   song, exactly like the .bat tools. The original is never changed. Nothing goes online.
+The window opens on the **restoration workspace** (Steven's target layout). Nothing is ever processed on import.
+1. **IMPORT** a song (WAV, FLAC or MP3) or drop it on the window. Everything starts in the zero state: every module off at 0%.
+2. **ANALYZE** scans the whole song with every engine (a few minutes for a 4-minute song). The song is not changed.
+   The ARTIFACT MAP / MUSICAL PROTECTION / CONFIDENCE lanes and the RESTORATION PLAN fill in.
+3. Tick plan lines (or **APPROVE ALL**), or describe what you hear in the **DIAGNOSTIC ASSISTANT** and press
+   **APPLY SUGGESTION**, or set modules by hand in the 27-module **RESTORATION ENGINE RACK** (power + strength). The
+   **HEM CONTINUUM** knob is the master strength. Modules marked NOT BUILT have no engine yet and cannot be switched on.
+4. **RESTORE**. Compare with **MONITOR A ORIGINAL / B RESTORED / Δ DIFFERENCE** (keys 1 / 2 / 3, same spot, no click).
+   **S** on a rack module plays only what that module changed. **UNDO / REDO** step through the last 3 restores.
+5. **VALIDATE** measures the restored song against the original; **EXPORT** writes `<song>_RESTORED.wav`,
+   `_DIFFERENCE.wav` and the reports next to the song. The original is never changed. Nothing goes online.
+
+**QUICK CLEAN** (top right) opens the one-click screen: press RENDER on **Gentle Clean** / **Deep Clean**, switch
+BEFORE / GENTLE / DEEP / what each removed with keys 1-5, SAVE FILES. Stem folders (12-13 Suno stems) and the optional
+AI Rebuild live there too.
 
 ## What works today (built and tested)
 - **Lossless WAV in/out**: 16-bit, 24-bit, 32-bit integer and 32/64-bit float, 44.1–192 kHz, mono or stereo.

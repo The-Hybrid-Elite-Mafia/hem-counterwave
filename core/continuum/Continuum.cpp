@@ -304,11 +304,22 @@ std::string sampleFingerprint(const AudioBuffer& x) {
     return Sha256::hex(bytes);
 }
 
+namespace {
+double slotStrengthOf(const Settings& s, const std::string& id) {
+    const auto it = s.slotStrength.find(id);
+    return it == s.slotStrength.end() ? 1.0 : std::clamp(it->second, 0.0, 1.0);
+}
+} // namespace
+
 std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s) {
     if (x.channels() < 1 || x.frames() == 0) return std::unexpected("Continuum: empty audio");
     for (const auto& id : s.skip)
         if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, denoise, defizz, spectral, warble, stereo, air)"));
     if (!(s.strength >= 0.0 && s.strength <= 1.0)) return std::unexpected("Continuum: strength must be 0-100%");
+    for (const auto& [id, v] : s.slotStrength) {
+        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' in the per-module strengths");
+        if (!(v >= 0.0 && v <= 1.0)) return std::unexpected("Continuum: module strength must be 0-100% (" + id + ")");
+    }
     Plan p;
     p.sourceFingerprint = sampleFingerprint(x);
     p.seconds = x.durationSeconds();
@@ -368,7 +379,7 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s
             p.actions.push_back(std::move(a));
             continue;
         }
-        const auto w = slotTrajectory(info, run->approved, N, fs, s.strength);
+        const auto w = slotTrajectory(info, run->approved, N, fs, s.strength * slotStrengthOf(s, id));
         std::size_t on = 0;
         double sum = 0.0;
         bool inR = false;
@@ -438,6 +449,8 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
     std::size_t approved = 0;
     for (const auto& a : plan.actions) approved += a.approved;
     if (approved == 0) return std::unexpected("Continuum: nothing approved (analysis only: the song was not changed)");
+    for (const auto& [id, v] : s.slotStrength)
+        if (!(v >= 0.0 && v <= 1.0)) return std::unexpected("Continuum: module strength must be 0-100% (" + id + ")");
     auto dnaRes = dna::MusicalDna::analyze(x, s.dna);
     if (!dnaRes) return std::unexpected(dnaRes.error());
     const auto& D = *dnaRes;
@@ -488,7 +501,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         }
         auto cand = processSlot(a.id, y, *run);
         if (!cand) return std::unexpected(cand.error());
-        const auto w = slotTrajectory(info, run->approved, N, fs, s.strength);
+        const auto w = slotTrajectory(info, run->approved, N, fs, s.strength * slotStrengthOf(s, a.id));
         st.frameWeight = frameMax(w, T, hop);
         allowed.clear();
         if (a.id == "hum")

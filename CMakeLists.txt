@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(HEMCounterWave VERSION 0.13.0 LANGUAGES CXX)
+project(HEMCounterWave VERSION 0.14.0 LANGUAGES CXX)
 
 # HEM CounterWave — Omega Continuum
 # Phase F/G/H foundation build. No third-party dependencies are required for
@@ -194,6 +194,8 @@ if(CW_BUILD_STUDIO)
     apps/studio/PlaybackEngine.cpp
     apps/studio/StudioSession.cpp
     apps/studio/Media.cpp
+    apps/studio/RestorationModel.cpp
+    apps/studio/SpectrumImage.cpp
   )
   target_link_libraries(cw_studio PUBLIC cw_core cw_miniaudio)
 
@@ -223,6 +225,7 @@ if(CW_BUILD_STUDIO)
 
   add_executable(HEM_CounterWave_Studio WIN32
     apps/studio/StudioApp.cpp
+    apps/studio/RestorationView.cpp
     apps/studio/HemTheme.cpp
     apps/studio/Platform.cpp
     ${CW_FONT_CPP})
@@ -231,7 +234,7 @@ if(CW_BUILD_STUDIO)
     target_link_options(HEM_CounterWave_Studio PRIVATE /ENTRY:mainCRTStartup)
   endif()
   if(WIN32)
-    target_link_libraries(HEM_CounterWave_Studio PRIVATE comdlg32 shell32 ole32)
+    target_link_libraries(HEM_CounterWave_Studio PRIVATE comdlg32 shell32 ole32 psapi)
   endif()
 endif()
 
@@ -278,6 +281,8 @@ if(CW_BUILD_STUDIO)
     tests/studio/test_playback_engine.cpp
     tests/studio/test_studio_session.cpp
     tests/studio/test_media.cpp
+    tests/studio/test_restoration_model.cpp
+    tests/studio/test_spectrum_image.cpp
   )
   target_link_libraries(studio_tests PRIVATE cw_studio)
   target_compile_definitions(studio_tests PRIVATE CW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

@@ -288,3 +288,31 @@ TEST(continuum_correction_budget_backs_off_or_rejects) {
     CHECK(!r2->budgetOn);
     CHECK(continuum::toJson(*r).find("\"budget\"") != std::string::npos);
 }
+
+TEST(continuum_per_slot_strength_scales_and_validates) {
+    const auto& c = damagedCase();
+    auto p = damagedPlan();
+    CHECK(continuum::approve(p, "declick").has_value());
+    continuum::Settings full;
+    full.budget = budget::Level::Off;
+    auto rFull = continuum::execute(c.damaged, p, full);
+    continuum::Settings off = full;
+    off.slotStrength["declick"] = 0.0; // the studio rack at 0% for this module: nothing may change
+    auto rOff = continuum::execute(c.damaged, p, off);
+    continuum::Settings other = full;
+    other.slotStrength["hum"] = 0.0; // another slot at 0% does not affect declick
+    auto rOther = continuum::execute(c.damaged, p, other);
+    CHECK(rFull.has_value() && rOff.has_value() && rOther.has_value());
+    if (!rFull || !rOff || !rOther) return;
+    for (int ch = 0; ch < 2; ++ch) {
+        CHECK(rOff->restored.channel(ch) == c.damaged.channel(ch));
+        CHECK(rOther->restored.channel(ch) == rFull->restored.channel(ch));
+    }
+    CHECK(rFull->restored.channel(0) != c.damaged.channel(0));
+    continuum::Settings bad = full;
+    bad.slotStrength["nonsense"] = 0.5;
+    CHECK(!continuum::analyze(c.damaged, bad).has_value());
+    bad = full;
+    bad.slotStrength["declick"] = 1.5;
+    CHECK(!continuum::execute(c.damaged, p, bad).has_value());
+}

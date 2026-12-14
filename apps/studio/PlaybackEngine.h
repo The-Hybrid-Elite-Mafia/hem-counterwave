@@ -38,13 +38,16 @@ enum class Source : int {
     Deep = 2,         // Deep Clean result
     GentleRemoved = 3, // original - Gentle Clean  (exactly what Gentle took out)
     DeepRemoved = 4,   // original - Deep Clean
+    Restored = 5,      // the restoration workspace's result (Continuum)
+    RestoredDifference = 6, // original - restored (what the restoration removed or added)
+    Solo = 7,          // one module's own residual (what that stage alone changed), with the listen boost
 };
-constexpr int kSourceCount = 5;
+constexpr int kSourceCount = 8;
 const char* sourceLabel(Source s) noexcept;
 
-// Track slots: 0 = original, 1 = gentle, 2 = deep.
-enum class Slot : int { Original = 0, Gentle = 1, Deep = 2 };
-constexpr int kSlotCount = 3;
+// Track slots: 0 = original, 1 = gentle, 2 = deep, 3 = restored (restoration workspace), 4 = solo (one stage's residual).
+enum class Slot : int { Original = 0, Gentle = 1, Deep = 2, Restored = 3, Solo = 4 };
+constexpr int kSlotCount = 5;
 
 struct MeterSnapshot {
     float peak[2] = {0.f, 0.f};   // linear peak of the last block per output channel
@@ -71,10 +74,15 @@ public:
     Source audibleSource() const noexcept;
     void setMonitorGainDb(double db) noexcept;    // default 0 dB (unity)
     void setRemovedBoostDb(double db) noexcept;   // listen boost for the "removed" sources only, default 0 dB
+    void setInputGainDb(double db) noexcept;      // level of the BEFORE source only, default 0 dB (unity, bit-exact)
+    void setOutputGainDb(double db) noexcept;     // level of every other source, default 0 dB (unity, bit-exact)
     void setLoop(bool enabled, double startSeconds, double endSeconds) noexcept;
     double positionSeconds() const noexcept;
     double durationSeconds() const noexcept;
-    MeterSnapshot meters() const noexcept;
+    MeterSnapshot meters() const noexcept;      // what leaves the program (after monitor volume)
+    // INPUT meters: the original song at the play position, times the input gain, over the frames played in the
+    // last block (zero while stopped). Independent of the monitor volume and of the source being heard.
+    MeterSnapshot inputMeters() const noexcept;
 
     // Length of every click-free transition (default 10 ms).
     void setFadeMilliseconds(double ms) noexcept;
@@ -100,6 +108,8 @@ private:
     std::atomic<std::int64_t> seekRequest_{-1};
     std::atomic<float> monitorGain_{1.0f};
     std::atomic<float> removedGain_{1.0f};
+    std::atomic<float> inputGain_{1.0f};
+    std::atomic<float> outputGain_{1.0f};
     std::atomic<bool> loopOn_{false};
     std::atomic<std::int64_t> loopStart_{0}, loopEnd_{0};
     std::atomic<int> fadeLen_{480};
@@ -118,6 +128,8 @@ private:
 
     std::atomic<float> meterPeak_[2];
     std::atomic<float> meterRms_[2];
+    std::atomic<float> inPeak_[2];
+    std::atomic<float> inRms_[2];
     std::atomic<std::uint64_t> blocks_{0};
 };
 

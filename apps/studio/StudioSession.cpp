@@ -290,6 +290,7 @@ void StudioSession::closeSong() {
     originalTrack_.reset();
     originalOverview_.reset();
     original_.reset();
+    ++serial_;
     song_ = SongView{};
     stemMode_ = false;
     stemFolder_.clear();
@@ -302,6 +303,10 @@ void StudioSession::closeSong() {
 }
 
 void StudioSession::setOriginal(std::shared_ptr<const AudioBuffer> a) {
+    // the restoration workspace's tracks belong to the previous BEFORE (the audio callback is not running here)
+    engine_.publish(Slot::Restored, nullptr);
+    engine_.publish(Slot::Solo, nullptr);
+    ++serial_;
     originalTrack_ = std::make_unique<Track>(toTrack(*a));
     originalOverview_ = std::make_unique<Overview>(buildOverview(*originalTrack_));
     original_ = std::move(a);
@@ -662,6 +667,8 @@ const Track* StudioSession::track(Slot s) const noexcept {
     case Slot::Original: return originalTrack_.get();
     case Slot::Gentle: return gentle_.track.get();
     case Slot::Deep: return deep_.track.get();
+    case Slot::Restored:
+    case Slot::Solo: return nullptr; // owned by the restoration workspace
     }
     return nullptr;
 }
@@ -671,6 +678,8 @@ const Overview* StudioSession::overview(Slot s) const noexcept {
     case Slot::Original: return originalOverview_.get();
     case Slot::Gentle: return gentle_.overview.get();
     case Slot::Deep: return deep_.overview.get();
+    case Slot::Restored:
+    case Slot::Solo: return nullptr; // owned by the restoration workspace
     }
     return nullptr;
 }
