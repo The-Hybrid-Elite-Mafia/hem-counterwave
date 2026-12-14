@@ -1,4 +1,5 @@
 // Phase U: restoration workspace model (27-module rack, analyze / plan / restore / validate / assistant / export).
+#include "apps/studio/Media.h"
 #include "apps/studio/RestorationModel.h"
 #include "core/lab/DegradationLab.h"
 #include "core/validation/Validation.h"
@@ -178,4 +179,59 @@ TEST(restoration_full_workflow_on_clicks) {
     CHECK(m.state() == WorkState::Idle && m.plan() == nullptr && m.restoredTrack() == nullptr);
     CHECK(!m.module(1).power && m.masterPct() == 0.0);
     CHECK(!eng.sourceAvailable(Source::Restored));
+}
+
+TEST(restoration_auto_restore_one_press) {
+    PlaybackEngine eng;
+    StudioSession s(eng);
+    RestorationModel m(s, eng);
+    CHECK(!m.startAuto().has_value()); // no song
+    const AudioBuffer clean = cleanSong();
+    const AudioBuffer dirty = clickySong();
+    const auto dir = tempDir("cw_restoration_auto");
+    s.openBuffer(dirty, (dir / "song.wav").string(), "WAV", true);
+    m.update();
+    CHECK(m.autoStep() == AutoStep::Off);
+    // one press: analyze -> approve -> restore -> validate -> export, with no other call
+    CHECK(m.startAuto().has_value());
+    CHECK(m.autoRunning() && m.autoStep() == AutoStep::Analyzing);
+    CHECK(!m.startAuto().has_value()); // a second press while running is refused
+    CHECK(m.waitIdle(600.0));
+    if (m.autoStep() != AutoStep::Done) INFO("auto ended in step %d: %s", static_cast<int>(m.autoStep()), m.autoText().c_str());
+    CHECK(m.autoStep() == AutoStep::Done);
+    CHECK(m.planLineApproved("declick"));
+    CHECK(m.masterPct() == 100.0);
+    CHECK(m.result() != nullptr && m.validationReport() != nullptr);
+    CHECK(validation::sdrDb(clean, m.result()->restored) > validation::sdrDb(clean, dirty) + 1.0);
+    CHECK(!m.autoFiles().empty());
+    bool restoredWritten = false;
+    for (const auto& f : m.autoFiles()) {
+        CHECK(std::filesystem::exists(cw::studio::pathFromUtf8(f)));
+        if (f.find("_RESTORED.wav") != std::string::npos) restoredWritten = true;
+    }
+    CHECK(restoredWritten);
+    CHECK(m.autoText().find("Done. ") == 0 && m.autoText().find("repairs kept") != std::string::npos);
+
+    // stop: requested during the scan, the run ends after it with nothing restored or exported
+    StudioSession s2(eng);
+    RestorationModel m2(s2, eng);
+    s2.openBuffer(dirty, (dir / "song2.wav").string(), "WAV", true);
+    m2.update();
+    CHECK(m2.startAuto().has_value());
+    m2.stopAuto();
+    CHECK(m2.waitIdle(600.0));
+    CHECK(m2.autoStep() == AutoStep::Stopped);
+    CHECK(m2.result() == nullptr && m2.autoFiles().empty());
+
+    // a clean song with nothing proposed is left untouched and nothing is written
+    StudioSession s3(eng);
+    RestorationModel m3(s3, eng);
+    AudioBuffer silence(2, 48000 * 3, 48000.0);
+    s3.openBuffer(silence, (dir / "silence.wav").string(), "WAV", true);
+    m3.update();
+    CHECK(m3.startAuto().has_value());
+    CHECK(m3.waitIdle(600.0));
+    if (m3.autoStep() != AutoStep::NothingToDo) INFO("silence auto ended in step %d: %s", static_cast<int>(m3.autoStep()), m3.autoText().c_str());
+    CHECK(m3.autoStep() == AutoStep::NothingToDo);
+    CHECK(m3.result() == nullptr && m3.autoFiles().empty());
 }

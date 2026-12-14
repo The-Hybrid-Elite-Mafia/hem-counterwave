@@ -255,6 +255,15 @@ void RestorationView::draw(const ViewFonts& fonts, float scale, const ViewAction
     inGain_ = static_cast<float>(model_.inputGainDb());
     outGain_ = static_cast<float>(model_.outputGainDb());
     master_ = static_cast<float>(model_.masterPct());
+    if (model_.autoStep() != lastAuto_) { // AUTO RESTORE progress goes to the status bar, one line per step
+        lastAuto_ = model_.autoStep();
+        if (lastAuto_ != AutoStep::Off) actions_.status(model_.autoText(), lastAuto_ == AutoStep::Failed);
+        if (lastAuto_ == AutoStep::Done) {
+            selectSource(Source::Restored);
+            setTab(WorkspaceTab::Reports);
+            reportTab_ = 1;
+        }
+    }
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float W = vp->Size.x, H = vp->Size.y;
@@ -352,7 +361,7 @@ void RestorationView::drawToolbar(float w, float h) {
     const bool loaded = session_.song().loaded;
     const bool busy = model_.busy();
     ImGui::PushFont(f_.big);
-    const float bw = std::min(150.0f * s_, (w - 520 * s_) / 8.0f);
+    const float bw = std::min(150.0f * s_, (w - 660 * s_) / 7.4f);
     if (button("IMPORT", ImVec2(bw, bh), false, !busy)) actions_.importSong();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open a song (WAV, FLAC, MP3). Nothing is processed until you ask.");
     ImGui::SameLine();
@@ -394,6 +403,25 @@ void RestorationView::drawToolbar(float w, float h) {
     ImGui::TextColored(hem::toVec(hem::kText), "%s", loaded ? session_.song().name.c_str() : "Untitled (no song)");
     ImGui::PopFont();
     ImGui::EndGroup();
+    ImGui::SameLine();
+    ImGui::SetCursorPos(ImVec2(w - 350 * s_, 6 * s_));
+    ImGui::PushFont(f_.big);
+    if (model_.autoRunning()) {
+        if (button(model_.autoStep() == AutoStep::Analyzing ? "AUTO 1/4  STOP" : model_.autoStep() == AutoStep::Restoring ? "AUTO 2/4  STOP" : "AUTO 3/4  STOP",
+                   ImVec2(190 * s_, bh), true, true, hem::kAmber)) {
+            model_.stopAuto();
+            actions_.status("AUTO will stop after the step that is running.", false);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop the automatic run after the current step (nothing is exported).");
+    } else {
+        if (button("AUTO RESTORE", ImVec2(190 * s_, bh), false, loaded && !busy && !session_.stemMode(), hem::kAmber)) {
+            act(model_.startAuto(), "AUTO RESTORE started: scan, repair, check, save. You can walk away.");
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("One press does everything: ANALYZE, approve every proposed repair, RESTORE (every stage checked against\n"
+                              "the Musical DNA), VALIDATE, and save the restored song, DIFFERENCE and reports next to the song.");
+    }
+    ImGui::PopFont();
     ImGui::SameLine();
     ImGui::SetCursorPos(ImVec2(w - 150 * s_, 6 * s_));
     if (button("QUICK CLEAN", ImVec2(140 * s_, bh), false, !busy)) actions_.quickClean();
