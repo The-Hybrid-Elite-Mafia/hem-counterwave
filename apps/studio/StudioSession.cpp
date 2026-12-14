@@ -306,6 +306,7 @@ void StudioSession::setOriginal(std::shared_ptr<const AudioBuffer> a) {
     // the restoration workspace's tracks belong to the previous BEFORE (the audio callback is not running here)
     engine_.publish(Slot::Restored, nullptr);
     engine_.publish(Slot::Solo, nullptr);
+    engine_.publish(Slot::Anchor, nullptr);
     ++serial_;
     originalTrack_ = std::make_unique<Track>(toTrack(*a));
     originalOverview_ = std::make_unique<Overview>(buildOverview(*originalTrack_));
@@ -668,7 +669,8 @@ const Track* StudioSession::track(Slot s) const noexcept {
     case Slot::Gentle: return gentle_.track.get();
     case Slot::Deep: return deep_.track.get();
     case Slot::Restored:
-    case Slot::Solo: return nullptr; // owned by the restoration workspace
+    case Slot::Solo:
+    case Slot::Anchor: return nullptr; // owned by the restoration workspace / listening lab
     }
     return nullptr;
 }
@@ -679,7 +681,8 @@ const Overview* StudioSession::overview(Slot s) const noexcept {
     case Slot::Gentle: return gentle_.overview.get();
     case Slot::Deep: return deep_.overview.get();
     case Slot::Restored:
-    case Slot::Solo: return nullptr; // owned by the restoration workspace
+    case Slot::Solo:
+    case Slot::Anchor: return nullptr; // owned by the restoration workspace / listening lab
     }
     return nullptr;
 }

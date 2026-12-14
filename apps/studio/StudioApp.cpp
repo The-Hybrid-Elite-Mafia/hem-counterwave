@@ -12,7 +12,7 @@
 //   --open <song or stem folder>  --stem <n> (stem mode: listen to stem n alone)  --select <1-5>  --seek <seconds>  --zoom <start> <end>  --loop <start> <end>
 //   --boost <dB>  --wait-renders (quick clean: render Gentle + Deep and wait)  --null-audio  --screenshot <file.ppm>  --frames <n>  --size <w> <h>  --play
 //   --ai-rebuild (stem mode: turn the AI Rebuild on when the folder opens)  --ai-pack <folder>
-//   --workspace restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --source <a|b|c>  --spectrum <a|b|c>
+//   --workspace restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --source <a|b|c>  --spectrum <a|b|c>  --listen <abx|preference|mushra>
 #include "apps/studio/HemTheme.h"
 #include "apps/studio/Media.h"
 #include "apps/studio/PlaybackEngine.h"
@@ -97,6 +97,7 @@ struct Options {
     bool analyze = false, restore = false;
     std::string preset, diagnose, source, spectrum;
     int tab = 0;
+    std::string listen; // --listen abx|preference|mushra : start a blind test (original vs restored/anchor)
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -125,6 +126,7 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--preset" && i + 1 < argc) o.preset = argv[++i];
         else if (a == "--diagnose" && i + 1 < argc) o.diagnose = argv[++i];
         else if (a == "--tab" && i + 1 < argc) o.tab = std::atoi(argv[++i]);
+        else if (a == "--listen" && i + 1 < argc) o.listen = argv[++i];
         else if (a == "--source" && i + 1 < argc) o.source = argv[++i];
         else if (a == "--spectrum" && i + 1 < argc) o.spectrum = argv[++i];
         else if (a.size() > 0 && a[0] != '-' && o.open.empty()) o.open = a; // "open with" / drag onto the .exe
@@ -223,6 +225,17 @@ public:
             model_.update();
         }
         if (opt_.tab >= 1 && opt_.tab <= kWorkspaceTabs) view_.setTab(static_cast<WorkspaceTab>(opt_.tab - 1));
+        if (!opt_.listen.empty()) {
+            ListeningSetup st;
+            st.kind = opt_.listen == "mushra" ? listening::Kind::Mushra : opt_.listen == "preference" ? listening::Kind::Preference : listening::Kind::Abx;
+            st.stimuli = {"original", model_.result() ? "restored" : "anchor_3k5"};
+            st.seed = 1;
+            report("listening test", listen_.start(st));
+            if (listen_.session()) {
+                report("listening play", listen_.play(st.kind == listening::Kind::Abx ? "X" : st.kind == listening::Kind::Preference ? "1" : "REF"));
+                view_.setTab(WorkspaceTab::Listening);
+            }
+        }
         auto kindOf = [](const std::string& k) { return k == "b" ? SpectrumKind::Restored : k == "c" ? SpectrumKind::Difference : SpectrumKind::Original; };
         if (!opt_.spectrum.empty()) view_.setSpectrumKind(kindOf(opt_.spectrum));
         if (!opt_.source.empty()) {
@@ -262,6 +275,7 @@ public:
         if (pendingAi_ >= 0) { const bool on = pendingAi_ == 1; pendingAi_ = -1; switchAiRebuild(on); }
         session_.poll();
         model_.update();
+        listen_.update();
         announceRenders();
         if (quick_) handleKeys();
         else view_.handleKeys();
@@ -1198,7 +1212,8 @@ private:
     StudioSession session_{engine_};
     AudioOutput output_;
     RestorationModel model_{session_, engine_};
-    RestorationView view_{session_, engine_, model_};
+    ListeningLabModel listen_{session_, engine_, model_};
+    RestorationView view_{session_, engine_, model_, listen_};
     bool quick_ = false;
 
     std::string pendingOpen_;

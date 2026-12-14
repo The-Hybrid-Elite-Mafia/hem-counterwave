@@ -17,6 +17,14 @@ The window opens on the **restoration workspace** (Steven's target layout). Noth
 5. **VALIDATE** measures the restored song against the original; **EXPORT** writes `<song>_RESTORED.wav`,
    `_DIFFERENCE.wav` and the reports next to the song. The original is never changed. Nothing goes online.
 
+**LISTENING LAB** tab: a blind test the program runs for you. Pick ABX (can I hear a difference?), PREFERENCE (which
+sounds better?) or MUSHRA (rate versions 0-100 against the original, with a hidden reference and a dull 3.5 kHz
+anchor). Versions are level-matched and play from the same spot; labels stay hidden until the end; SAVE RESULTS writes
+the answers and the revealed mapping next to the song.
+
+**BENCHMARK.bat**: drag songs onto it to benchmark Gentle, Deep and HEM Continuum on lab songs with a known clean
+original plus your own songs (1-2 hours, writes `BENCHMARK_REPORT.md`).
+
 **QUICK CLEAN** (top right) opens the one-click screen: press RENDER on **Gentle Clean** / **Deep Clean**, switch
 BEFORE / GENTLE / DEEP / what each removed with keys 1-5, SAVE FILES. Stem folders (12-13 Suno stems) and the optional
 AI Rebuild live there too.

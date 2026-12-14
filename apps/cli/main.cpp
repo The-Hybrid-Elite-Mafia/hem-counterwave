@@ -3,6 +3,7 @@
 // real workflow: analyze -> plan -> approve -> restore -> residual -> export.
 #include "apps/cli/AllocCounter.h"
 #include "core/analysis/SongAnalyzer.h"
+#include "core/benchmark/Benchmark.h"
 #include "core/competition/Competition.h"
 #include "core/residual/CounterWave.h"
 #include "core/preservation/MusicalDna.h"
@@ -64,6 +65,8 @@ int usage() {
         "  counterwave_cli validate <output-folder> [--split dev|held-out] [--criteria c.json [--frozen c.sha256]] [--freeze (only freezes)]\n"
         "                          [--modules id,id] [--quick]   (independent validation: metrics, invariants, acceptance gates)\n"
         "  counterwave_cli validate-real <original.wav> <restored.wav> [--report r.json]   (real song, no clean reference)\n"
+        "  counterwave_cli bench <out-folder> [--quick] [--song a.wav --song b.wav ...] [--seconds 180] [--seeds 201,202]\n"
+        "                  [--methods gentle,deep,continuum] [--no-lab] [--no-clean-lab]   (full-song benchmark, raw CSV/JSON + report)\n"
         "  counterwave_cli diagnose <song.wav> --say \"the singer sounds underwater\" [--out folder] [--restore] + continuum options\n"
         "  counterwave_cli explain \"the cymbals sound fake\"   (what the assistant would check, without measuring)\n"
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
@@ -667,6 +670,61 @@ int cmdValidate(int argc, char** argv, const std::string& dir) {
     return bad ? 3 : 0;
 }
 
+int cmdBench(int argc, char** argv, const std::string& dir) {
+    std::string command = "counterwave_cli";
+    for (int i = 1; i < argc; ++i) command += std::string(" ") + argv[i];
+    bench::Config cfg = hasFlag(argc, argv, "--quick") ? bench::Config::quick() : bench::Config{};
+    auto list = [](const std::string& v) {
+        std::vector<std::string> out;
+        std::stringstream ss(v);
+        for (std::string t; std::getline(ss, t, ',');)
+            if (!t.empty()) out.push_back(t);
+        return out;
+    };
+    try {
+        if (const auto v = argValue(argc, argv, "--seconds"); !v.empty()) cfg.labSeconds = std::stod(v);
+        if (const auto v = argValue(argc, argv, "--seeds"); !v.empty()) {
+            cfg.labSeeds.clear();
+            for (const auto& t : list(v)) cfg.labSeeds.push_back(std::stoull(t));
+        }
+    } catch (...) {
+        std::cerr << "error: bad --seconds or --seeds\n";
+        return 2;
+    }
+    if (!(cfg.labSeconds >= 1.0 && cfg.labSeconds <= 1200.0)) { std::cerr << "error: --seconds must be 1-1200\n"; return 2; }
+    if (const auto v = argValue(argc, argv, "--methods"); !v.empty()) {
+        cfg.methods = list(v);
+        for (const auto& m : cfg.methods)
+            if (std::find_if(std::begin(bench::kMethods), std::end(bench::kMethods), [&](const char* k) { return m == k; }) == std::end(bench::kMethods)) {
+                std::cerr << "error: unknown method '" << m << "' (gentle, deep, continuum)\n";
+                return 2;
+            }
+    }
+    if (hasFlag(argc, argv, "--no-lab")) cfg.labSeeds.clear();
+    if (hasFlag(argc, argv, "--no-clean-lab")) cfg.labClean = false;
+    for (int i = 3; i + 1 < argc; ++i) {
+        if (std::string(argv[i]) != "--song") continue;
+        const std::string path = argv[++i];
+        auto w = readWav(path);
+        if (!w) { std::cerr << "error: " << path << ": " << w.error() << "\n"; return 1; }
+        cfg.realSongs.push_back({std::filesystem::path(path).stem().string(), path, std::move(w->audio)});
+    }
+    cfg.memory.resetPeak = [] { cli::allocResetPeak(); };
+    cfg.memory.peakBytes = [] { return cli::allocPeakBytes(); };
+    cfg.progress = [](const std::string& m) { std::printf("  %s\n", m.c_str()); std::fflush(stdout); };
+    std::filesystem::create_directories(dir);
+    std::printf("HEM CounterWave full-song benchmark\n");
+    const auto res = bench::run(cfg, compete::collectRunInfo(command));
+    bool ok = writeText(dir + "/benchmark_rows.csv", bench::rowsCsv(res.rows));
+    ok = writeText(dir + "/benchmark_results.json", bench::toJson(res)) && ok;
+    ok = writeText(dir + "/BENCHMARK_REPORT.md", bench::toMarkdown(res)) && ok;
+    if (!ok) { std::cerr << "error: could not write the results to " << dir << "\n"; return 1; }
+    std::size_t failed = 0;
+    for (const auto& r : res.rows) failed += !r.ok;
+    std::printf("\n%zu runs (%zu failed) in %.1f min. Report: %s/BENCHMARK_REPORT.md\n", res.rows.size(), failed, res.seconds / 60.0, dir.c_str());
+    return failed ? 1 : 0;
+}
+
 int cmdValidateReal(int argc, char** argv) {
     auto a = readWav(argv[2]);
     if (!a) { std::cerr << "error: " << a.error() << "\n"; return 1; }
@@ -1190,6 +1248,7 @@ int main(int argc, char** argv) {
     if (cmd == "compete" && argc >= 3) return cmdCompete(argc, argv, argv[2]);
     if (cmd == "validate" && argc >= 3) return cmdValidate(argc, argv, argv[2]);
     if (cmd == "validate-real" && argc >= 4) return cmdValidateReal(argc, argv);
+    if (cmd == "bench" && argc >= 3) return cmdBench(argc, argv, argv[2]);
     if (cmd == "diagnose" && argc >= 3) return cmdDiagnose(argc, argv);
     if (cmd == "explain" && argc >= 3) return cmdExplain(argc, argv);
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);

@@ -89,8 +89,8 @@ void crown(ImDrawList* dl, ImVec2 o, float w, float h) {
 
 } // namespace
 
-RestorationView::RestorationView(StudioSession& session, PlaybackEngine& engine, RestorationModel& model)
-    : session_(session), engine_(engine), model_(model) {}
+RestorationView::RestorationView(StudioSession& session, PlaybackEngine& engine, RestorationModel& model, ListeningLabModel& listening)
+    : session_(session), engine_(engine), model_(model), lab_(listening) {}
 
 RestorationView::~RestorationView() {
     for (unsigned& t : tex_)
@@ -971,13 +971,143 @@ void RestorationView::tabCompetition(float w, float h) {
 
 void RestorationView::tabListening(float w, float h) {
     (void)h;
+    using listening::Kind;
     ImGui::PushTextWrapPos(w - 10 * s_);
-    title("LISTENING LAB", hem::kCyan);
+    title("LISTENING LAB  \xC2\xB7  BLIND, LEVEL-MATCHED", hem::kCyan);
     ImGui::PushFont(f_.small);
-    ImGui::TextUnformatted("Compare by ear right now with MONITOR A / B / \xCE\x94 (keys 1 / 2 / 3): the switch is instant and stays at the same spot in the song. "
-                           "Shift-drag over any display to loop a passage. S on a rack module plays only what that module changed.");
-    ImGui::Spacing();
-    ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", "Blind A/B tests with hidden labels and saved scores are not built yet (spec phase W).");
+    if (!session_.song().loaded) {
+        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", "Open a song first.");
+        ImGui::PopFont();
+        ImGui::PopTextWrapPos();
+        return;
+    }
+    const listening::Session* ses = lab_.session();
+    if (!ses) {
+        // ---------------- setup
+        ImGui::TextUnformatted("The program hides which version is which, plays them at the same loudness and the same spot, and keeps every answer. "
+                               "Nobody can change the results afterwards.");
+        ImGui::Spacing();
+        const char* kinds[3] = {"ABX: can I hear a difference?", "PREFERENCE: which sounds better?", "MUSHRA: rate each version 0-100"};
+        for (int k = 0; k < 3; ++k) {
+            if (k) ImGui::SameLine();
+            if (button(kinds[k], ImVec2(260 * s_, 26 * s_), labKind_ == k)) labKind_ = k;
+        }
+        ImGui::Spacing();
+        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", labKind_ == 2 ? "Versions to rate (the original is the reference; a 3.5 kHz anchor is added):"
+                                                                           : "Pick exactly two versions:");
+        const auto avail = lab_.availability();
+        const char* names[5] = {"Original", "Restored", "Gentle Clean", "Deep Clean", "Anchor (original cut at 3.5 kHz: listener check)"};
+        for (int i = 0; i < 5; ++i) {
+            const std::string why = i < 4 ? avail[static_cast<std::size_t>(i)].second : std::string();
+            const bool ok = why.empty() && !(labKind_ == 2 && i == 4);
+            if (!ok && labUse_[i]) labUse_[i] = false;
+            ImGui::BeginDisabled(!ok);
+            ImGui::Checkbox((std::string(names[i]) + "##lu" + std::to_string(i)).c_str(), &labUse_[i]);
+            ImGui::EndDisabled();
+            if (!why.empty()) {
+                ImGui::SameLine();
+                ImGui::TextColored(hem::toVec(hem::kTextDim), "(%s)", why.c_str());
+            }
+        }
+        ImGui::Spacing();
+        ImGui::Checkbox("Use my loop (shift-drag a passage) instead of 3 automatic 10-second excerpts", &labLoop_);
+        ImGui::SetNextItemWidth(220 * s_);
+        ImGui::SliderInt("trials per excerpt", &labRepeats_, 1, 10);
+        ImGui::SetNextItemWidth(220 * s_);
+        ImGui::InputText("listener name", labListener_, sizeof labListener_);
+        ImGui::Spacing();
+        if (button("START BLIND TEST", ImVec2(220 * s_, 32 * s_), false, !model_.busy(), hem::kAmber)) {
+            ListeningSetup st;
+            st.kind = labKind_ == 0 ? Kind::Abx : labKind_ == 1 ? Kind::Preference : Kind::Mushra;
+            static const char* ids[5] = {"original", "restored", "gentle", "deep", "anchor_3k5"};
+            st.stimuli.clear();
+            for (int i = 0; i < 5; ++i)
+                if (labUse_[i]) st.stimuli.push_back(ids[i]);
+            st.useLoop = labLoop_;
+            st.loopStart = loopA_;
+            st.loopEnd = loopB_;
+            st.repeats = labRepeats_;
+            st.listener = labListener_;
+            if (st.kind != Kind::Mushra && st.stimuli.size() != 2) actions_.status("Pick exactly two versions for this test.", true);
+            else act(lab_.start(st), "Blind test started. Press the buttons to listen; labels stay hidden until the end.");
+            labScoresTrial_ = -1;
+        }
+        ImGui::Spacing();
+        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s",
+                           "Spec Section 16 / ITU-R BS.1116 (ABX) and BS.1534 (MUSHRA: hidden reference, anchor, post-screening). "
+                           "No independent listening panel has taken these tests yet.");
+    } else if (!ses->finished()) {
+        // ---------------- running
+        const auto& t = ses->trials()[static_cast<std::size_t>(ses->current())];
+        const auto& ex = ses->config().excerpts[static_cast<std::size_t>(t.excerpt)];
+        ImGui::Text("Trial %d of %zu   \xC2\xB7   excerpt %s - %s   \xC2\xB7   labels hidden", ses->current() + 1, ses->trials().size(), clock3(ex.start).c_str(),
+                    clock3(ex.end).c_str());
+        ImGui::Spacing();
+        const std::string& last = lab_.lastButton();
+        auto playBtn = [&](const std::string& b, const char* label) {
+            if (button((std::string(label) + "##p" + b).c_str(), ImVec2(120 * s_, 40 * s_), last == b && engine_.isPlaying())) act(lab_.play(b), "");
+        };
+        const Kind k = ses->config().kind;
+        if (k == Kind::Abx) {
+            playBtn("A", "PLAY A");
+            ImGui::SameLine();
+            playBtn("B", "PLAY B");
+            ImGui::SameLine();
+            playBtn("X", "PLAY X");
+            ImGui::Spacing();
+            if (button("X IS A", ImVec2(180 * s_, 34 * s_), false, true, hem::kAmber)) act(lab_.answerAbx(0, labNote_), "");
+            ImGui::SameLine();
+            if (button("X IS B", ImVec2(180 * s_, 34 * s_), false, true, hem::kAmber)) act(lab_.answerAbx(1, labNote_), "");
+        } else if (k == Kind::Preference) {
+            playBtn("1", "PLAY 1");
+            ImGui::SameLine();
+            playBtn("2", "PLAY 2");
+            ImGui::Spacing();
+            if (button("1 IS BETTER", ImVec2(160 * s_, 34 * s_), false, true, hem::kAmber)) { act(lab_.answerPreference(0, labNote_), ""); labNote_[0] = 0; }
+            ImGui::SameLine();
+            if (button("2 IS BETTER", ImVec2(160 * s_, 34 * s_), false, true, hem::kAmber)) { act(lab_.answerPreference(1, labNote_), ""); labNote_[0] = 0; }
+            ImGui::SameLine();
+            if (button("NO DIFFERENCE", ImVec2(160 * s_, 34 * s_), false, true, hem::kAmber)) { act(lab_.answerPreference(2, labNote_), ""); labNote_[0] = 0; }
+        } else {
+            const std::size_t n = ses->config().stimuli.size();
+            if (labScoresTrial_ != ses->current()) { labScores_.assign(n, 50.0f); labScoresTrial_ = ses->current(); }
+            playBtn("REF", "REFERENCE");
+            ImGui::Spacing();
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::string b = std::to_string(i);
+                playBtn(b, (std::string("PLAY ") + static_cast<char>('A' + static_cast<int>(i))).c_str());
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(260 * s_);
+                ImGui::SliderFloat(("##ms" + b).c_str(), &labScores_[i], 0.0f, 100.0f, "%.0f");
+            }
+            if (button("SUBMIT RATINGS", ImVec2(200 * s_, 34 * s_), false, true, hem::kAmber)) {
+                std::vector<double> sc(labScores_.begin(), labScores_.end());
+                act(lab_.answerMushra(sc, labNote_), "");
+                labNote_[0] = 0;
+            }
+            ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", "One of the sliders is the hidden reference: rate it 100 if you hear no difference from REFERENCE.");
+        }
+        ImGui::SetNextItemWidth(500 * s_);
+        ImGui::InputTextWithHint("##note", "Optional: what artifact did you hear? (kept with this answer)", labNote_, sizeof labNote_);
+        if (button("ABORT TEST", ImVec2(140 * s_, 26 * s_), false)) {
+            lab_.abort();
+            actions_.status("Test aborted: nothing was saved.", false);
+        }
+    } else {
+        // ---------------- finished
+        const auto r = ses->results();
+        ImGui::TextUnformatted(listening::toPlainText(r, ses->config()).c_str());
+        if (button("SAVE RESULTS", ImVec2(180 * s_, 30 * s_), false, true, hem::kAmber)) {
+            auto f = lab_.exportResults();
+            if (!f) actions_.status(f.error(), true);
+            else {
+                actions_.status("Saved " + std::to_string(f->size()) + " result files next to the song (hidden labels revealed in them).", false);
+                platform::revealInFolder(f->front());
+            }
+        }
+        ImGui::SameLine();
+        if (button("NEW TEST", ImVec2(140 * s_, 30 * s_), false)) lab_.abort();
+    }
     ImGui::PopFont();
     ImGui::PopTextWrapPos();
 }
@@ -1426,6 +1556,7 @@ void RestorationView::handleKeys() {
     if (io.WantTextInput) return;
     if (!session_.song().loaded) return;
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) { if (engine_.isPlaying()) engine_.pause(); else engine_.play(); }
+    if (lab_.running()) return; // during a blind test only the test's own buttons choose what plays
     if (ImGui::IsKeyPressed(ImGuiKey_1, false)) selectSource(Source::Before);
     if (ImGui::IsKeyPressed(ImGuiKey_2, false)) selectSource(Source::Restored);
     if (ImGui::IsKeyPressed(ImGuiKey_3, false)) selectSource(Source::RestoredDifference);

@@ -48,7 +48,9 @@ Runtime& runtimeFor(const std::filesystem::path& dir) {
     using GetApiBaseFn = const OrtApiBase*(ORT_API_CALL*)();
     GetApiBaseFn getBase = nullptr;
 #ifdef _WIN32
-    const auto lib = dir / "onnxruntime.dll";
+    // Absolute path only: a relative name would let Windows search other folders (DLL planting).
+    std::error_code absEc;
+    const auto lib = std::filesystem::absolute(dir / "onnxruntime.dll", absEc);
     // Altered search path: the runtime's own dependencies (the Visual C++ runtime DLLs shipped in the pack) are found
     // next to it.
     HMODULE h = LoadLibraryExW(lib.wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -58,7 +60,9 @@ Runtime& runtimeFor(const std::filesystem::path& dir) {
     }
     getBase = reinterpret_cast<GetApiBaseFn>(reinterpret_cast<void*>(GetProcAddress(h, "OrtGetApiBase")));
 #else
-    const auto lib = dir / "libonnxruntime.so";
+    // Absolute path only: a bare or relative name would make dlopen search LD_LIBRARY_PATH and the system folders.
+    std::error_code absEc;
+    const auto lib = std::filesystem::absolute(dir / "libonnxruntime.so", absEc);
     void* h = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!h) {
         const char* e = dlerror();

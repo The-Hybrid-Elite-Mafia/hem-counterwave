@@ -15,24 +15,41 @@ const char* sourceLabel(Source s) noexcept {
     case Source::Restored: return "RESTORED";
     case Source::RestoredDifference: return "DIFFERENCE";
     case Source::Solo: return "SOLO (ONE MODULE'S CHANGE)";
+    case Source::Listen0:
+    case Source::Listen1:
+    case Source::Listen2:
+    case Source::Listen3:
+    case Source::Listen4:
+    case Source::Listen5: return "BLIND STIMULUS";
     }
     return "?";
 }
 
 namespace {
 float dbToLin(double db) { return static_cast<float>(std::pow(10.0, db / 20.0)); }
-int cleanSlotOf(int source) { // 1,3 -> gentle slot; 2,4 -> deep slot; 5,6 -> restored slot; 7 -> solo slot
+} // namespace
+
+int PlaybackEngine::slotOf(Source s, const int* ls) noexcept { // 1,3 -> gentle; 2,4 -> deep; 5,6 -> restored; 7 -> solo; 8.. -> listen setting
+    const int source = static_cast<int>(s);
     if (source == 1 || source == 3) return 1;
     if (source == 2 || source == 4) return 2;
     if (source == 5 || source == 6) return 3;
     if (source == 7) return 4;
+    if (source >= static_cast<int>(Source::Listen0) && source < static_cast<int>(Source::Listen0) + kListenSources)
+        return ls[source - static_cast<int>(Source::Listen0)];
     return 0;
 }
-} // namespace
 
 PlaybackEngine::PlaybackEngine() {
     for (auto& s : slots_) s.store(nullptr);
     for (int c = 0; c < 2; ++c) { meterPeak_[c].store(0.f); meterRms_[c].store(0.f); inPeak_[c].store(0.f); inRms_[c].store(0.f); }
+    for (int i = 0; i < kListenSources; ++i) { listenSlot_[i].store(0); listenGain_[i].store(1.0f); }
+}
+
+void PlaybackEngine::setListenSource(int i, Slot slot, double gainDb) noexcept {
+    if (i < 0 || i >= kListenSources) return;
+    listenGain_[i].store(gainDb == 0.0 ? 1.0f : dbToLin(gainDb), std::memory_order_relaxed);
+    listenSlot_[i].store(static_cast<int>(slot), std::memory_order_relaxed);
 }
 
 void PlaybackEngine::publish(Slot slot, const Track* track) noexcept {
@@ -42,9 +59,9 @@ const Track* PlaybackEngine::published(Slot slot) const noexcept {
     return slots_[static_cast<int>(slot)].load(std::memory_order_acquire);
 }
 
-bool PlaybackEngine::sourceReady(Source s, const Track* const* t) noexcept {
+bool PlaybackEngine::sourceReady(Source s, const Track* const* t, const int* ls) noexcept {
     if (!t[0]) return false;
-    const int k = cleanSlotOf(static_cast<int>(s));
+    const int k = slotOf(s, ls);
     if (k == 0) return true;
     return t[k] && t[k]->channels == t[0]->channels && t[k]->frames == t[0]->frames;
 }
@@ -52,7 +69,9 @@ bool PlaybackEngine::sourceReady(Source s, const Track* const* t) noexcept {
 bool PlaybackEngine::sourceAvailable(Source s) const noexcept {
     const Track* t[kSlotCount];
     for (int i = 0; i < kSlotCount; ++i) t[i] = slots_[i].load(std::memory_order_acquire);
-    return sourceReady(s, t);
+    int ls[kListenSources];
+    for (int i = 0; i < kListenSources; ++i) ls[i] = listenSlot_[i].load(std::memory_order_relaxed);
+    return sourceReady(s, t, ls);
 }
 
 void PlaybackEngine::play() noexcept { wantPlay_.store(true); }
@@ -131,6 +150,16 @@ float PlaybackEngine::sourceSample(Source s, std::size_t frame, int trackCh, con
     case Source::Restored: return t[3]->sample(frame, trackCh) * og;
     case Source::RestoredDifference: return (orig - t[3]->sample(frame, trackCh)) * rg * og;
     case Source::Solo: return t[4]->sample(frame, trackCh) * rg * og;
+    case Source::Listen0:
+    case Source::Listen1:
+    case Source::Listen2:
+    case Source::Listen3:
+    case Source::Listen4:
+    case Source::Listen5: {
+        const int i = static_cast<int>(s) - static_cast<int>(Source::Listen0);
+        const int k = blockListenSlot_[i];
+        return (k == 0 ? orig : t[k]->sample(frame, trackCh)) * blockListenGain_[i] * og;
+    }
     }
     return 0.f;
 }
@@ -164,9 +193,14 @@ void PlaybackEngine::render(float* out, std::uint32_t frames, int outChannels) n
         publishMeters(out, frames, outChannels);
         return;
     }
+    for (int i = 0; i < kListenSources; ++i) {
+        blockListenSlot_[i] = listenSlot_[i].load(std::memory_order_relaxed);
+        blockListenGain_[i] = listenGain_[i].load(std::memory_order_relaxed);
+    }
+    const int* ls = blockListenSlot_;
     // A clean track was unpublished under us: fall back to BEFORE without reading it.
-    if (!sourceReady(static_cast<Source>(current_), t)) { current_ = 0; fadingFrom_ = -1; }
-    if (fadingFrom_ >= 0 && !sourceReady(static_cast<Source>(fadingFrom_), t)) fadingFrom_ = -1;
+    if (!sourceReady(static_cast<Source>(current_), t, ls)) { current_ = 0; fadingFrom_ = -1; }
+    if (fadingFrom_ >= 0 && !sourceReady(static_cast<Source>(fadingFrom_), t, ls)) fadingFrom_ = -1;
 
     const int fadeLen = std::max(1, fadeLen_.load(std::memory_order_relaxed));
     const float step = 1.0f / static_cast<float>(fadeLen);
@@ -176,7 +210,7 @@ void PlaybackEngine::render(float* out, std::uint32_t frames, int outChannels) n
 
     // ---- requests from the GUI, taken once per block
     const int req = requestedSource_.load(std::memory_order_relaxed);
-    if (req != current_ && fadingFrom_ < 0 && req >= 0 && req < kSourceCount && sourceReady(static_cast<Source>(req), t)) {
+    if (req != current_ && fadingFrom_ < 0 && req >= 0 && req < kSourceCount && sourceReady(static_cast<Source>(req), t, ls)) {
         if (mode_ == Mode::Stopped) {
             current_ = req; // nothing audible: switch instantly
         } else {

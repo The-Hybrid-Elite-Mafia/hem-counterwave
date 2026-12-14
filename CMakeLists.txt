@@ -65,6 +65,8 @@ add_library(cw_core STATIC
   engines/declick/GapArbiter.cpp
   engines/declick/OutlierDetectors.cpp
   core/competition/Competition.cpp
+  core/benchmark/Benchmark.cpp
+  core/listening/ListeningTest.cpp
   core/residual/CounterWave.cpp
   core/preservation/MusicalDna.cpp
   engines/clean/CleanStages.cpp
@@ -196,6 +198,7 @@ if(CW_BUILD_STUDIO)
     apps/studio/Media.cpp
     apps/studio/RestorationModel.cpp
     apps/studio/SpectrumImage.cpp
+    apps/studio/ListeningLabModel.cpp
   )
   target_link_libraries(cw_studio PUBLIC cw_core cw_miniaudio)
 
@@ -262,6 +265,9 @@ add_executable(counterwave_tests
   tests/integration/test_continuum.cpp
   tests/integration/test_budget.cpp
   tests/integration/test_validation.cpp
+  tests/integration/test_benchmark.cpp
+  tests/integration/test_listening.cpp
+  tests/integration/test_robustness.cpp
   tests/integration/test_diagnostics.cpp
 )
 target_link_libraries(counterwave_tests PRIVATE cw_core)
@@ -283,6 +289,7 @@ if(CW_BUILD_STUDIO)
     tests/studio/test_media.cpp
     tests/studio/test_restoration_model.cpp
     tests/studio/test_spectrum_image.cpp
+    tests/studio/test_listening_lab.cpp
   )
   target_link_libraries(studio_tests PRIVATE cw_studio)
   target_compile_definitions(studio_tests PRIVATE CW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
