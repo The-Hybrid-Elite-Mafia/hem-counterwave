@@ -1,0 +1,624 @@
+#include "core/continuum/Continuum.h"
+
+#include "core/project/Sha256.h"
+#include "engines/air/Air.h"
+#include "engines/clean/AutoChain.h"
+#include "engines/declick/DeclickEngine.h"
+#include "engines/declip/Declip.h"
+#include "engines/decrackle/Decrackle.h"
+#include "engines/defizz/Defizz.h"
+#include "engines/denoise/Denoise.h"
+#include "engines/dethump/Dethump.h"
+#include "engines/hum/HumNull.h"
+#include "engines/stereo/StereoPhase.h"
+#include "engines/warble/Warble.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <numbers>
+#include <sstream>
+
+namespace cw::continuum {
+
+namespace {
+
+double toDb(double e) { return 10.0 * std::log10(std::max(e, 1e-30)); }
+
+struct SlotInfo {
+    const char* id;
+    const char* name;
+    Scale scale;
+    residual::Provenance prov;
+    bool generative;
+    double loHz, hiHz; // working band for the maps (0 = full band; hum uses each tone's own frequency)
+    double marginSec, rampSec;
+    const char* change;
+    const char* preserve;
+    const char* estimated;
+};
+
+const SlotInfo kInfo[] = {
+    {"declip", "Clipping repair", Scale::Microscopic, residual::Provenance::ModelBased, false, 0, 0, 0.005, 0.005,
+     "clipped peaks are rebuilt (sparse reconstruction)", "every unclipped sample", "the missing peak tops (model-based)"},
+    {"declick", "Click repair (Impulse Zero)", Scale::Microscopic, residual::Provenance::Statistical, false, 0, 0, 0.005, 0.005,
+     "only the click samples are replaced", "everything between clicks; dense drum rolls are protected", "the replaced samples (AR interpolation)"},
+    {"decrackle", "Crackle repair", Scale::Microscopic, residual::Provenance::Statistical, false, 0, 0, 0.005, 0.005,
+     "only the crackle samples are replaced", "transients that look like crackle are protected", "the replaced samples"},
+    {"dethump", "Pulse and thump repair", Scale::Microscopic, residual::Provenance::Statistical, false, 0, 0, 0.005, 0.005,
+     "only the pulse samples are replaced", "dense rolls are protected", "the replaced samples"},
+    {"hum", "Hum and steady-tone removal (Hum Null)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
+     "only the fitted steady tones are subtracted", "everything that is not a never-moving tone", "nothing"},
+    {"denoise", "Noise-floor reduction", Scale::Global, residual::Provenance::Statistical, false, 0, 0, 0.0, 0.0,
+     "the steady hiss floor is reduced", "notes and their tails above the floor", "the noise estimate (statistical)"},
+    {"defizz", "Fizz smoothing", Scale::Local, residual::Provenance::Deterministic, false, 4000, 0, 0.05, 0.05,
+     "flickering high bands are smoothed", "everything below 4 kHz", "nothing"},
+    {"spectral", "Haze, sibilance and resonance cleanup", Scale::Local, residual::Provenance::Deterministic, false, 2000, 0, 0.05, 0.05,
+     "digital haze, harsh sibilance and ringing resonances are turned down where they occur", "vocal body and drum hits (checked)",
+     "nothing"},
+    {"warble", "Warble smoothing (Harmonic Integrity)", Scale::Local, residual::Provenance::Statistical, false, 100, 5000, 0.05, 0.05,
+     "held notes with independently jittering harmonics are smoothed", "vibrato (it moves all harmonics together)", "smoothed partials"},
+    {"stereo", "Stereo and phase fixes", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
+     "exact polarity, channel-delay or bass-phase fixes", "the stereo image apart from the fault", "nothing"},
+    {"air", "Air rebuild (synthesised top band)", Scale::Global, residual::Provenance::Generative, true, 0, 0, 0.0, 0.0,
+     "a high band is synthesised above an encoder cutoff", "everything below the cutoff", "the whole added band is SYNTHESISED"},
+};
+
+const SlotInfo* infoFor(const std::string& id) {
+    for (const auto& s : kInfo)
+        if (id == s.id) return &s;
+    return nullptr;
+}
+
+std::unique_ptr<IEngine> makeEngine(const std::string& id) {
+    if (id == "declip") return std::make_unique<declip::DeclipEngine>();
+    if (id == "declick") return std::make_unique<declick::DeclickEngine>();
+    if (id == "decrackle") return std::make_unique<decrackle::DecrackleEngine>();
+    if (id == "dethump") return std::make_unique<dethump::DethumpEngine>();
+    if (id == "hum") return std::make_unique<hum::HumEngine>();
+    if (id == "denoise") return std::make_unique<denoise::DenoiseEngine>();
+    if (id == "defizz") return std::make_unique<defizz::DefizzEngine>();
+    if (id == "warble") return std::make_unique<warble::WarbleEngine>();
+    if (id == "stereo") return std::make_unique<stereo::StereoEngine>();
+    if (id == "air") return std::make_unique<air::AirEngine>();
+    return nullptr;
+}
+
+bool actionable(const std::string& slot, const DetectedEvent& e, bool deep) {
+    if (slot == "declick") return e.kind == "click" && e.peakScore >= (deep ? 10.0 : 12.0); // same repair thresholds as the presets
+    if (slot == "declip") return e.kind == "clip";
+    if (slot == "decrackle") return e.kind == "crackle";
+    if (slot == "dethump") return e.kind == "pulse";
+    if (slot == "hum") return e.kind == "hum" || e.kind == "steady-tone";
+    if (slot == "denoise") return e.kind == "noise-floor";
+    if (slot == "defizz") return e.kind == "fizz";
+    if (slot == "warble") return e.kind == "warble";
+    if (slot == "stereo") return e.kind == "polarity-inverted" || e.kind == "channel-delay" || e.kind == "bass-out-of-phase";
+    if (slot == "air") return e.kind == "band-limit";
+    if (slot == "spectral") return true;
+    return false;
+}
+
+clean::ChainSettings spectralSettings(bool deep) {
+    auto s = clean::presetSettings(deep ? clean::Preset::DeepClean : clean::Preset::GentleClean);
+    for (bool& b : s.enableStage) b = false;
+    s.enableStage[2] = s.enableStage[3] = s.enableStage[4] = true;
+    return s;
+}
+
+// Frame-level events of the spectral slot: frames where the candidate changes the song by more than -40 dB re the frame
+// (below that the change is far under audibility; the haze stage touches almost every frame very slightly).
+DetectionResult spectralDetect(const AudioBuffer& x, const AudioBuffer& cand, std::size_t hop) {
+    DetectionResult r;
+    r.engineId = "cw.clean.spectral";
+    const std::size_t N = x.frames();
+    double total = 0.0, changed = 0.0;
+    std::size_t runStart = 0;
+    bool inRun = false;
+    for (std::size_t s0 = 0; s0 < N; s0 += hop) {
+        const std::size_t s1 = std::min(N, s0 + hop);
+        double ex = 0.0, ed = 0.0;
+        for (int c = 0; c < x.channels(); ++c)
+            for (std::size_t i = s0; i < s1; ++i) {
+                const double d = cand.channel(c)[i] - x.channel(c)[i];
+                ex += x.channel(c)[i] * x.channel(c)[i];
+                ed += d * d;
+            }
+        total += ex;
+        changed += ed;
+        const bool act = ed > 1e-4 * ex && ed > 1e-16;
+        if (act && !inRun) { runStart = s0; inRun = true; }
+        if (!act && inRun) {
+            DetectedEvent e;
+            e.start = runStart;
+            e.length = s0 - runStart;
+            e.confidence = 1.0;
+            e.kind = "spectral-contamination";
+            r.events.push_back(e);
+            inRun = false;
+        }
+    }
+    if (inRun) {
+        DetectedEvent e;
+        e.start = runStart;
+        e.length = N - runStart;
+        e.confidence = 1.0;
+        e.kind = "spectral-contamination";
+        r.events.push_back(e);
+    }
+    r.diagnostics["change_db_re_song"] = toDb(changed / std::max(total, 1e-30));
+    r.diagnostics["regions"] = static_cast<double>(r.events.size());
+    return r;
+}
+
+struct SlotRun {
+    DetectionResult detection, approved;
+    AudioBuffer candidate; // only filled for the spectral slot during detection, and by process()
+    bool haveCandidate = false;
+};
+
+// Detect (and for the spectral slot, also build the candidate).
+std::expected<SlotRun, std::string> detectSlot(const std::string& id, const AudioBuffer& y, const Settings& s, std::size_t hop) {
+    SlotRun r;
+    if (id == "spectral") {
+        clean::runCleanupStages(y, spectralSettings(s.deepSpectral), r.candidate, false);
+        r.haveCandidate = true;
+        r.detection = spectralDetect(y, r.candidate, hop);
+        r.approved = r.detection;
+        return r;
+    }
+    auto eng = makeEngine(id);
+    if (!eng) return std::unexpected("unknown engine slot " + id);
+    if (auto c = eng->configure(y.sampleRate(), y.channels()); !c) return std::unexpected(id + ": " + c.error());
+    r.detection = eng->detect(y);
+    r.approved.engineId = r.detection.engineId;
+    r.approved.diagnostics = r.detection.diagnostics;
+    for (const auto& e : r.detection.events)
+        if (actionable(id, e, s.deepSpectral)) r.approved.events.push_back(e);
+    return r;
+}
+
+std::expected<AudioBuffer, std::string> processSlot(const std::string& id, const AudioBuffer& y, SlotRun& run) {
+    if (id == "spectral") return run.candidate;
+    auto eng = makeEngine(id);
+    if (auto c = eng->configure(y.sampleRate(), y.channels()); !c) return std::unexpected(id + ": " + c.error());
+    if (id == "stereo") (void)eng->setParameter("apply_fixes", 1.0);
+    else (void)eng->setParameter("strength", 100.0);
+    eng->setBypassed(false);
+    AudioBuffer out;
+    auto rep = eng->process(y, run.approved, out);
+    if (!rep) return std::unexpected(id + ": " + rep.error());
+    if (!out.sameShape(y)) return std::unexpected(id + ": engine returned audio of a different shape");
+    return out;
+}
+
+std::vector<std::pair<std::size_t, std::size_t>> eventSpans(const DetectionResult& d, std::size_t n) {
+    std::vector<std::pair<std::size_t, std::size_t>> v;
+    for (const auto& e : d.events) {
+        const std::size_t a = std::min(n, e.start);
+        const std::size_t b = std::min(n, e.start + std::max<std::size_t>(1, e.length));
+        if (b > a) v.push_back({a, b});
+    }
+    return v;
+}
+
+std::vector<double> slotTrajectory(const SlotInfo& info, const DetectionResult& approved, std::size_t n, double fs, double strength) {
+    // Global findings cover the whole song: one constant weight is the honest trajectory for them.
+    const std::size_t margin = static_cast<std::size_t>(std::lround(info.marginSec * fs));
+    const std::size_t ramp = static_cast<std::size_t>(std::lround(info.rampSec * fs));
+    if (info.scale == Scale::Global) {
+        if (approved.events.empty()) return std::vector<double>(n, 0.0);
+        return std::vector<double>(n, std::clamp(strength, 0.0, 1.0));
+    }
+    return trajectory(eventSpans(approved, n), n, margin, ramp, strength);
+}
+
+std::vector<float> frameMax(const std::vector<double>& w, std::size_t frames, std::size_t hop) {
+    std::vector<float> f(frames, 0.0f);
+    for (std::size_t t = 0; t < frames; ++t) {
+        const long long c = static_cast<long long>(t * hop);
+        const long long a = std::max<long long>(0, c - static_cast<long long>(hop / 2));
+        const long long b = std::min<long long>(static_cast<long long>(w.size()), c + static_cast<long long>(hop / 2) + 1);
+        double m = 0.0;
+        for (long long i = a; i < b; ++i) m = std::max(m, w[static_cast<std::size_t>(i)]);
+        f[t] = static_cast<float>(m);
+    }
+    return f;
+}
+
+AudioBuffer weighted(const AudioBuffer& y, const AudioBuffer& cand, const std::vector<double>& w, double scale) {
+    AudioBuffer o = y;
+    for (int c = 0; c < y.channels(); ++c) {
+        auto& oc = o.channel(c);
+        const auto& cc = cand.channel(c);
+        for (std::size_t i = 0; i < oc.size(); ++i) oc[i] += scale * w[i] * (cc[i] - oc[i]);
+    }
+    return o;
+}
+
+double energy(const AudioBuffer& a) {
+    double e = 0.0;
+    for (int c = 0; c < a.channels(); ++c)
+        for (double v : a.channel(c)) e += v * v;
+    return e;
+}
+
+double diffEnergy(const AudioBuffer& a, const AudioBuffer& b) {
+    double e = 0.0;
+    for (int c = 0; c < a.channels(); ++c)
+        for (std::size_t i = 0; i < a.frames(); ++i) { const double d = a.channel(c)[i] - b.channel(c)[i]; e += d * d; }
+    return e;
+}
+
+std::string fmtSec(double s) {
+    char b[32];
+    const int m = static_cast<int>(s / 60.0);
+    std::snprintf(b, sizeof b, "%d:%05.2f", m, s - 60.0 * m);
+    return b;
+}
+
+} // namespace
+
+const char* toString(Scale s) noexcept {
+    switch (s) {
+    case Scale::Microscopic: return "microscopic";
+    case Scale::Local: return "local";
+    case Scale::Global: return "global";
+    }
+    return "?";
+}
+
+std::vector<double> trajectory(const std::vector<std::pair<std::size_t, std::size_t>>& events, std::size_t n, std::size_t margin,
+                               std::size_t ramp, double strength) {
+    std::vector<double> w(n, 0.0);
+    const double g = std::clamp(strength, 0.0, 1.0);
+    for (const auto& [s, e] : events) {
+        const long long a = static_cast<long long>(s) - static_cast<long long>(margin);
+        const long long b = static_cast<long long>(e) + static_cast<long long>(margin);
+        const long long r = static_cast<long long>(ramp);
+        for (long long i = std::max<long long>(0, a - r); i < std::min<long long>(static_cast<long long>(n), b + r); ++i) {
+            double v = 1.0;
+            if (i < a) v = 0.5 - 0.5 * std::cos(std::numbers::pi * static_cast<double>(i - (a - r)) / static_cast<double>(r));
+            else if (i >= b) v = 0.5 - 0.5 * std::cos(std::numbers::pi * static_cast<double>((b + r) - i) / static_cast<double>(r));
+            const std::size_t k = static_cast<std::size_t>(i);
+            w[k] = std::max(w[k], v);
+        }
+    }
+    if (g != 1.0)
+        for (auto& v : w) v *= g;
+    return w;
+}
+
+std::string sampleFingerprint(const AudioBuffer& x) {
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(static_cast<std::size_t>(x.channels()) * x.frames() * sizeof(double) + 16);
+    const double fs = x.sampleRate();
+    const auto* pf = reinterpret_cast<const std::uint8_t*>(&fs);
+    bytes.insert(bytes.end(), pf, pf + sizeof fs);
+    for (int c = 0; c < x.channels(); ++c) {
+        const auto* p = reinterpret_cast<const std::uint8_t*>(x.channel(c).data());
+        bytes.insert(bytes.end(), p, p + x.frames() * sizeof(double));
+    }
+    return Sha256::hex(bytes);
+}
+
+std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s) {
+    if (x.channels() < 1 || x.frames() == 0) return std::unexpected("Continuum: empty audio");
+    for (const auto& id : s.skip)
+        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, denoise, defizz, spectral, warble, stereo, air)"));
+    if (!(s.strength >= 0.0 && s.strength <= 1.0)) return std::unexpected("Continuum: strength must be 0-100%");
+    Plan p;
+    p.sourceFingerprint = sampleFingerprint(x);
+    p.seconds = x.durationSeconds();
+    p.sampleRate = x.sampleRate();
+    p.channels = x.channels();
+    p.profile = s.dna.profile;
+    auto dnaRes = dna::MusicalDna::analyze(x, s.dna);
+    if (!dnaRes) return std::unexpected(dnaRes.error());
+    const auto& D = *dnaRes;
+    p.dnaSummary = D.summary();
+    p.protection = D.mask();
+    p.corruption = p.protection;
+    std::fill(p.corruption.p.begin(), p.corruption.p.end(), 0.0f);
+    const auto bands = dna::thirdOctaveBands(x.sampleRate());
+    const std::size_t T = p.protection.frames, NB = p.protection.bands, hop = p.protection.hop;
+    const std::size_t N = x.frames();
+    const double fs = x.sampleRate();
+
+    for (const char* id : kSlots) {
+        const SlotInfo& info = *infoFor(id);
+        Action a;
+        a.id = id;
+        a.name = info.name;
+        a.scale = info.scale;
+        a.provenance = info.prov;
+        a.generative = info.generative;
+        a.loHz = info.loHz;
+        a.hiHz = info.hiHz;
+        a.change = info.change;
+        a.preserve = info.preserve;
+        a.estimated = info.estimated;
+        if (s.skip.count(id)) {
+            a.abstainReason = "switched off by you";
+            p.actions.push_back(std::move(a));
+            continue;
+        }
+        auto run = detectSlot(id, x, s, hop);
+        if (!run) return std::unexpected(run.error());
+        a.detection = run->detection;
+        a.engineId = run->detection.engineId;
+        a.actionable = run->approved.events.size();
+        std::ostringstream det;
+        det << run->detection.events.size() << " finding(s), " << a.actionable << " to repair";
+        if (id == std::string("spectral")) {
+            char cb[64];
+            std::snprintf(cb, sizeof cb, " (regions; change %.1f dB re song)", run->detection.diagnostics["change_db_re_song"]);
+            det << cb;
+        }
+        a.detected = det.str();
+        if (a.actionable == 0) {
+            a.abstainReason = run->detection.events.empty() ? "nothing found" : "only report-only or protected findings";
+            p.actions.push_back(std::move(a));
+            continue;
+        }
+        if (info.generative && !s.allowGenerative) {
+            a.abstainReason = "generative (synthesises new content): not proposed unless generative reconstruction is allowed";
+            p.actions.push_back(std::move(a));
+            continue;
+        }
+        const auto w = slotTrajectory(info, run->approved, N, fs, s.strength);
+        std::size_t on = 0;
+        double sum = 0.0;
+        bool inR = false;
+        std::size_t r0 = 0;
+        for (std::size_t i = 0; i < N; ++i) {
+            sum += w[i];
+            const bool active = w[i] > 0.0;
+            on += active;
+            if (active && !inR) { r0 = i; inR = true; }
+            if (!active && inR) { a.regionsSec.push_back({static_cast<double>(r0) / fs, static_cast<double>(i) / fs}); inR = false; }
+        }
+        if (inR) a.regionsSec.push_back({static_cast<double>(r0) / fs, static_cast<double>(N) / fs});
+        a.coverage = static_cast<double>(on) / static_cast<double>(N);
+        a.meanWeight = sum / static_cast<double>(N);
+        a.proposed = on > 0;
+        if (!a.proposed) a.abstainReason = "strength is 0%";
+        // Corruption map: the action's frame weights over its band (hum: each tone's own third-octave).
+        const auto fw = frameMax(w, T, hop);
+        std::vector<unsigned char> inBand(NB, 0);
+        if (id == std::string("hum")) {
+            for (const auto& e : run->approved.events) {
+                const double f = e.peakScore;
+                for (std::size_t b = 0; b < NB; ++b)
+                    if (f >= bands[b].loHz && f < bands[b].hiHz) inBand[b] = 1;
+            }
+        } else {
+            for (std::size_t b = 0; b < NB; ++b)
+                inBand[b] = (bands[b].hiHz > info.loHz && (info.hiHz <= 0.0 || bands[b].loHz < info.hiHz)) ? 1 : 0;
+        }
+        for (std::size_t t = 0; t < T; ++t)
+            if (fw[t] > 0.0f)
+                for (std::size_t b = 0; b < NB; ++b)
+                    if (inBand[b]) p.corruption.p[t * NB + b] = std::max(p.corruption.p[t * NB + b], fw[t]);
+        p.actions.push_back(std::move(a));
+    }
+    p.confidence = p.corruption;
+    for (std::size_t i = 0; i < p.confidence.p.size(); ++i) p.confidence.p[i] = p.corruption.p[i] * (1.0f - p.protection.p[i]);
+    std::size_t proposed = 0;
+    for (const auto& a : p.actions) proposed += a.proposed;
+    if (proposed == 0) p.notes.push_back("No engine found anything to repair: the right decision is to leave the song as it is.");
+    p.notes.push_back("Nothing has been changed by the scan. Only approved actions run.");
+    return p;
+}
+
+std::expected<void, std::string> approve(Plan& p, const std::string& which) {
+    if (which == "all") {
+        for (auto& a : p.actions) a.approved = a.proposed;
+        return {};
+    }
+    std::stringstream ss(which);
+    for (std::string id; std::getline(ss, id, ',');) {
+        if (id.empty()) continue;
+        bool found = false;
+        for (auto& a : p.actions)
+            if (a.id == id) {
+                found = true;
+                if (!a.proposed) return std::unexpected("action '" + id + "' was not proposed (" + a.abstainReason + ")");
+                a.approved = true;
+            }
+        if (!found) return std::unexpected("unknown action '" + id + "'");
+    }
+    return {};
+}
+
+std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& plan, const Settings& s) {
+    if (sampleFingerprint(x) != plan.sourceFingerprint) return std::unexpected("Continuum: the plan was made for different audio");
+    std::size_t approved = 0;
+    for (const auto& a : plan.actions) approved += a.approved;
+    if (approved == 0) return std::unexpected("Continuum: nothing approved (analysis only: the song was not changed)");
+    auto dnaRes = dna::MusicalDna::analyze(x, s.dna);
+    if (!dnaRes) return std::unexpected(dnaRes.error());
+    const auto& D = *dnaRes;
+    const std::size_t hop = D.mask().hop, T = D.mask().frames, N = x.frames();
+    const double fs = x.sampleRate();
+    const double songE = std::max(energy(x), 1e-30);
+
+    Result R;
+    R.ledger.emplace(x);
+    AudioBuffer y = x;
+    for (const auto& a : plan.actions) {
+        StageOutcome st;
+        st.id = a.id;
+        st.name = a.name;
+        if (!a.approved) {
+            st.status = a.proposed ? "skipped: not approved" : "not proposed (" + a.abstainReason + ")";
+            R.stages.push_back(std::move(st));
+            continue;
+        }
+        if (R.stopped) {
+            st.status = "not run: Continuum stopped earlier (" + R.stopReason + ")";
+            R.stages.push_back(std::move(st));
+            continue;
+        }
+        const SlotInfo& info = *infoFor(a.id);
+        // Re-evaluate on the current audio: earlier stages may have removed what this engine found.
+        auto run = detectSlot(a.id, y, s, hop);
+        if (!run) return std::unexpected(run.error());
+        st.eventsAtRun = run->approved.events.size();
+        if (st.eventsAtRun == 0) {
+            st.status = "nothing left to repair after the earlier stages";
+            R.stages.push_back(std::move(st));
+            continue;
+        }
+        auto cand = processSlot(a.id, y, *run);
+        if (!cand) return std::unexpected(cand.error());
+        const auto w = slotTrajectory(info, run->approved, N, fs, s.strength);
+        st.frameWeight = frameMax(w, T, hop);
+        // Try: full trajectory; protected regions restored; backed off. Judged cumulatively against the original.
+        AudioBuffer tryOut = weighted(y, *cand, w, 1.0);
+        dna::Verdict v = D.evaluate(tryOut);
+        st.judged = true;
+        bool ok = v.pass;
+        if (!ok) {
+            auto masked = dna::applyProtection(y, tryOut, D.mask());
+            if (!masked) return std::unexpected(masked.error());
+            const AudioBuffer full = std::move(*masked);
+            dna::Verdict vm = D.evaluate(full);
+            if (vm.pass) {
+                tryOut = full;
+                v = vm;
+                ok = true;
+                st.masked = true;
+            } else {
+                for (double k : {0.7, 0.5, 0.35, 0.25}) {
+                    AudioBuffer b = weighted(y, full, std::vector<double>(N, 1.0), k);
+                    dna::Verdict vb = D.evaluate(b);
+                    if (vb.pass) {
+                        tryOut = std::move(b);
+                        v = vb;
+                        ok = true;
+                        st.masked = true;
+                        st.weightScale = k;
+                        break;
+                    }
+                    v = vb;
+                }
+            }
+        }
+        st.verdict = v;
+        if (!ok) {
+            st.status = "rejected: it damaged the music at every strength (" + std::string(v.worstId) + ")";
+            R.stopped = true;
+            R.stopReason = a.id + " failed the Musical DNA check";
+            R.stages.push_back(std::move(st));
+            continue;
+        }
+        st.changeDbReSong = toDb(diffEnergy(tryOut, y) / songE);
+        char b[160];
+        if (st.weightScale < 1.0) std::snprintf(b, sizeof b, "kept, protected regions restored, backed off to %.0f%%", 100.0 * st.weightScale);
+        else std::snprintf(b, sizeof b, "%s", st.masked ? "kept, protected regions restored" : "kept");
+        st.status = b;
+        std::vector<std::pair<std::string, double>> params{{"events", static_cast<double>(st.eventsAtRun)}, {"strength", s.strength},
+                                                           {"back_off", st.weightScale}, {"protected_regions_restored", st.masked ? 1.0 : 0.0}};
+        auto added = R.ledger->addStage(a.id, a.name, run->detection.engineId.empty() ? a.id : run->detection.engineId, "continuum-1.0",
+                                        a.provenance, params, y, tryOut);
+        if (!added) return std::unexpected(added.error());
+        y = std::move(tryOut);
+        R.stages.push_back(std::move(st));
+    }
+    R.restored = std::move(y);
+    R.finalVerdict = D.evaluate(R.restored);
+    R.verification = R.ledger->verify();
+    return R;
+}
+
+// ------------------------------------------------------------------ reports
+
+std::string toPlainText(const Plan& p) {
+    std::ostringstream o;
+    char b[400];
+    std::snprintf(b, sizeof b, "HEM CONTINUUM RESTORATION PLAN (%.1f s, %d ch, %.0f Hz, %s profile)\nsource fingerprint %s...\n", p.seconds, p.channels,
+                  p.sampleRate, dna::toString(p.profile), p.sourceFingerprint.substr(0, 16).c_str());
+    o << b;
+    std::size_t k = 0;
+    for (const auto& a : p.actions) {
+        ++k;
+        if (!a.proposed) {
+            o << "  " << k << ". " << a.name << ": no action (" << a.abstainReason << ")" << (a.detected.empty() ? "" : ". " + a.detected) << "\n";
+            continue;
+        }
+        std::snprintf(b, sizeof b, "  %zu. %s [%s, %s scale, class %c]%s\n", k, a.name.c_str(), a.id.c_str(), toString(a.scale),
+                      residual::toLetter(a.provenance), a.approved ? "  APPROVED" : "  (waiting for approval)");
+        o << b;
+        o << "     found: " << a.detected << "\n";
+        std::snprintf(b, sizeof b, "     where: %.1f%% of the song, %zu region(s), mean strength %.1f%%", 100.0 * a.coverage, a.regionsSec.size(), 100.0 * a.meanWeight);
+        o << b;
+        for (std::size_t i = 0; i < a.regionsSec.size() && i < 6; ++i) o << (i ? ", " : ": ") << fmtSec(a.regionsSec[i].first) << "-" << fmtSec(a.regionsSec[i].second);
+        if (a.regionsSec.size() > 6) o << ", ...";
+        o << "\n     changes: " << a.change << "\n     keeps: " << a.preserve << "\n     estimated or synthesised: " << a.estimated << "\n";
+    }
+    double cov = 0.0, conf = 0.0;
+    for (float v : p.corruption.p) cov += v > 0.0f;
+    for (float v : p.confidence.p) conf += v;
+    if (!p.corruption.p.empty()) {
+        std::snprintf(b, sizeof b, "Maps: suspected corruption in %.1f%% of the time-frequency map; musical protection covers %.1f%%; safe-to-correct weight %.1f%%.\n",
+                      100.0 * cov / static_cast<double>(p.corruption.p.size()), 100.0 * p.protection.coverage(), 100.0 * conf / static_cast<double>(p.confidence.p.size()));
+        o << b;
+    }
+    for (const auto& n : p.notes) o << n << "\n";
+    return o.str();
+}
+
+std::string toJson(const Plan& p) {
+    std::ostringstream o;
+    o << "{\"fingerprint\":\"" << p.sourceFingerprint << "\",\"seconds\":" << p.seconds << ",\"profile\":\"" << dna::toString(p.profile) << "\",\"actions\":[";
+    for (std::size_t i = 0; i < p.actions.size(); ++i) {
+        const auto& a = p.actions[i];
+        if (i) o << ",";
+        o << "{\"id\":\"" << a.id << "\",\"scale\":\"" << toString(a.scale) << "\",\"class\":\"" << residual::toLetter(a.provenance)
+          << "\",\"proposed\":" << (a.proposed ? "true" : "false") << ",\"approved\":" << (a.approved ? "true" : "false")
+          << ",\"findings\":" << a.detection.events.size() << ",\"actionable\":" << a.actionable << ",\"coverage\":" << a.coverage
+          << ",\"meanWeight\":" << a.meanWeight << ",\"regions\":[";
+        for (std::size_t r = 0; r < a.regionsSec.size(); ++r) o << (r ? "," : "") << "[" << a.regionsSec[r].first << "," << a.regionsSec[r].second << "]";
+        o << "],\"abstain\":\"" << a.abstainReason << "\"}";
+    }
+    o << "],\"dna\":" << dna::toJson(p.dnaSummary, p.profile) << "}";
+    return o.str();
+}
+
+std::string toPlainText(const Result& r) {
+    std::ostringstream o;
+    o << "HEM CONTINUUM RESTORATION\n";
+    for (const auto& s : r.stages) {
+        o << "  " << s.name << ": " << s.status;
+        if (s.changeDbReSong > -399.0) {
+            char b[80];
+            std::snprintf(b, sizeof b, " (%zu events, change %.1f dB re song)", s.eventsAtRun, s.changeDbReSong);
+            o << b;
+        }
+        o << "\n";
+    }
+    if (r.stopped) o << "Stopped: " << r.stopReason << ". Later stages were not run.\n";
+    o << "Final check against the original: " << r.finalVerdict.text << "\n";
+    o << "Residual check: " << r.verification.text << "\n";
+    return o.str();
+}
+
+std::string toJson(const Result& r) {
+    std::ostringstream o;
+    o << "{\"stopped\":" << (r.stopped ? "true" : "false") << ",\"stages\":[";
+    for (std::size_t i = 0; i < r.stages.size(); ++i) {
+        const auto& s = r.stages[i];
+        if (i) o << ",";
+        o << "{\"id\":\"" << s.id << "\",\"status\":\"" << s.status << "\",\"events\":" << s.eventsAtRun << ",\"backOff\":" << s.weightScale
+          << ",\"masked\":" << (s.masked ? "true" : "false") << ",\"changeDb\":" << (s.changeDbReSong > -399.0 ? s.changeDbReSong : -400.0);
+        if (s.judged) o << ",\"verdict\":" << dna::toJson(s.verdict);
+        o << "}";
+    }
+    o << "],\"final\":" << dna::toJson(r.finalVerdict) << ",\"verified\":" << (r.verification.pass ? "true" : "false") << "}";
+    return o.str();
+}
+
+} // namespace cw::continuum

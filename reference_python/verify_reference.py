@@ -341,6 +341,23 @@ def protection_reference(x, cand, mask, fs, n, hop):
     return x + acc / nrm
 
 
+def trajectory_reference(events, n, margin, ramp, strength):
+    """Continuum weight curve: 1 on [start - margin, end + margin), raised-cosine ramps of 'ramp' samples outside,
+    maximum over events (overlaps never add up), times strength."""
+    i = np.arange(n, dtype=np.float64)
+    w = np.zeros(n)
+    for s, e in events:
+        a, b = s - margin, e + margin
+        v = np.zeros(n)
+        v[(i >= a) & (i < b)] = 1.0
+        up = (i >= a - ramp) & (i < a)
+        v[up] = 0.5 - 0.5 * np.cos(np.pi * (i[up] - (a - ramp)) / ramp)
+        dn = (i >= b) & (i < b + ramp)
+        v[dn] = 0.5 - 0.5 * np.cos(np.pi * ((b + ramp) - i[dn]) / ramp)
+        w = np.maximum(w, v)
+    return w * min(max(strength, 0.0), 1.0)
+
+
 def main():
     exe, work = sys.argv[1], Path(sys.argv[2])
     work.mkdir(parents=True, exist_ok=True)
@@ -472,6 +489,12 @@ def main():
     prot_ref = protection_reference(L, load(work, "dna_cand_l.f64"), mask, 48000.0, n, hop)
     err = np.max(np.abs(prot_ref - load(work, "dna_prot_l.f64")))
     check("dna_protection_gate", err < 1e-12, f"max abs err {err:.2e}")
+
+    # 11) Phase Q Continuum: strength trajectory
+    ev = load(work, "ct_events.f64").astype(int).reshape(-1, 2)
+    traj_ref = trajectory_reference(ev, 1000, 25, 60, 0.8)
+    err = np.max(np.abs(traj_ref - load(work, "ct_traj.f64")))
+    check("continuum_trajectory", err < 1e-12, f"max abs err {err:.2e} over {len(ev)} events")
 
     (work / "python_reference_results.json").write_text(json.dumps(
         {"numpy": np.__version__, "results": RESULTS}, indent=2))

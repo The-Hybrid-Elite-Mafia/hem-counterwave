@@ -50,6 +50,11 @@ A standalone C++23 audio restoration lab for AI-generated music: the engine core
   that damages the music is restored where it hurts, backed off, or rejected (the original is kept). User overrides:
   `--protect 12.5-14[@2000-8000]`, `--allow 30-31`, `--dna-off id`, `--dna-limit id=value`. Off unless asked for.
   See `reports/phase_P_musical_dna.md`.
+- **HEM Continuum** (`counterwave_cli continuum song.wav --out folder [--approve all]`): every engine scans the whole
+  song and a restoration plan is written with full-song corruption, protection and confidence maps; nothing changes
+  until actions are approved. Approved engines then run one at a time on the current audio, correct only where their
+  defects are (smooth strength curve), and the result is checked against the original's Musical DNA after every
+  stage (restored where it hurts, backed off, or rejected, and then Continuum stops). See `reports/phase_Q_continuum.md`.
 - **Competition lab** (`counterwave_cli compete`): six gap-repair methods, three click detectors and a per-click referee
   compete on the ground-truth lab under objectives fixed before the run; the simplest method that meets them all wins,
   or the lab abstains. First result: nobody qualified, LSAR and the AR detector stay. The referee (`restore --method
@@ -63,6 +68,8 @@ counterwave_cli bypass-check song.wav copy.wav           # proves the pass-throu
 counterwave_cli clean song.wav song_clean.wav --preset gentle --difference removed.wav --report r.json
 counterwave_cli clean song.wav song_clean.wav --preset deep  # stronger, for rough Suno tracks
 counterwave_cli clean song.wav song_clean.wav --preset deep --dna mix      # same, guarded by the Musical DNA checks
+counterwave_cli continuum song.wav --out plan/                            # full-song restoration plan + maps, nothing changed
+counterwave_cli continuum song.wav --out restored/ --approve all          # restore: every stage checked against the Musical DNA
 counterwave_cli dna song.wav --out dna_folder/                             # what the guard protects, plus the protection map
 counterwave_cli clean-stems out_folder/ vocals.wav drums.wav bass.wav other.wav --preset gentle
 counterwave_cli stems   "Fingertips stems/" --preset gentle                # whole song as 12-13 stems (folder); or drag the folder onto STEMS_GENTLE_CLEAN.bat
@@ -84,7 +91,9 @@ counterwave_cli compete compete_output/ [--quick]          # competition lab: me
 ```
 
 **Windows, no typing:** the Windows download contains `GENTLE_CLEAN.bat` and `DEEP_CLEAN.bat`. Drag a WAV onto
-one of them; the cleaned song, its DIFFERENCE file and a report appear next to the original.
+one of them; the cleaned song, its DIFFERENCE file and a report appear next to the original. `CONTINUUM_RESTORE.bat`
+does the same with HEM Continuum (only where defects were found, every stage checked against the Musical DNA): the
+results go into a `<song>_CONTINUUM` folder next to the original.
 
 ## Build
 ```

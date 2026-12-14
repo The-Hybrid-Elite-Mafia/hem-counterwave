@@ -10,6 +10,7 @@
 #include "core/residual/CounterWave.h"
 #include "engines/clean/AutoChain.h"
 #include "core/preservation/MusicalDna.h"
+#include "core/continuum/Continuum.h"
 
 #include <cmath>
 #include <numbers>
@@ -188,6 +189,12 @@ int main(int argc, char** argv) {
         dump(d + "/dna_cand_l.f64", cand.channel(0));
         dump(d + "/dna_prot_l.f64", prot->channel(0));
         dump(d + "/dna_mask.f64", asD(m.p));
+    }
+    // 10) Phase Q Continuum: strength trajectory (raised-cosine ramps, max over overlapping events, strength scale).
+    {
+        const std::vector<std::pair<std::size_t, std::size_t>> ev = {{3, 9}, {150, 400}, {380, 420}, {700, 701}, {990, 1000}};
+        dump(d + "/ct_events.f64", {3, 9, 150, 400, 380, 420, 700, 701, 990, 1000});
+        dump(d + "/ct_traj.f64", continuum::trajectory(ev, 1000, 25, 60, 0.8));
     }
     std::printf("reference dump written to %s\n", d.c_str());
     return 0;

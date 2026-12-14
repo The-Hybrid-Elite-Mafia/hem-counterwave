@@ -1,0 +1,122 @@
+#pragma once
+// HEM Continuum (spec Module 27, Section 2): continuous full-song restoration coordinator.
+//
+// Continuum does not replace the specialised engines; it coordinates them over the whole recording:
+//
+//   ANALYZE   every engine scans the complete song (analysis only, nothing is modified) at three scales:
+//             microscopic (clicks, crackle, pulses, clipping), local (fizz, warble, haze / sibilance / resonance
+//             regions) and global (noise floor, hum and steady tones, stereo faults, band limit).
+//   MAPS      full-song corruption map (where engines found defects), musical protection map (Musical DNA mask)
+//             and confidence map (corruption that is not musically protected), time x 1/3-octave band.
+//   PLAN      one action per engine that found something: what was found, where, how much of the song it covers,
+//             its strength trajectory over time, what it changes, preserves and estimates. Engines that found
+//             nothing abstain. Nothing runs without approval.
+//   RESTORE   approved actions run one after another. Before each, the engine re-detects on the current audio
+//             ("re-evaluate after significant stages"). Its correction is applied with a time-varying weight
+//             (only where its defects are, smooth raised-cosine ramps, never one strength for the whole song):
+//                y_k = y_(k-1) + w_k(n) * (engine output - y_(k-1)).
+//             The cumulative result is then judged against the UNTOUCHED ORIGINAL's Musical DNA. A failing stage
+//             gets its protected regions restored, then backed off; if it still fails it is rejected and
+//             Continuum stops (spec: stop when more correction increases predicted damage or fails validation).
+//   VALIDATE  every kept stage is a CounterWave ledger stage (sample-aligned full-song residual, verified sum,
+//             overlap check); the final result is judged against the original's DNA.
+//
+// The whole song is processed in one piece, so there are no chunk boundaries; weights are continuous (no gain
+// steps, no abrupt mask changes).
+#include "core/audio/AudioBuffer.h"
+#include "core/engine/Engine.h"
+#include "core/preservation/MusicalDna.h"
+#include "core/residual/CounterWave.h"
+
+#include <expected>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace cw::continuum {
+
+enum class Scale { Microscopic, Local, Global };
+const char* toString(Scale s) noexcept;
+
+// Engine slots in execution order.
+inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "dethump", "hum", "denoise",
+                                         "defizz", "spectral", "warble", "stereo", "air"};
+
+struct Settings {
+    double strength = 1.0;            // 0..1, master strength applied to every trajectory
+    bool deepSpectral = false;        // spectral slot (haze / sibilance / resonance) uses Deep Clean settings instead of Gentle
+    bool allowGenerative = false;     // the air rebuild synthesises new content: never proposed unless allowed
+    std::set<std::string> skip;       // slots the user switched off
+    dna::Settings dna;                // Musical DNA profile and user overrides
+};
+
+struct Action {
+    std::string id, name, engineId;
+    Scale scale = Scale::Global;
+    residual::Provenance provenance = residual::Provenance::Deterministic;
+    bool generative = false;
+    DetectionResult detection;               // full detection (all event kinds)
+    std::size_t actionable = 0;              // events this engine would repair
+    std::vector<std::pair<double, double>> regionsSec; // where the trajectory is above zero (merged)
+    double coverage = 0.0;                   // share of the song with weight > 0
+    double meanWeight = 0.0;                 // mean weight over the song
+    double loHz = 0.0, hiHz = 0.0;           // band the action works in (0 = full band)
+    bool proposed = false;
+    bool approved = false;
+    std::string detected, change, preserve, estimated, abstainReason;
+};
+
+struct Plan {
+    std::string sourceFingerprint; // SHA-256 of the samples
+    double seconds = 0.0, sampleRate = 0.0;
+    int channels = 0;
+    std::vector<Action> actions;
+    dna::Mask corruption, protection, confidence; // same grid as the Musical DNA analysis
+    dna::DnaSummary dnaSummary;
+    dna::Profile profile = dna::Profile::FullMix;
+    std::vector<std::string> notes;
+};
+
+// Analysis only. Never modifies the audio.
+std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s);
+std::string sampleFingerprint(const AudioBuffer& x);
+
+// Approve: "all" approves every proposed action, otherwise a comma list of action ids. Unknown ids are an error.
+std::expected<void, std::string> approve(Plan& p, const std::string& which);
+
+struct StageOutcome {
+    std::string id, name, status; // "kept", "kept, protected regions restored", "backed off to 50%", "rejected", ...
+    std::size_t eventsAtRun = 0;   // actionable events found when re-detected on the current audio
+    double weightScale = 1.0;      // back-off factor applied to the trajectory
+    bool masked = false;
+    double changeDbReSong = -400.0;
+    std::vector<float> frameWeight; // trajectory used, per analysis frame (max over the frame)
+    dna::Verdict verdict;           // cumulative result vs the original's DNA after this stage (when judged)
+    bool judged = false;
+};
+
+struct Result {
+    AudioBuffer restored;
+    std::optional<residual::CorrectionLedger> ledger;
+    std::vector<StageOutcome> stages;
+    dna::Verdict finalVerdict;
+    residual::Verification verification;
+    bool stopped = false;
+    std::string stopReason;
+};
+
+// Runs the approved actions. Fails if nothing is approved or the plan was made for different audio.
+std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& plan, const Settings& s);
+
+// Strength trajectory (exposed for the independent reference check): 1 on [start - margin, end + margin), raised-cosine
+// ramps of 'ramp' samples outside that, max over events, times 'strength'. Samples.
+std::vector<double> trajectory(const std::vector<std::pair<std::size_t, std::size_t>>& events, std::size_t n, std::size_t margin,
+                               std::size_t ramp, double strength);
+
+std::string toPlainText(const Plan& p);
+std::string toJson(const Plan& p);
+std::string toPlainText(const Result& r);
+std::string toJson(const Result& r);
+
+} // namespace cw::continuum
