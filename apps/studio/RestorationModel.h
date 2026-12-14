@@ -71,6 +71,9 @@ struct PlanLine {
     std::string abstain;             // why nothing is proposed
 };
 
+// One-press AUTO RESTORE: ANALYZE -> approve every proposed repair -> RESTORE -> VALIDATE -> EXPORT.
+enum class AutoStep : int { Off = 0, Analyzing, Restoring, Validating, Done, NothingToDo, Failed, Stopped };
+
 // Which spectrogram the display shows.
 enum class SpectrumKind : int { Original = 0, Restored = 1, Difference = 2 };
 
@@ -186,6 +189,17 @@ public:
     const diagnostics::Diagnosis* diagnosis() const noexcept { return diagnosis_.get(); }
     std::expected<void, std::string> applyDiagnosis(); // powers exactly the proposed modules at 100%
 
+    // ----- AUTO RESTORE (one press). Keeps the user's Musical DNA switches and Deep / generative choices; approves
+    // every repair the analysis proposes (generative ones only when allowed), runs RESTORE at the master strength
+    // (100% if it was off), VALIDATES and EXPORTS next to the song. Every stage still goes through the Musical DNA
+    // and correction-budget checks. A song with nothing to repair is left untouched and nothing is written.
+    std::expected<void, std::string> startAuto();
+    void stopAuto();                     // stops after the step that is running (a running job is never torn)
+    AutoStep autoStep() const noexcept { return auto_; }
+    bool autoRunning() const noexcept { return auto_ == AutoStep::Analyzing || auto_ == AutoStep::Restoring || auto_ == AutoStep::Validating; }
+    std::string autoText() const;        // plain English, one line
+    const std::vector<std::string>& autoFiles() const noexcept { return autoFiles_; }
+
     // ----- export: <song>_RESTORED.wav, _DIFFERENCE.wav (32-bit float), reports (.txt/.json), plan, validation
     std::expected<std::vector<std::string>, std::string> exportAll(const std::string& folderUtf8 = {}) const;
 
@@ -199,6 +213,11 @@ private:
     void publishRestored();
     void measureLoudness(bool restored);
     void activateVersion(int index); // -1 = back to the original
+    void advanceAuto();
+    AutoStep auto_ = AutoStep::Off;
+    std::string autoMsg_;
+    std::vector<std::string> autoFiles_;
+    bool autoStopRequested_ = false;
     struct SpecJob;
 
     StudioSession& session_;

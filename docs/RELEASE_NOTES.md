@@ -1,5 +1,13 @@
 # HEM CounterWave release notes
 
+## 1.1.0 — one-press AUTO RESTORE
+
+* **AUTO RESTORE** button (restoration workspace toolbar): ANALYZE → approve every proposed repair → RESTORE →
+  VALIDATE → EXPORT in one press, with step display (AUTO 1/4 … 3/4), STOP, and a plain-English result line
+  ("N of M repairs kept"; says so when the safety checks rejected everything). A song with nothing to repair is left
+  untouched. `--auto` automation flag.
+* Toolbar buttons widened so REVIEW PLAN is no longer cut off.
+
 ## 1.0.0 — first complete build (spec phases A–Y)
 
 Everything in the spec's phase plan has been built to the point described in `STATUS.md`; modules without an engine

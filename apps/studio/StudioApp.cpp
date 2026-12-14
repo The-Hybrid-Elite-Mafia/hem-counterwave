@@ -12,7 +12,7 @@
 //   --open <song or stem folder>  --stem <n> (stem mode: listen to stem n alone)  --select <1-5>  --seek <seconds>  --zoom <start> <end>  --loop <start> <end>
 //   --boost <dB>  --wait-renders (quick clean: render Gentle + Deep and wait)  --null-audio  --screenshot <file.ppm>  --frames <n>  --size <w> <h>  --play
 //   --ai-rebuild (stem mode: turn the AI Rebuild on when the folder opens)  --ai-pack <folder>
-//   --workspace restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --source <a|b|c>  --spectrum <a|b|c>  --listen <abx|preference|mushra>
+//   --workspace restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --source <a|b|c>  --spectrum <a|b|c>  --listen <abx|preference|mushra>  --auto
 #include "apps/studio/HemTheme.h"
 #include "apps/studio/Media.h"
 #include "apps/studio/PlaybackEngine.h"
@@ -94,7 +94,7 @@ struct Options {
     int frames = 3;
     int width = 0, height = 0;
     std::string workspace;     // "restore" (default) or "quick"
-    bool analyze = false, restore = false;
+    bool analyze = false, restore = false, autoRun = false;
     std::string preset, diagnose, source, spectrum;
     int tab = 0;
     std::string listen; // --listen abx|preference|mushra : start a blind test (original vs restored/anchor)
@@ -122,6 +122,7 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--size" && i + 2 < argc) { o.width = std::atoi(argv[++i]); o.height = std::atoi(argv[++i]); }
         else if (a == "--workspace" && i + 1 < argc) o.workspace = argv[++i];
         else if (a == "--analyze") o.analyze = true;
+        else if (a == "--auto") o.autoRun = true; // one-press AUTO RESTORE, waited for (screenshots / smoke tests)
         else if (a == "--restore") o.restore = true;
         else if (a == "--preset" && i + 1 < argc) o.preset = argv[++i];
         else if (a == "--diagnose" && i + 1 < argc) o.diagnose = argv[++i];
@@ -204,6 +205,11 @@ public:
         auto report = [](const char* what, const std::expected<void, std::string>& r) {
             if (!r) std::fprintf(stderr, "%s: %s\n", what, r.error().c_str());
         };
+        if (opt_.autoRun) {
+            report("auto restore", model_.startAuto());
+            model_.waitIdle(7200.0);
+            std::fprintf(stderr, "auto: %s\n", model_.autoText().c_str());
+        }
         if (opt_.analyze || opt_.restore || !opt_.diagnose.empty()) {
             report("analyze", model_.startAnalyze());
             model_.waitIdle(3600.0);

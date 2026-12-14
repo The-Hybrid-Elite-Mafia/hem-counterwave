@@ -27,6 +27,15 @@ song (more for stem folders).
 
 The window opens on the restoration workspace. **Nothing is processed when you open a song** (zero state).
 
+**One press: AUTO RESTORE** (toolbar, top right). Open a song, press AUTO RESTORE and walk away. It scans the song,
+switches on every repair the scan proposes, restores (every stage still checked against the Musical DNA and the
+correction budget), measures the result and saves `<song>_RESTORED.wav`, `<song>_DIFFERENCE.wav` and the reports next
+to the song. The button shows AUTO 1/4, 2/4, 3/4 while it runs; press it again to stop after the current step. If
+the scan finds nothing, the song is left alone and nothing is written. The status line at the bottom says how many
+repairs were kept. Big buttons and one press make it easy to drive from a phone through remote desktop.
+
+Doing it by hand, step by step:
+
 1. **IMPORT** a song (WAV, FLAC or MP3), or drop it on the window.
 2. **ANALYZE** scans the whole song with every engine. A 4-minute song takes a few minutes. The song is not changed.
    The **ARTIFACT MAP** (amber: where defects were found), **MUSICAL PROTECTION** (what must be kept) and

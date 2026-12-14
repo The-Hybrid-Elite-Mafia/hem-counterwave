@@ -146,6 +146,10 @@ void RestorationModel::retire(std::unique_ptr<Track> t) {
 
 void RestorationModel::resetForSong() {
     // StudioSession already unpublished the restored and solo slots with the audio callback stopped.
+    auto_ = AutoStep::Off; // a new song never inherits an auto run
+    autoMsg_.clear();
+    autoFiles_.clear();
+    autoStopRequested_ = false;
     engine_.publish(Slot::Restored, nullptr);
     engine_.publish(Slot::Solo, nullptr);
     retire(std::move(restored_));
@@ -258,8 +262,101 @@ bool RestorationModel::update() {
             validation_ = std::move(j->report);
             error_.clear();
         }
+        if (autoRunning()) advanceAuto();
     }
     return changed;
+}
+
+std::expected<void, std::string> RestorationModel::startAuto() {
+    if (job_) return std::unexpected("busy: wait for the current job");
+    if (!session_.song().loaded) return std::unexpected("open a song first");
+    autoFiles_.clear();
+    autoMsg_.clear();
+    autoStopRequested_ = false;
+    error_.clear();
+    if (auto r = startAnalyze(); !r) {
+        auto_ = AutoStep::Failed;
+        autoMsg_ = r.error();
+        return r;
+    }
+    auto_ = AutoStep::Analyzing;
+    return {};
+}
+
+void RestorationModel::stopAuto() {
+    if (autoRunning()) autoStopRequested_ = true;
+}
+
+void RestorationModel::advanceAuto() {
+    // called from update() right after a job of the auto run has been adopted
+    auto fail = [&](const std::string& why) {
+        auto_ = AutoStep::Failed;
+        autoMsg_ = why;
+    };
+    if (!error_.empty()) return fail(error_);
+    if (autoStopRequested_) {
+        auto_ = AutoStep::Stopped;
+        autoMsg_ = "Stopped. Everything done so far is kept; nothing was exported.";
+        return;
+    }
+    switch (auto_) {
+    case AutoStep::Analyzing: {
+        int approved = 0;
+        for (const auto& l : planLines()) {
+            if (!l.proposed || (l.generative && !generative_)) continue;
+            if (setPlanLineApproved(l.slot, true)) ++approved;
+        }
+        if (approved == 0) {
+            auto_ = AutoStep::NothingToDo;
+            autoMsg_ = "The scan found nothing to repair. The song is left exactly as it was; nothing was written.";
+            return;
+        }
+        auto& master = mods_[static_cast<std::size_t>(kRackSize - 1)];
+        master.power = true;
+        if (master.strengthPct <= 0.0) master.strengthPct = 100.0;
+        if (auto r = startRestore(); !r) return fail(r.error());
+        auto_ = AutoStep::Restoring;
+        return;
+    }
+    case AutoStep::Restoring:
+        if (!result_) return fail("the restore produced no result");
+        if (auto r = startValidate(); !r) return fail(r.error());
+        auto_ = AutoStep::Validating;
+        return;
+    case AutoStep::Validating: {
+        auto files = exportAll();
+        if (!files) return fail("export failed: " + files.error());
+        autoFiles_ = std::move(*files);
+        auto_ = AutoStep::Done;
+        int kept = 0, total = 0;
+        for (const auto& a : plan_->actions) total += a.approved; // plan_ is the approved copy the restore ran
+        for (const auto& st : result_->stages)
+            if (st.status.rfind("kept", 0) == 0 || st.status.rfind("backed off", 0) == 0) ++kept;
+        if (kept == 0)
+            autoMsg_ = "Done, but the safety checks rejected every repair: the restored song is the same as the original. Report saved next to the song (" +
+                       std::to_string(autoFiles_.size()) + " files).";
+        else
+            autoMsg_ = "Done. " + std::to_string(kept) + " of " + std::to_string(total) + " repairs kept (removed " + fmt1(removedDb_) +
+                       " dB re song). Restored song, DIFFERENCE and reports saved next to the song (" + std::to_string(autoFiles_.size()) + " files).";
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+std::string RestorationModel::autoText() const {
+    switch (auto_) {
+    case AutoStep::Off: return {};
+    case AutoStep::Analyzing: return "AUTO 1/4: scanning the whole song with every engine...";
+    case AutoStep::Restoring: return "AUTO 2/4: repairing what the scan found (every stage checked against the Musical DNA)...";
+    case AutoStep::Validating: return "AUTO 3/4: measuring the result against the original...";
+    case AutoStep::Done:
+    case AutoStep::NothingToDo:
+    case AutoStep::Stopped: return autoMsg_;
+    case AutoStep::Failed: return "AUTO stopped: " + autoMsg_;
+    }
+    return {};
 }
 
 bool RestorationModel::waitIdle(double timeoutSeconds) {

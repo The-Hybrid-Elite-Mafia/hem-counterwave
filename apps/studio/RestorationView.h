@@ -139,7 +139,9 @@ private:
     std::vector<float> labScores_;
     int labScoresTrial_ = -1;
 
-    platform::ResourceSampler sampler_;
+    AutoStep lastAuto_ = AutoStep::Off;
+
+        platform::ResourceSampler sampler_;
     platform::ResourceUsage usage_;
     double usageAt_ = -10.0;
 };
