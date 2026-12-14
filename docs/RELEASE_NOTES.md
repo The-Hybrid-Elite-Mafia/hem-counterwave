@@ -19,5 +19,10 @@ are labelled NOT BUILT in the program rather than faked.
 * **Packaging**: per-user Windows installer with Start menu / desktop shortcuts and "Open with", uninstaller,
   portable zip, user manual, third-party notices.
 
+Measured in the full benchmark (`reports/phase_V_full_song_benchmark.md`): Gentle Clean improved both lab songs
+(+0.9 dB) and changed clean material least; HEM Continuum removed the most defects on real songs but made the
+full-length lab songs worse (-3 to -4.7 dB) and changed clean material at -21 to -24 dB, so it stays an explicit,
+reviewed choice.
+
 Known limits: see `USER_MANUAL.md` section 6 and `STATUS.md`. No independent listening panel has evaluated the
 results yet; the program is not code-signed.
