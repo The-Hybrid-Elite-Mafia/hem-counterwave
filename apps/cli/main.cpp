@@ -8,6 +8,7 @@
 #include "core/preservation/MusicalDna.h"
 #include "core/audio/WavFile.h"
 #include "core/continuum/RestorationPlan.h"
+#include "core/continuum/Continuum.h"
 #include "core/lab/DegradationLab.h"
 #include "core/project/Sha256.h"
 #include "core/validation/Metrics.h"
@@ -57,6 +58,8 @@ int usage() {
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
         "                        [--ledger folder] [--reject 1,3] [--reject-class A-F]   (CounterWave Core: per-stage residuals, rollback)\n"
         "                        [--dna mix|vocals|drums|bass|guitars|keys|synth|orchestral [--dna-report r.json] + DNA options]\n"
+        "  counterwave_cli continuum <in.wav> [--out folder] [--approve all|declick,hum,...] [--strength 0-100] [--deep]\n"
+        "                          [--skip id,id] [--generative] [--dna mix|vocals|...] + DNA options   (HEM Continuum full-song plan / restore)\n"
         "  counterwave_cli dna       <in.wav> [--profile mix|vocals|...] [--out folder] + DNA options   (Musical DNA of a recording)\n"
         "  counterwave_cli dna-check <original.wav> <candidate.wav> [more candidates] [--profile p] [--gains g1,g2,...] [--report r.json]\n"
         "  DNA options: --protect 12.5-14[@2000-8000] (repeatable) --allow 30-31 (repeatable) --dna-off id,id --dna-limit id=value,id=value\n"
@@ -103,6 +106,10 @@ int usage() {
         "judges candidate corrections against it and picks the best one that damages nothing (or none: keep the original).\n"
         "'clean --dna <profile>' / 'stems --dna auto' guard the cleaning: kept as is if it passes; otherwise protected regions\n"
         "are restored, then the strength is backed off; if nothing passes the original is kept. Off unless asked for.\n"
+        "'continuum' scans the whole song with every engine, writes the restoration plan and the corruption, protection and\n"
+        "confidence maps, and changes nothing. With --approve it restores: each approved engine re-checks the current audio,\n"
+        "corrects only where its defects are (smooth strength curve), and the result is checked against the original's\n"
+        "Musical DNA after every stage (protected regions restored or backed off when needed; it stops if a stage still fails).\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -236,6 +243,65 @@ int cmdDnaCheck(int argc, char** argv) {
         writeText(rp, j + "]}");
     }
     return choice->chosen >= 0 ? 0 : 4;
+}
+
+int cmdContinuum(int argc, char** argv) {
+    const std::string in = argv[2];
+    auto w = readWav(in);
+    if (!w) { std::cerr << "error: " << w.error() << "\n"; return 1; }
+    continuum::Settings s;
+    if (const auto v = argValue(argc, argv, "--strength"); !v.empty()) {
+        try { s.strength = std::stod(v) / 100.0; } catch (...) { std::cerr << "error: bad --strength\n"; return 2; }
+    }
+    s.deepSpectral = hasFlag(argc, argv, "--deep");
+    s.allowGenerative = hasFlag(argc, argv, "--generative");
+    for (const auto& id : splitList(argValue(argc, argv, "--skip"))) s.skip.insert(id);
+    auto prof = dna::parseProfile(argValue(argc, argv, "--dna", "mix"));
+    if (!prof) { std::cerr << "error: " << prof.error() << "\n"; return 2; }
+    auto ov = parseDnaOverrides(argc, argv);
+    if (!ov) { std::cerr << "error: " << ov.error() << "\n"; return 2; }
+    s.dna.profile = *prof;
+    s.dna.overrides = *ov;
+    std::printf("HEM Continuum: scanning the whole song with every engine (nothing is changed)...\n");
+    std::fflush(stdout);
+    auto plan = continuum::analyze(w->audio, s);
+    if (!plan) { std::cerr << "error: " << plan.error() << "\n"; return 1; }
+    const std::string approveArg = argValue(argc, argv, "--approve");
+    if (!approveArg.empty())
+        if (auto a = continuum::approve(*plan, approveArg); !a) { std::cerr << "error: " << a.error() << "\n"; return 2; }
+    std::fputs(continuum::toPlainText(*plan).c_str(), stdout);
+    const std::string out = argValue(argc, argv, "--out");
+    if (!out.empty()) {
+        std::filesystem::create_directories(out);
+        writeText(out + "/continuum_plan.txt", continuum::toPlainText(*plan));
+        writeText(out + "/continuum_plan.json", continuum::toJson(*plan));
+        writeText(out + "/map_corruption.pgm", dna::maskToPgm(plan->corruption));
+        writeText(out + "/map_protection.pgm", dna::maskToPgm(plan->protection));
+        writeText(out + "/map_confidence.pgm", dna::maskToPgm(plan->confidence));
+        std::printf("Plan and full-song maps (time left to right, low notes at the bottom) written to %s\n", out.c_str());
+    }
+    if (approveArg.empty()) return 0;
+    std::printf("Restoring the approved actions...\n");
+    std::fflush(stdout);
+    auto res = continuum::execute(w->audio, *plan, s);
+    if (!res) { std::cerr << "error: " << res.error() << "\n"; return 1; }
+    std::fputs(continuum::toPlainText(*res).c_str(), stdout);
+    if (out.empty()) { std::printf("(no --out folder given: nothing written)\n"); return 0; }
+    EncodeOptions eo; eo.format = SampleFormat::Float32;
+    const std::string restoredPath = out + "/CONTINUUM_RESTORED.wav";
+    if (samePath(in, restoredPath)) { std::cerr << "refused: would overwrite the original\n"; return 3; }
+    if (auto r = writeWav(restoredPath, res->restored, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
+    (void)writeWav(out + "/CONTINUUM_REMOVED_DIFFERENCE.wav", res->ledger->removedDifference(), eo);
+    for (const auto& st : res->ledger->stages()) {
+        char nm[128];
+        std::snprintf(nm, sizeof nm, "/stage_%d_%s_RESIDUAL.wav", st.index, st.id.c_str());
+        (void)writeWav(out + nm, res->ledger->stageResidual(st.index), eo);
+    }
+    writeText(out + "/continuum_result.txt", continuum::toPlainText(*res) + residual::toPlainText(*res->ledger));
+    writeText(out + "/continuum_result.json", continuum::toJson(*res));
+    writeText(out + "/counterwave_ledger.json", residual::toJson(*res->ledger));
+    std::printf("Restored song, what was removed, every stage's residual and the reports written to %s\n", out.c_str());
+    return 0;
 }
 
 int cmdInfo(const std::string& in) {
@@ -862,6 +928,7 @@ int main(int argc, char** argv) {
     if (cmd == "compete" && argc >= 3) return cmdCompete(argc, argv, argv[2]);
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
     if (cmd == "dna" && argc >= 3) return cmdDna(argc, argv);
+    if (cmd == "continuum" && argc >= 3) return cmdContinuum(argc, argv);
     if (cmd == "dna-check" && argc >= 4) return cmdDnaCheck(argc, argv);
     if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
     if (cmd == "stems" && argc >= 3) return cmdStems(argc, argv);

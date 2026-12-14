@@ -728,8 +728,16 @@ std::expected<MusicalDna, std::string> MusicalDna::analyze(const AudioBuffer& or
         d.voiced_[t] = (d.judged_[t] && F.f0[t] > 0.0f && F.aperiodicity[t] < 0.2f) ? 1 : 0;
     }
 
-    // Onsets per class.
+    // Onsets per class. An attack must also be a sudden energy rise in its band (at least +3 dB over the frame two hops
+    // earlier), so the beating of a steady tone (hum) or other stationary sound is never mistaken for an attack.
     const std::size_t win = 50;
+    std::vector<double> classE[3];
+    for (int c = 0; c < 3; ++c) classE[c].assign(T, 0.0);
+    for (std::size_t t = 0; t < T; ++t)
+        for (std::size_t b = 0; b < NB; ++b) {
+            const int c = bands[b].centreHz < 200.0 ? 0 : bands[b].centreHz <= 4000.0 ? 1 : 2;
+            classE[c][t] += F.bandE[t * NB + b];
+        }
     for (int c = 0; c < 3; ++c) {
         std::vector<double> v(T);
         double vmax = 0.0;
@@ -746,7 +754,8 @@ std::expected<MusicalDna, std::string> MusicalDna::analyze(const AudioBuffer& or
             const double med = percentile(tmp, 0.5);
             for (auto& q : tmp) q = std::fabs(q - med);
             const double mad = 1.4826 * percentile(tmp, 0.5);
-            if (v[t] > med + 4.0 * mad && v[t] > 1.5 * med) d.onsets_[c].push_back(t);
+            const double rise = std::max(classE[c][t], classE[c][t + 1]);
+            if (v[t] > med + 4.0 * mad && v[t] > 1.5 * med && rise >= 2.0 * classE[c][t - 2]) d.onsets_[c].push_back(t);
         }
         d.sum_.onsets[c] = d.onsets_[c].size();
     }
@@ -1047,7 +1056,22 @@ Verdict MusicalDna::evaluate(const Features& Y, const AudioBuffer& y) const {
 
     // 6-8. Attacks per class.
     {
+        // Two measures of each attack: spectral flux (magnitude rise) and the band's energy rise over two hops. A steady
+        // sound under the attack (hum, a noise floor) adds to the flux but cancels in the energy rise, so removing it
+        // does not count as softening the attack. An attack counts as lost only by the smaller of the two losses.
         const char* ids[3] = {"attack_low", "attack_mid", "attack_high"};
+        auto classEnergy = [&](const Features& F, int c, std::size_t t) {
+            double e = 0.0;
+            for (std::size_t b = 0; b < NB; ++b) {
+                const int k = bands[b].centreHz < 200.0 ? 0 : bands[b].centreHz <= 4000.0 ? 1 : 2;
+                if (k == c) e += bE(F, t, b);
+            }
+            return e;
+        };
+        auto riseAt = [&](const Features& F, int c, std::size_t t) {
+            if (t < 2 || t + 1 >= T) return 0.0;
+            return std::max(classEnergy(F, c, t), classEnergy(F, c, t + 1)) - classEnergy(F, c, t - 2);
+        };
         for (int c = 0; c < 3; ++c) {
             std::vector<double> miss;
             for (std::size_t t : onsets_[c]) {
@@ -1056,7 +1080,13 @@ Verdict MusicalDna::evaluate(const Features& Y, const AudioBuffer& y) const {
                 double fy = Y.flux[t * 3 + c];
                 if (t > 0) fy = std::max(fy, static_cast<double>(Y.flux[(t - 1) * 3 + c]));
                 if (t + 1 < T) fy = std::max(fy, static_cast<double>(Y.flux[(t + 1) * 3 + c]));
-                miss.push_back(fx > 0.0 ? 100.0 * std::max(0.0, 1.0 - fy / (gainA * fx)) : 0.0);
+                const double lossFlux = fx > 0.0 ? std::max(0.0, 1.0 - fy / (gainA * fx)) : 0.0;
+                const double rx = riseAt(X, c, t);
+                double ry = riseAt(Y, c, t);
+                if (t > 0) ry = std::max(ry, riseAt(Y, c, t - 1));
+                ry = std::max(ry, riseAt(Y, c, t + 1));
+                const double lossRise = rx > 0.0 ? std::max(0.0, 1.0 - ry / (gainE * rx)) : lossFlux;
+                miss.push_back(100.0 * std::min(lossFlux, lossRise));
             }
             char d1[120];
             std::snprintf(d1, sizeof d1, "%zu attacks checked", miss.size());
@@ -1075,10 +1105,13 @@ Verdict MusicalDna::evaluate(const Features& Y, const AudioBuffer& y) const {
             for (std::size_t j = (t > 0 ? t - 1 : 0); j <= std::min(T - 1, t + 1); ++j) { ex[t] += e1x[j]; ey[t] += e1y[j]; }
             if (judged_[t]) ref.push_back(ex[t]);
         }
-        const double r95 = percentile(ref, 0.95);
+        // Judged where the bass plays: within 30 dB of its loud frames and 15 dB above the band's steady floor (10th
+        // percentile), so a steady tone or rumble under the bass (the kind of thing hum removal takes out) is not
+        // counted as the bass itself.
+        const double r95 = percentile(ref, 0.95), r10 = percentile(ref, 0.10);
         std::vector<double> dev;
         for (std::size_t t = 0; t < T; ++t)
-            if (judged_[t] && ex[t] >= r95 * 1e-3 && ex[t] > 1e-14) dev.push_back(std::fabs(toDb(ey[t]) - toDb(ex[t]) - toDb(gainE)));
+            if (judged_[t] && ex[t] >= r95 * 1e-3 && ex[t] >= 31.6 * r10 && ex[t] > 1e-14) dev.push_back(std::fabs(toDb(ey[t]) - toDb(ex[t]) - toDb(gainE)));
         add("bass", percentile(dev, 0.95), dev.size() >= 20, "", "almost no bass in this material");
     }
 
