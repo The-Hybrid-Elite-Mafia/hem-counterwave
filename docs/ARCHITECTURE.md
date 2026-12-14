@@ -11,6 +11,8 @@ core/residual/     CounterWave Core: correction ledger, per-stage residuals, pro
 core/preservation/ Musical DNA: preservation checks, instrument profiles, protected-region mask, guard, candidate choice
 core/continuum/    Continuum.*: full-song scan by every engine, restoration plan + maps, approval gate, coordinated restore
                    (re-detect, time-varying strength curve, Musical DNA check per stage, back-off / reject / stop, ledger)
+core/budget/       CorrectionBudget: cumulative change budget vs the untouched original (samples, events, bands,
+                   phrases, stems, song), BS.1770 loudness / EBU LRA, stage-history rules, overlap judgement, guard
 core/lab/          DegradationLab: synthetic clean material, injected defects, per-defect scoring
 core/project/      SHA-256 source fingerprinting
 engines/declick/   ClickDetector, ArInterpolators (LSAR, fwd/bwd AR, linear baseline for tests), DeclickEngine

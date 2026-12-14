@@ -11,6 +11,7 @@
 #include "engines/clean/AutoChain.h"
 #include "core/preservation/MusicalDna.h"
 #include "core/continuum/Continuum.h"
+#include "core/budget/CorrectionBudget.h"
 
 #include <cmath>
 #include <numbers>
@@ -195,6 +196,44 @@ int main(int argc, char** argv) {
         const std::vector<std::pair<std::size_t, std::size_t>> ev = {{3, 9}, {150, 400}, {380, 420}, {700, 701}, {990, 1000}};
         dump(d + "/ct_events.f64", {3, 9, 150, 400, 380, 420, 700, 701, 990, 1000});
         dump(d + "/ct_traj.f64", continuum::trajectory(ev, 1000, 25, 60, 0.8));
+    }
+    // 11) Phase R correction budget: K-weighting, integrated loudness, loudness range, phase deviation, band levels.
+    {
+        const double fs = 48000.0;
+        AudioBuffer bx = lab::makeCleanStereo(lab::Material::Mix, fs, 12.0, 21);
+        for (std::size_t i = 0; i < bx.frames(); ++i) { // a loudness step so the range is not trivial
+            const double g = static_cast<double>(i) < 6.0 * fs ? 1.0 : 0.3;
+            bx.channel(0)[i] *= g;
+            bx.channel(1)[i] *= g;
+        }
+        AudioBuffer by = bx;
+        for (int c = 0; c < 2; ++c) {
+            auto& v = by.channel(c);
+            for (int s = 0; s < 2; ++s) {
+                double x1 = 0.0, y1 = 0.0;
+                for (double& q : v) {
+                    const double o = -0.5 * q + x1 + 0.5 * y1;
+                    x1 = q;
+                    y1 = o;
+                    q = 1.06 * o;
+                }
+            }
+        }
+        dump(d + "/bud_xl.f64", bx.channel(0));
+        dump(d + "/bud_xr.f64", bx.channel(1));
+        dump(d + "/bud_yl.f64", by.channel(0));
+        dump(d + "/bud_yr.f64", by.channel(1));
+        std::vector<double> kw;
+        for (double f : {44100.0, 48000.0, 96000.0})
+            for (const auto& sec : budget::kWeightingCoefficients(f))
+                for (double v : sec) kw.push_back(v);
+        dump(d + "/bud_kw.f64", kw);
+        auto bps = budget::comparePair(bx, by, 4.0);
+        if (!bps) { std::fprintf(stderr, "comparePair failed\n"); return 1; }
+        dump(d + "/bud_out.f64", {budget::integratedLoudness(bx), budget::integratedLoudness(by), budget::loudnessRange(bx),
+                                  budget::loudnessRange(by), bps->phaseDeg});
+        dump(d + "/bud_band_hz.f64", bps->bandHz);
+        dump(d + "/bud_band_db.f64", bps->bandDb);
     }
     std::printf("reference dump written to %s\n", d.c_str());
     return 0;

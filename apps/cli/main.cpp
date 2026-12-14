@@ -9,6 +9,7 @@
 #include "core/audio/WavFile.h"
 #include "core/continuum/RestorationPlan.h"
 #include "core/continuum/Continuum.h"
+#include "core/budget/CorrectionBudget.h"
 #include "core/lab/DegradationLab.h"
 #include "core/project/Sha256.h"
 #include "core/validation/Metrics.h"
@@ -57,15 +58,18 @@ int usage() {
         "  counterwave_cli compete <output-folder> [--quick] [--trials N]   (competitive algorithm laboratory)\n"
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
         "                        [--ledger folder] [--reject 1,3] [--reject-class A-F]   (CounterWave Core: per-stage residuals, rollback)\n"
+        "                        [--budget [normal|strict]] [--budget-report audit.json]   (correction budget audit, report only)\n"
         "                        [--dna mix|vocals|drums|bass|guitars|keys|synth|orchestral [--dna-report r.json] + DNA options]\n"
         "  counterwave_cli continuum <in.wav> [--out folder] [--approve all|declick,hum,...] [--strength 0-100] [--deep]\n"
-        "                          [--skip id,id] [--generative] [--dna mix|vocals|...] + DNA options   (HEM Continuum full-song plan / restore)\n"
+        "                          [--skip id,id] [--generative] [--dna mix|vocals|...] [--budget normal|strict|off] + DNA options\n"
+        "                          (HEM Continuum full-song plan / restore)\n"
+        "  counterwave_cli budget    <original.wav> <candidate.wav> [--level normal|strict] [--report r.json]   (correction budget)\n"
         "  counterwave_cli dna       <in.wav> [--profile mix|vocals|...] [--out folder] + DNA options   (Musical DNA of a recording)\n"
         "  counterwave_cli dna-check <original.wav> <candidate.wav> [more candidates] [--profile p] [--gains g1,g2,...] [--report r.json]\n"
         "  DNA options: --protect 12.5-14[@2000-8000] (repeatable) --allow 30-31 (repeatable) --dna-off id,id --dna-limit id=value,id=value\n"
         "  counterwave_cli clean-stems <out-folder> <stem1.wav> <stem2.wav> ... [--preset gentle|deep]\n"
         "  counterwave_cli stems   <stem-folder> [--preset gentle|deep] [--out folder] [--mix full_mix.wav] [--ram-gb N] [--workers N]\n"
-        "                          [--ai-rebuild all|vocals|guitar,bass,... [--ai-pack folder]] [--dna auto|<profile>] + DNA options\n"
+        "                          [--ai-rebuild all|vocals|guitar,bass,... [--ai-pack folder]] [--dna auto|<profile>] [--budget normal|strict] + DNA options\n"
         "  counterwave_cli ai-check [--ai-pack folder]   (is the AI pack there, which stem types can it rebuild)\n"
         "  counterwave_cli ai-rebuild <stem.wav> [<out.wav>] [--type auto|vocals|guitar|bass|keys|synth|orchestral|drums|percussion]\n"
         "                          [--ai-pack folder] [--threads N] [--difference d.wav] [--report r.json]\n"
@@ -110,6 +114,11 @@ int usage() {
         "confidence maps, and changes nothing. With --approve it restores: each approved engine re-checks the current audio,\n"
         "corrects only where its defects are (smooth strength curve), and the result is checked against the original's\n"
         "Musical DNA after every stage (protected regions restored or backed off when needed; it stops if a stage still fails).\n"
+        "'budget' measures how much of each kind of change a processed song has spent against the untouched original\n"
+        "(samples, repairs, bands, phrases, top end, balance, harmonic / non-harmonic energy, new tonal content, transients,\n"
+        "stereo, phase, loudness, loudness range, vocal band). 'continuum' keeps the budget on by default (a stage that goes\n"
+        "over is backed off or rejected); 'clean --budget' audits Gentle/Deep stage by stage (report only, the output is not\n"
+        "changed); 'stems --budget' backs a stem's cleaning off until it is within budget.\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -262,6 +271,9 @@ int cmdContinuum(int argc, char** argv) {
     if (!ov) { std::cerr << "error: " << ov.error() << "\n"; return 2; }
     s.dna.profile = *prof;
     s.dna.overrides = *ov;
+    auto lvl = budget::parseLevel(argValue(argc, argv, "--budget", "normal"));
+    if (!lvl) { std::cerr << "error: " << lvl.error() << "\n"; return 2; }
+    s.budget = *lvl;
     std::printf("HEM Continuum: scanning the whole song with every engine (nothing is changed)...\n");
     std::fflush(stdout);
     auto plan = continuum::analyze(w->audio, s);
@@ -302,6 +314,23 @@ int cmdContinuum(int argc, char** argv) {
     writeText(out + "/counterwave_ledger.json", residual::toJson(*res->ledger));
     std::printf("Restored song, what was removed, every stage's residual and the reports written to %s\n", out.c_str());
     return 0;
+}
+
+int cmdBudget(int argc, char** argv) {
+    auto a = readWav(argv[2]);
+    if (!a) { std::cerr << "error: " << a.error() << "\n"; return 1; }
+    auto b = readWav(argv[3]);
+    if (!b) { std::cerr << "error: " << b.error() << "\n"; return 1; }
+    auto lvl = budget::parseLevel(argValue(argc, argv, "--level", "normal"));
+    if (!lvl) { std::cerr << "error: " << lvl.error() << "\n"; return 2; }
+    if (*lvl == budget::Level::Off) { std::cerr << "error: --level off measures nothing\n"; return 2; }
+    if (!a->audio.sameShape(b->audio)) { std::cerr << "error: the two files differ in length, channels or sample rate\n"; return 1; }
+    budget::CorrectionBudget bud(a->audio, budget::Limits::forLevel(*lvl));
+    const auto r = bud.measure(b->audio);
+    std::printf("HEM CORRECTION BUDGET (%s limits), candidate against the untouched original\n", budget::toString(*lvl));
+    std::fputs(budget::toPlainText(r).c_str(), stdout);
+    if (const auto rp = argValue(argc, argv, "--report"); !rp.empty()) writeText(rp, budget::toJson(r));
+    return r.pass ? 0 : 4;
 }
 
 int cmdInfo(const std::string& in) {
@@ -514,7 +543,14 @@ int cmdClean(int argc, char** argv, const std::string& in, const std::string& ou
     const std::string ledgerDir = argValue(argc, argv, "--ledger");
     const std::string rejectStages = argValue(argc, argv, "--reject");
     const std::string rejectClasses = argValue(argc, argv, "--reject-class");
-    const bool wantLedger = !ledgerDir.empty() || !rejectStages.empty() || !rejectClasses.empty();
+    const std::string budgetArg = argValue(argc, argv, "--budget");
+    std::optional<budget::Level> budgetLevel;
+    if (hasFlag(argc, argv, "--budget")) {
+        auto l = budget::parseLevel(budgetArg.empty() || budgetArg.rfind("--", 0) == 0 ? "normal" : budgetArg);
+        if (!l) { std::cerr << "error: " << l.error() << "\n"; return 2; }
+        if (*l != budget::Level::Off) budgetLevel = *l;
+    }
+    const bool wantLedger = !ledgerDir.empty() || !rejectStages.empty() || !rejectClasses.empty() || budgetLevel.has_value();
     std::optional<residual::CorrectionLedger> ledger;
     if (wantLedger) ledger.emplace(w->audio);
     // Musical DNA guard settings are checked before the (long) cleaning run.
@@ -578,6 +614,14 @@ int cmdClean(int argc, char** argv, const std::string& in, const std::string& ou
             }
             cleaned = std::move(g->out);
         }
+    }
+    if (ledger && budgetLevel) {
+        std::printf("Correction budget audit (%s limits; report only, the cleaned file is not changed by it)...\n", budget::toString(*budgetLevel));
+        std::fflush(stdout);
+        auto audit = budget::auditLedger(*ledger, budget::Limits::forLevel(*budgetLevel));
+        if (!audit) { std::cerr << "error: " << audit.error() << "\n"; return 1; }
+        std::fputs(budget::toPlainText(*audit).c_str(), stdout);
+        if (const auto bp = argValue(argc, argv, "--budget-report"); !bp.empty()) writeText(bp, budget::toJson(*audit));
     }
     if (ledger) {
         std::fputs(residual::toPlainText(*ledger).c_str(), stdout);
@@ -800,7 +844,7 @@ int cmdStems(int argc, char** argv) {
             return std::optional<AudioBuffer>(std::move(out));
         };
     }
-    std::vector<std::string> dnaTexts(in.size());
+    std::vector<std::string> dnaTexts(in.size()), budgetTexts(in.size());
     if (const std::string dsel = argValue(argc, argv, "--dna"); !dsel.empty()) {
         std::optional<dna::Profile> forced;
         if (dsel != "auto") {
@@ -824,6 +868,28 @@ int cmdStems(int argc, char** argv) {
             dnaTexts[i] = "== stem " + std::to_string(i + 1) + " (" + label + ")\n" + dna::toPlainText(*g);
             return g->changed ? std::move(g->out) : std::move(cleaned);
         };
+    }
+    if (const std::string bsel = argValue(argc, argv, "--budget"); !bsel.empty()) {
+        auto lvl = budget::parseLevel(bsel);
+        if (!lvl) { std::cerr << "error: " << lvl.error() << "\n"; return 2; }
+        if (*lvl != budget::Level::Off) {
+            const budget::Limits lim = budget::Limits::forLevel(*lvl);
+            auto inner = o.guard; // the Musical DNA guard (if any) runs first, the budget judges what it kept
+            o.guard = [inner, lim, &budgetTexts](std::size_t i, const std::string& label, const AudioBuffer& stemIn, AudioBuffer cleaned,
+                                                  clean::ChainReport& report) -> std::expected<AudioBuffer, std::string> {
+                if (inner) {
+                    auto r = inner(i, label, stemIn, std::move(cleaned), report);
+                    if (!r) return r;
+                    cleaned = std::move(*r);
+                }
+                auto g = budget::guard(stemIn, cleaned, lim);
+                char b[160];
+                std::snprintf(b, sizeof b, "Correction budget: %.0f%% of the cleaning kept", 100.0 * g.scale);
+                report.notes.push_back(b);
+                budgetTexts[i] = "== stem " + std::to_string(i + 1) + " (" + label + ") correction budget\n" + g.text;
+                return std::move(g.audio);
+            };
+        }
     }
     EncodeOptions eo;
     eo.format = SampleFormat::Float32;
@@ -857,6 +923,7 @@ int cmdStems(int argc, char** argv) {
     std::string txt = stems::toPlainText(*res);
     for (const auto& r : aiReports) txt += neural::toPlainText(r);
     for (const auto& t : dnaTexts) txt += t;
+    for (const auto& t : budgetTexts) txt += t;
     for (std::size_t k = 0; k < aiReports.size(); ++k)
         writeText((outDir / ("ai_rebuild_report_" + std::to_string(k + 1) + ".json")).string(), neural::toJson(aiReports[k]));
     writeText((outDir / "stem_session_report.txt").string(), txt);
@@ -929,6 +996,7 @@ int main(int argc, char** argv) {
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
     if (cmd == "dna" && argc >= 3) return cmdDna(argc, argv);
     if (cmd == "continuum" && argc >= 3) return cmdContinuum(argc, argv);
+    if (cmd == "budget" && argc >= 4) return cmdBudget(argc, argv);
     if (cmd == "dna-check" && argc >= 4) return cmdDnaCheck(argc, argv);
     if (cmd == "clean-stems" && argc >= 4) return cmdCleanStems(argc, argv);
     if (cmd == "stems" && argc >= 3) return cmdStems(argc, argv);

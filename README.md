@@ -55,6 +55,13 @@ A standalone C++23 audio restoration lab for AI-generated music: the engine core
   until actions are approved. Approved engines then run one at a time on the current audio, correct only where their
   defects are (smooth strength curve), and the result is checked against the original's Musical DNA after every
   stage (restored where it hurts, backed off, or rejected, and then Continuum stops). See `reports/phase_Q_continuum.md`.
+- **Correction budget** (`counterwave_cli budget original.wav processed.wav`, on by default in `continuum`): measures how
+  much of each kind of change a processed song has spent against the untouched original (largely replaced samples,
+  longest repair, every 1/3-octave band, every 4 s phrase, top end, low/mid/high balance, harmonic and non-harmonic
+  energy, new tonal content, transients, stereo width and coherence, phase, loudness, loudness range, vocal band) and
+  stops repeated treble cuts, dullness, transient loss, vocal smoothing, phase damage, artificial dynamics, repeated
+  synthesis and stereo changes from piling up. `clean --budget` audits Gentle/Deep stage by stage (report only);
+  `stems --budget normal` backs each stem's cleaning off until it is within budget. See `reports/phase_R_correction_budget.md`.
 - **Competition lab** (`counterwave_cli compete`): six gap-repair methods, three click detectors and a per-click referee
   compete on the ground-truth lab under objectives fixed before the run; the simplest method that meets them all wins,
   or the lab abstains. First result: nobody qualified, LSAR and the AR detector stay. The referee (`restore --method
@@ -70,6 +77,8 @@ counterwave_cli clean song.wav song_clean.wav --preset deep  # stronger, for rou
 counterwave_cli clean song.wav song_clean.wav --preset deep --dna mix      # same, guarded by the Musical DNA checks
 counterwave_cli continuum song.wav --out plan/                            # full-song restoration plan + maps, nothing changed
 counterwave_cli continuum song.wav --out restored/ --approve all          # restore: every stage checked against the Musical DNA
+counterwave_cli budget song.wav song_clean.wav                            # how much of each kind of change was spent
+counterwave_cli clean song.wav out.wav --preset gentle --budget           # stage-by-stage budget audit of the preset
 counterwave_cli dna song.wav --out dna_folder/                             # what the guard protects, plus the protection map
 counterwave_cli clean-stems out_folder/ vocals.wav drums.wav bass.wav other.wav --preset gentle
 counterwave_cli stems   "Fingertips stems/" --preset gentle                # whole song as 12-13 stems (folder); or drag the folder onto STEMS_GENTLE_CLEAN.bat

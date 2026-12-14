@@ -447,6 +447,20 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
 
     Result R;
     R.ledger.emplace(x);
+    std::optional<budget::CorrectionBudget> bud;
+    if (s.budget != budget::Level::Off) bud.emplace(x, s.budgetLimits ? *s.budgetLimits : budget::Limits::forLevel(s.budget));
+    R.budgetOn = bud.has_value();
+    // A try passes when the Musical DNA is kept AND the cumulative correction budget is not exceeded.
+    budget::HzRanges allowed; // per stage: the narrow defect lines it is allowed to remove (hum and steady tones)
+    auto judge = [&](const std::string& id, const AudioBuffer& before, const AudioBuffer& cand, dna::Verdict& v, budget::StageReport& br) {
+        v = D.evaluate(cand);
+        bool ok = v.pass;
+        if (bud) {
+            br = bud->evaluateStage(id, before, cand, allowed);
+            ok = ok && br.report.pass;
+        }
+        return ok;
+    };
     AudioBuffer y = x;
     for (const auto& a : plan.actions) {
         StageOutcome st;
@@ -476,45 +490,61 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         if (!cand) return std::unexpected(cand.error());
         const auto w = slotTrajectory(info, run->approved, N, fs, s.strength);
         st.frameWeight = frameMax(w, T, hop);
+        allowed.clear();
+        if (a.id == "hum")
+            for (const auto& e : run->approved.events)
+                if (e.peakScore > 0.0) allowed.push_back({e.peakScore - 30.0, e.peakScore + 30.0}); // the fitted line +- the budget's main lobe
         // Try: full trajectory; protected regions restored; backed off. Judged cumulatively against the original.
         AudioBuffer tryOut = weighted(y, *cand, w, 1.0);
-        dna::Verdict v = D.evaluate(tryOut);
+        dna::Verdict v;
+        budget::StageReport br;
         st.judged = true;
-        bool ok = v.pass;
+        st.budgetJudged = bud.has_value();
+        bool ok = judge(a.id, y, tryOut, v, br);
         if (!ok) {
             auto masked = dna::applyProtection(y, tryOut, D.mask());
             if (!masked) return std::unexpected(masked.error());
             const AudioBuffer full = std::move(*masked);
-            dna::Verdict vm = D.evaluate(full);
-            if (vm.pass) {
+            dna::Verdict vm;
+            budget::StageReport bm;
+            if (judge(a.id, y, full, vm, bm)) {
                 tryOut = full;
                 v = vm;
+                br = bm;
                 ok = true;
                 st.masked = true;
             } else {
+                v = vm;
+                br = bm;
                 for (double k : {0.7, 0.5, 0.35, 0.25}) {
                     AudioBuffer b = weighted(y, full, std::vector<double>(N, 1.0), k);
-                    dna::Verdict vb = D.evaluate(b);
-                    if (vb.pass) {
+                    dna::Verdict vb;
+                    budget::StageReport bb;
+                    const bool okb = judge(a.id, y, b, vb, bb);
+                    v = vb;
+                    br = bb;
+                    if (okb) {
                         tryOut = std::move(b);
-                        v = vb;
                         ok = true;
                         st.masked = true;
                         st.weightScale = k;
                         break;
                     }
-                    v = vb;
                 }
             }
         }
         st.verdict = v;
+        st.budget = br;
         if (!ok) {
-            st.status = "rejected: it damaged the music at every strength (" + std::string(v.worstId) + ")";
+            const bool dnaFail = !v.pass;
+            st.status = dnaFail ? "rejected: it damaged the music at every strength (" + std::string(v.worstId) + ")"
+                                : "rejected: it went over the correction budget at every strength (" + br.report.worstId + ")";
             R.stopped = true;
-            R.stopReason = a.id + " failed the Musical DNA check";
+            R.stopReason = a.id + (dnaFail ? " failed the Musical DNA check" : " went over the correction budget");
             R.stages.push_back(std::move(st));
             continue;
         }
+        if (bud) bud->commit(br.charge);
         st.changeDbReSong = toDb(diffEnergy(tryOut, y) / songE);
         char b[160];
         if (st.weightScale < 1.0) std::snprintf(b, sizeof b, "kept, protected regions restored, backed off to %.0f%%", 100.0 * st.weightScale);
@@ -531,6 +561,8 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
     R.restored = std::move(y);
     R.finalVerdict = D.evaluate(R.restored);
     R.verification = R.ledger->verify();
+    if (bud) R.finalBudget = bud->measure(R.restored);
+    R.overlaps = budget::findOverlaps(*R.ledger);
     return R;
 }
 
@@ -603,6 +635,8 @@ std::string toPlainText(const Result& r) {
     if (r.stopped) o << "Stopped: " << r.stopReason << ". Later stages were not run.\n";
     o << "Final check against the original: " << r.finalVerdict.text << "\n";
     o << "Residual check: " << r.verification.text << "\n";
+    if (r.budgetOn) o << "Correction budget against the untouched original: " << budget::toPlainText(r.finalBudget);
+    for (const auto& f : r.overlaps) o << "Overlap: " << f.text << "\n";
     return o.str();
 }
 
@@ -615,9 +649,16 @@ std::string toJson(const Result& r) {
         o << "{\"id\":\"" << s.id << "\",\"status\":\"" << s.status << "\",\"events\":" << s.eventsAtRun << ",\"backOff\":" << s.weightScale
           << ",\"masked\":" << (s.masked ? "true" : "false") << ",\"changeDb\":" << (s.changeDbReSong > -399.0 ? s.changeDbReSong : -400.0);
         if (s.judged) o << ",\"verdict\":" << dna::toJson(s.verdict);
+        if (s.budgetJudged) o << ",\"budget\":" << budget::toJson(s.budget.report);
         o << "}";
     }
-    o << "],\"final\":" << dna::toJson(r.finalVerdict) << ",\"verified\":" << (r.verification.pass ? "true" : "false") << "}";
+    o << "],\"final\":" << dna::toJson(r.finalVerdict) << ",\"verified\":" << (r.verification.pass ? "true" : "false");
+    if (r.budgetOn) o << ",\"budget\":" << budget::toJson(r.finalBudget);
+    o << ",\"overlaps\":[";
+    for (std::size_t i = 0; i < r.overlaps.size(); ++i)
+        o << (i ? "," : "") << "{\"stageA\":\"" << r.overlaps[i].idA << "\",\"stageB\":\"" << r.overlaps[i].idB << "\",\"repeatedShare\":"
+          << r.overlaps[i].repeatedShare << ",\"beneficial\":" << (r.overlaps[i].beneficial ? "true" : "false") << "}";
+    o << "]}";
     return o.str();
 }
 
