@@ -13,6 +13,8 @@
 #include "core/lab/DegradationLab.h"
 #include "core/project/Sha256.h"
 #include "core/validation/Metrics.h"
+#include "core/validation/ValidationSuite.h"
+#include "core/validation/RealSong.h"
 #include "engines/declick/DeclickEngine.h"
 #include "engines/clean/AutoChain.h"
 #include "engines/decrackle/Decrackle.h"
@@ -27,6 +29,8 @@
 #include "engines/stems/StemSession.h"
 #include "engines/neural/AiRebuild.h"
 
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
@@ -56,6 +60,9 @@ int usage() {
         "  counterwave_cli bypass-check <in.wav> <out.wav>\n"
         "  counterwave_cli lab <output-folder>\n"
         "  counterwave_cli compete <output-folder> [--quick] [--trials N]   (competitive algorithm laboratory)\n"
+        "  counterwave_cli validate <output-folder> [--split dev|held-out] [--criteria c.json [--frozen c.sha256]] [--freeze (only freezes)]\n"
+        "                          [--modules id,id] [--quick]   (independent validation: metrics, invariants, acceptance gates)\n"
+        "  counterwave_cli validate-real <original.wav> <restored.wav> [--report r.json]   (real song, no clean reference)\n"
         "  counterwave_cli clean <in.wav> <out.wav> [--preset gentle|deep] [--difference removed.wav] [--report r.json]\n"
         "                        [--ledger folder] [--reject 1,3] [--reject-class A-F]   (CounterWave Core: per-stage residuals, rollback)\n"
         "                        [--budget [normal|strict]] [--budget-report audit.json]   (correction budget audit, report only)\n"
@@ -119,6 +126,11 @@ int usage() {
         "stereo, phase, loudness, loudness range, vocal band). 'continuum' keeps the budget on by default (a stage that goes\n"
         "over is backed off or rejected); 'clean --budget' audits Gentle/Deep stage by stage (report only, the output is not\n"
         "changed); 'stems --budget' backs a stem's cleaning off until it is within budget.\n"
+        "\n"
+        "'validate' runs every module on known-answer lab material with independent metrics, checks the engineering invariants\n"
+        "and judges each module against acceptance criteria. '--freeze' writes the criteria's SHA-256 (c.json.sha256); the\n"
+        "held-out split only opens with criteria whose hash matches the frozen one. Exit 3 = an invariant failed, 5 = criteria\n"
+        "changed after freezing.\n"
         "'clean' runs the automatic HEM Continuum chain (presets: Gentle Clean = default, Deep Clean) and writes 32-bit float.\n"
         "Nothing is ever written over the input file. 'restore' refuses to run without --approve.");
     return 2;
@@ -530,6 +542,118 @@ int cmdCompete(int argc, char** argv, const std::string& dir) {
     std::printf("\nGap repair: %s\nClick detection: %s\nResults: %s/COMPETITION_REPORT.md\n", gap.verdict.text.c_str(),
                 det.verdict.text.c_str(), dir.c_str());
     return 0;
+}
+
+std::string readTextFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return {};
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+int cmdValidate(int argc, char** argv, const std::string& dir) {
+    namespace va = validation;
+    std::string command = "counterwave_cli";
+    for (int i = 1; i < argc; ++i) command += std::string(" ") + argv[i];
+    va::SuiteConfig cfg;
+    cfg.split = argValue(argc, argv, "--split", "dev");
+    if (cfg.split != "dev" && cfg.split != "held-out") { std::cerr << "bad --split (dev or held-out)\n"; return 2; }
+    cfg.quick = hasFlag(argc, argv, "--quick");
+    const std::string mods = argValue(argc, argv, "--modules");
+    for (std::size_t p = 0; !mods.empty() && p <= mods.size();) {
+        const std::size_t q = std::min(mods.find(',', p), mods.size());
+        const std::string m = mods.substr(p, q - p);
+        if (std::find_if(std::begin(va::kModules), std::end(va::kModules), [&](const char* k) { return m == k; }) == std::end(va::kModules)) {
+            std::cerr << "unknown module '" << m << "'\n";
+            return 2;
+        }
+        cfg.modules.push_back(m);
+        p = q + 1;
+    }
+    va::CriteriaSet criteria;
+    const std::string critPath = argValue(argc, argv, "--criteria");
+    if (!critPath.empty()) {
+        const std::string text = readTextFile(critPath);
+        auto c = va::parseCriteria(text);
+        if (!c) { std::cerr << "error: " << critPath << ": " << c.error() << "\n"; return 2; }
+        criteria = std::move(*c);
+    }
+    const std::string hashPath = argValue(argc, argv, "--frozen", critPath.empty() ? std::string() : critPath + ".sha256");
+    if (hasFlag(argc, argv, "--freeze")) {
+        if (critPath.empty()) { std::cerr << "--freeze needs --criteria\n"; return 2; }
+        const std::string old = readTextFile(hashPath);
+        const std::string h = va::criteriaHash(criteria);
+        if (!old.empty() && !va::checkFrozen(criteria, old)) {
+            std::cerr << "error: " << hashPath << " already freezes different criteria. Frozen criteria are never re-frozen: "
+                         "write a new criteria version instead.\n";
+            return 5;
+        }
+        if (!writeText(hashPath, h + "  " + std::filesystem::path(critPath).filename().string() + "\n")) { std::cerr << "cannot write " << hashPath << "\n"; return 1; }
+        std::printf("criteria %s frozen: SHA-256 %s -> %s\n", criteria.version.c_str(), h.c_str(), hashPath.c_str());
+        return 0;
+    }
+    bool frozen = false;
+    if (!critPath.empty()) {
+        const std::string frozenText = readTextFile(hashPath);
+        if (!frozenText.empty()) {
+            auto ok = va::checkFrozen(criteria, frozenText);
+            if (!ok) { std::cerr << "error: " << ok.error() << "\n"; return 5; }
+            frozen = true;
+        }
+    }
+    if (cfg.split == "held-out" && !frozen) {
+        std::cerr << "error: the held-out set only opens with frozen criteria (--criteria c.json, frozen with --freeze first)\n";
+        return 5;
+    }
+    cfg.memory.resetPeak = [] { cli::allocResetPeak(); };
+    cfg.memory.peakBytes = [] { return cli::allocPeakBytes(); };
+    std::filesystem::create_directories(dir);
+    va::SuiteResult r;
+    r.info = compete::collectRunInfo(command);
+    r.config = cfg;
+    r.criteriaVersion = critPath.empty() ? "none" : criteria.version;
+    r.criteriaHash = critPath.empty() ? std::string(64, '0') : va::criteriaHash(criteria);
+    r.criteriaFrozen = frozen;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::printf("HEM CounterWave validation (%s set%s)\n", cfg.split.c_str(), cfg.quick ? ", quick" : "");
+    std::printf("engineering invariants...\n");
+    std::fflush(stdout);
+    r.invariants = va::runInvariants((std::filesystem::path(dir) / "invariant_scratch").string());
+    r.trials = va::runTrials(cfg, [](const std::string& m) { std::printf("  %s\n", m.c_str()); std::fflush(stdout); });
+    for (const char* mod : va::kModules) {
+        std::vector<double> before, after;
+        for (const auto& t : r.trials) {
+            if (t.module != mod || t.kind != "defect") continue;
+            const double b = t.m.at("sdr_before"), a = t.m.at("sdr_after");
+            if (std::isfinite(b) && std::isfinite(a)) { before.push_back(std::min(b, 200.0)); after.push_back(std::min(a, 200.0)); }
+        }
+        if (!before.empty()) r.pairedSdr[mod] = va::pairedCompare(before, after);
+    }
+    r.verdicts = va::judge(criteria, r.trials, r.invariants, cfg.split);
+    r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path(dir) / "invariant_scratch", ec);
+    bool ok = writeText(dir + "/validation_trials.csv", va::trialsCsv(r.trials));
+    ok = writeText(dir + "/validation_results.json", va::toJson(r)) && ok;
+    ok = writeText(dir + "/VALIDATION_REPORT.md", va::toMarkdown(r)) && ok;
+    if (!ok) { std::cerr << "error: could not write the results to " << dir << "\n"; return 1; }
+    std::size_t bad = 0;
+    for (const auto& c : r.invariants) bad += !c.pass;
+    std::printf("\ninvariants: %zu of %zu pass\n", r.invariants.size() - bad, r.invariants.size());
+    for (const auto& v : r.verdicts) std::printf("  %-10s %s\n", v.module.c_str(), v.status.c_str());
+    std::printf("Results: %s/VALIDATION_REPORT.md (raw: validation_results.json, validation_trials.csv)\n", dir.c_str());
+    return bad ? 3 : 0;
+}
+
+int cmdValidateReal(int argc, char** argv) {
+    auto a = readWav(argv[2]);
+    if (!a) { std::cerr << "error: " << a.error() << "\n"; return 1; }
+    auto b = readWav(argv[3]);
+    if (!b) { std::cerr << "error: " << b.error() << "\n"; return 1; }
+    auto r = validation::validateRealSong(a->audio, b->audio);
+    if (!r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
+    std::fputs(validation::toPlainText(*r).c_str(), stdout);
+    if (const auto rp = argValue(argc, argv, "--report"); !rp.empty() && !writeText(rp, validation::toJson(*r))) { std::cerr << "cannot write " << rp << "\n"; return 1; }
+    return r->nonFinite ? 3 : 0;
 }
 
 int cmdClean(int argc, char** argv, const std::string& in, const std::string& out) {
@@ -993,6 +1117,8 @@ int main(int argc, char** argv) {
     if (cmd == "bypass-check" && argc >= 4) return cmdBypassCheck(argv[2], argv[3]);
     if (cmd == "lab" && argc >= 3) return cmdLab(argv[2]);
     if (cmd == "compete" && argc >= 3) return cmdCompete(argc, argv, argv[2]);
+    if (cmd == "validate" && argc >= 3) return cmdValidate(argc, argv, argv[2]);
+    if (cmd == "validate-real" && argc >= 4) return cmdValidateReal(argc, argv);
     if (cmd == "clean" && argc >= 4) return cmdClean(argc, argv, argv[2], argv[3]);
     if (cmd == "dna" && argc >= 3) return cmdDna(argc, argv);
     if (cmd == "continuum" && argc >= 3) return cmdContinuum(argc, argv);

@@ -609,6 +609,55 @@ def main():
     check("budget_phase_and_bands", abs(ph - out[4]) < 1e-6 * max(1.0, ph) and same_judged and e_db < 1e-4,
           f"phase python {ph:.6f} vs C++ {out[4]:.6f} deg; {int(np.sum(~np.isnan(db)))} bands judged, max band err {e_db:.1e} dB (single-precision band store)")
 
+    # 13) Phase S validation metrics (independent re-implementations; true peak against SciPy's polyphase resampler)
+    from scipy.signal import resample_poly
+    from scipy.stats import wilcoxon, binomtest
+    vx = [load(work, "val_xl.f64"), load(work, "val_xr.f64")]
+    vy = [load(work, "val_yl.f64"), load(work, "val_yr.f64")]
+    vo = load(work, "val_out.f64")
+    X, Y = np.stack(vx), np.stack(vy)
+    sdr = 10 * np.log10(np.sum(X ** 2) / np.sum((X - Y) ** 2))
+    si = []
+    for s_, e_ in zip(vx, vy):
+        t_ = (np.dot(s_, e_) / np.dot(s_, s_)) * s_
+        si.append(10 * np.log10(np.sum(t_ ** 2) / np.sum((e_ - t_) ** 2)))
+    si = float(np.mean(si))
+    def spec(v):
+        n, hop = 2048, 512
+        w = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(n) / n)
+        T = (len(v) - n) // hop + 1
+        fr = np.stack([v[t * hop:t * hop + n] * w for t in range(T)])
+        return np.abs(np.fft.rfft(fr, axis=1)) ** 2
+    lsd_acc, used, num, den = 0.0, 0, 0.0, 0.0
+    for a_, b_ in zip(vx, vy):
+        P, Q = spec(a_), spec(b_)
+        gmax = P.max()
+        for t in range(P.shape[0]):
+            fmax = P[t].max()
+            if fmax < 1e-8 * gmax or fmax <= 0:
+                continue
+            fl = 1e-10 * fmax
+            lsd_acc += np.sqrt(np.mean((10 * np.log10(P[t] + fl) - 10 * np.log10(Q[t] + fl)) ** 2))
+            used += 1
+        num += np.sum((np.sqrt(P) - np.sqrt(Q)) ** 2)
+        den += np.sum(P)
+    lsd, sc = lsd_acc / used, np.sqrt(num / den)
+    e_basic = max(abs(sdr - vo[0]), abs(si - vo[1]), abs(lsd - vo[2]) / max(1.0, lsd), abs(sc - vo[3]))
+    check("validation_sdr_sisdr_lsd", e_basic < 1e-9,
+          f"SDR {sdr:.4f}/{vo[0]:.4f} dB, SI-SDR {si:.4f}/{vo[1]:.4f} dB, LSD {lsd:.4f}/{vo[2]:.4f} dB, SC {sc:.5f}/{vo[3]:.5f}; max err {e_basic:.1e}")
+    tp = 20 * np.log10(max(np.max(np.abs(resample_poly(ch, 4, 1))) for ch in vy))
+    check("validation_true_peak", abs(tp - vo[4]) < 0.1 and vo[4] > 20 * np.log10(max(np.max(np.abs(ch)) for ch in vy)) - 1e-9,
+          f"SciPy 4x polyphase {tp:.3f} dBTP vs C++ {vo[4]:.3f} dBTP (different filters: 0.1 dB allowed)")
+    li, _ = loudness_reference(vy, 48000.0)
+    check("validation_loudness", abs(li - vo[5]) < 1e-9, f"python {li:.5f} vs C++ {vo[5]:.5f} LUFS")
+    pa, pb = load(work, "val_pa.f64"), load(work, "val_pb.f64")
+    dd = pb - pa
+    wp = wilcoxon(dd, zero_method="wilcox", correction=True, method="approx").pvalue
+    npos, nneg = int(np.sum(dd > 0)), int(np.sum(dd < 0))
+    sp = binomtest(npos, npos + nneg, 0.5).pvalue
+    check("validation_wilcoxon_and_sign_test", abs(wp - vo[6]) < 1e-9 and abs(sp - vo[7]) < 1e-9 and npos == vo[8] and nneg == vo[9],
+          f"Wilcoxon p SciPy {wp:.6g} vs C++ {vo[6]:.6g}; sign test p {sp:.6g} vs {vo[7]:.6g}; +{npos}/-{nneg}")
+
     (work / "python_reference_results.json").write_text(json.dumps(
         {"numpy": np.__version__, "results": RESULTS}, indent=2))
     print(f"\n{len(RESULTS) - len(FAILURES)}/{len(RESULTS)} independent reference checks passed")

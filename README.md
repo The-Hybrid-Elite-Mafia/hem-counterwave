@@ -62,6 +62,14 @@ A standalone C++23 audio restoration lab for AI-generated music: the engine core
   stops repeated treble cuts, dullness, transient loss, vocal smoothing, phase damage, artificial dynamics, repeated
   synthesis and stereo changes from piling up. `clean --budget` audits Gentle/Deep stage by stage (report only);
   `stems --budget normal` backs each stem's cleaning off until it is within budget. See `reports/phase_R_correction_budget.md`.
+- **Independent validation** (`counterwave_cli validate results/`): every module runs on known-answer lab material and is
+  measured with metrics that do not belong to any engine (SDR, SI-SDR, spectral distance, pitch, harmonics, formants,
+  attacks, stereo, loudness, true peak, detection precision/recall, false-positive repairs on clean input, speed,
+  memory), with bootstrap confidence intervals and paired tests. 61 engineering invariant checks (bypass, WAV
+  pass-through, no NaN/Inf, source untouched, rate/length/alignment, no unauthorised generation, localized repairs).
+  Acceptance criteria are frozen by SHA-256 before the held-out set opens; each module comes out validated,
+  restricted, experimental or unavailable. `validate-real original.wav restored.wav` reports what can be said about a
+  real song without a clean reference. See `reports/phase_S_validation.md`.
 - **Competition lab** (`counterwave_cli compete`): six gap-repair methods, three click detectors and a per-click referee
   compete on the ground-truth lab under objectives fixed before the run; the simplest method that meets them all wins,
   or the lab abstains. First result: nobody qualified, LSAR and the AR detector stay. The referee (`restore --method
@@ -79,6 +87,8 @@ counterwave_cli continuum song.wav --out plan/                            # full
 counterwave_cli continuum song.wav --out restored/ --approve all          # restore: every stage checked against the Musical DNA
 counterwave_cli budget song.wav song_clean.wav                            # how much of each kind of change was spent
 counterwave_cli clean song.wav out.wav --preset gentle --budget           # stage-by-stage budget audit of the preset
+counterwave_cli validate results/ --split held-out --criteria validation/criteria_v1.json   # independent validation report
+counterwave_cli validate-real song.wav song_restored.wav                  # real song: detectors before/after, DNA, budget
 counterwave_cli dna song.wav --out dna_folder/                             # what the guard protects, plus the protection map
 counterwave_cli clean-stems out_folder/ vocals.wav drums.wav bass.wav other.wav --preset gentle
 counterwave_cli stems   "Fingertips stems/" --preset gentle                # whole song as 12-13 stems (folder); or drag the folder onto STEMS_GENTLE_CLEAN.bat
