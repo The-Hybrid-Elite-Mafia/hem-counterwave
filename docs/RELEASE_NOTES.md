@@ -1,5 +1,23 @@
 # HEM CounterWave release notes
 
+## 1.3.0 — Comb Guard, Glue Bus
+
+* **19 COMB GUARD** (`comb`, rack slot of CODEC RECOVERY): finds a fixed comb filter inside a channel (the song plus
+  a copy of itself 0.7-12 ms later: hollow, "phasey") from the mean cepstrum of the loud frames, and undoes it with
+  the exact inverse. A held note whose pitch period falls in the same range is told apart by the second cepstral
+  peak (a real comb shows -a/2 there, a note shows a positive peak). Lab: planted combs 0.8-9 ms found within one
+  sample, error -9..-14 dB -> -29..-52 dB after the inverse; clean lab material (voice, plucks, hats, mix, 3 seeds
+  each) and the real songs Dead Silence, Different Devils and Fingertips (mix + guitar stem) are
+  not offered. Finding: none of the real Suno songs carries a fixed comb (largest |a| 0.07, below the 0.12 bar).
+* **26 GLUE BUS** (`glue`, rack slot of MASTER & FINISH, `continuum --glue`): mix-bus compressor + 2-band dynamic EQ
+  laid out from the published control set of THE BUS+ (User Guide rev 1.1): 11 ratios (1.3 .. 20 and -2.5, -1.5,
+  -0.5), 11 attacks (0.1 .. 40 ms), 9 releases (0.05 .. 1.2 s) + two-stage AUTO (100 ms / 12 s) and AUTO 2
+  (50 ms / 6 s), 12 dB/oct side-chain HPF to 300 Hz, LOW THD, feedback detector, colour (9 levels), classic / parallel
+  mix, 4 stereo modes, D-EQ with the guide's 16 frequency points per band, 23 range steps, bell with proportional Q.
+  Every control is measured against those numbers in `tests/integration/test_glue_bus.cpp`. Our own code and names;
+  clean by default, loudness matched, peak-safe. A finish, not a repair: off unless switched on.
+* Numbers: `reports/v1_3_0_comb_guard_glue_bus.md`.
+
 ## 1.2.0 — Space Reclaim, Transient Forge, resonance note gate
 
 * **14 SPACE RECLAIM** (`dereverb`): diffuse room / reverb reduction for stereo songs. Off unless switched on (rack

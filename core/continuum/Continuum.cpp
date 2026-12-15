@@ -10,6 +10,8 @@
 #include "engines/denoise/Denoise.h"
 #include "engines/dereverb/Dereverb.h"
 #include "engines/dethump/Dethump.h"
+#include "engines/comb/CombGuard.h"
+#include "engines/glue/GlueBus.h"
 #include "engines/transient/TransientForge.h"
 #include "engines/hum/HumNull.h"
 #include "engines/stereo/StereoPhase.h"
@@ -53,6 +55,9 @@ const SlotInfo kInfo[] = {
      "only the pulse samples are replaced", "dense rolls are protected", "the replaced samples"},
     {"hum", "Hum and steady-tone removal (Hum Null)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
      "only the fitted steady tones are subtracted", "everything that is not a never-moving tone", "nothing"},
+    {"comb", "Comb filter removal (Comb Guard)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
+     "a fixed short copy of the signal inside a channel (hollow, phasey notches) is undone with its exact inverse",
+     "everything else: the inverse filter only cancels the measured echo", "the echo delay and strength (measured)"},
     {"denoise", "Noise-floor reduction", Scale::Global, residual::Provenance::Statistical, false, 0, 0, 0.0, 0.0,
      "the steady hiss floor is reduced", "notes and their tails above the floor", "the noise estimate (statistical)"},
     {"dereverb", "Reverb tail reduction (Space Reclaim)", Scale::Global, residual::Provenance::Statistical, false, 120, 0, 0.0, 0.0,
@@ -62,6 +67,9 @@ const SlotInfo kInfo[] = {
     {"transient", "Smeared-attack repair (Transient Forge)", Scale::Local, residual::Provenance::Deterministic, false, 0, 0, 0.005, 0.005,
      "the swelling smear just before a smeared hit is turned down to the background",
      "every hit itself and everything after it, held notes, groove and timing", "nothing"},
+    {"glue", "Glue Bus (finish)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
+     "one linked bus compressor gently rides the whole mix (2:1, 30 ms, auto release), loudness matched",
+     "stereo image, timing, tone; the low end does not trigger it (side-chain high-pass)", "nothing"},
     {"defizz", "Fizz smoothing", Scale::Local, residual::Provenance::Deterministic, false, 4000, 0, 0.05, 0.05,
      "flickering high bands are smoothed", "everything below 4 kHz", "nothing"},
     {"spectral", "Haze, sibilance and resonance cleanup", Scale::Local, residual::Provenance::Deterministic, false, 2000, 0, 0.05, 0.05,
@@ -90,6 +98,8 @@ std::unique_ptr<IEngine> makeEngine(const std::string& id) {
     if (id == "denoise") return std::make_unique<denoise::DenoiseEngine>();
     if (id == "dereverb") return std::make_unique<dereverb::DereverbEngine>();
     if (id == "transient") return std::make_unique<transient::TransientEngine>();
+    if (id == "comb") return std::make_unique<comb::CombEngine>();
+    if (id == "glue") return std::make_unique<glue::GlueEngine>();
     if (id == "defizz") return std::make_unique<defizz::DefizzEngine>();
     if (id == "warble") return std::make_unique<warble::WarbleEngine>();
     if (id == "stereo") return std::make_unique<stereo::StereoEngine>();
@@ -106,6 +116,8 @@ bool actionable(const std::string& slot, const DetectedEvent& e, bool deep) {
     if (slot == "denoise") return e.kind == "noise-floor";
     if (slot == "dereverb") return e.kind == "excess-reverb";
     if (slot == "transient") return e.kind == "smeared-attack";
+    if (slot == "comb") return e.kind == "comb-filter";
+    if (slot == "glue") return e.kind == "glue-bus";
     if (slot == "defizz") return e.kind == "fizz";
     if (slot == "warble") return e.kind == "warble";
     if (slot == "stereo") return e.kind == "polarity-inverted" || e.kind == "channel-delay" || e.kind == "bass-out-of-phase";
@@ -226,12 +238,14 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
     return r;
 }
 
-std::expected<AudioBuffer, std::string> processSlot(const std::string& id, const AudioBuffer& y, SlotRun& run) {
+std::expected<AudioBuffer, std::string> processSlot(const std::string& id, const AudioBuffer& y, SlotRun& run, const Settings& s) {
     if (id == "spectral") return run.candidate;
     auto eng = makeEngine(id);
     if (auto c = eng->configure(y.sampleRate(), y.channels()); !c) return std::unexpected(id + ": " + c.error());
     if (id == "stereo") (void)eng->setParameter("apply_fixes", 1.0);
     else (void)eng->setParameter("strength", 100.0);
+    if (id == "glue")
+        if (auto g = eng->setParameter("target_gr_db", std::clamp(s.glueAmountDb, 0.5, 8.0)); !g) return std::unexpected("glue: " + g.error());
     eng->setBypassed(false);
     AudioBuffer out;
     auto rep = eng->process(y, run.approved, out);
@@ -360,7 +374,7 @@ double slotStrengthOf(const Settings& s, const std::string& id) {
 std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s) {
     if (x.channels() < 1 || x.frames() == 0) return std::unexpected("Continuum: empty audio");
     for (const auto& id : s.skip)
-        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, denoise, dereverb, transient, defizz, spectral, warble, stereo, air)"));
+        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, comb, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue)"));
     if (!(s.strength >= 0.0 && s.strength <= 1.0)) return std::unexpected("Continuum: strength must be 0-100%");
     for (const auto& [id, v] : s.slotStrength) {
         if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' in the per-module strengths");
@@ -409,6 +423,11 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s
         }
         if (id == std::string("transient") && !s.allowTransientRepair) {
             a.abstainReason = "off unless you switch it on: new, not yet judged by ear on real songs";
+            p.actions.push_back(std::move(a));
+            continue;
+        }
+        if (id == std::string("glue") && !s.allowGlue) {
+            a.abstainReason = "off unless you switch it on: a mastering-style finish, not a repair";
             p.actions.push_back(std::move(a));
             continue;
         }
@@ -531,6 +550,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         return ok;
     };
     AudioBuffer y = x;
+    std::optional<AudioBuffer> beforeFinish; // the restoration before the Glue Bus finish (repairs are judged on it)
     for (const auto& a : plan.actions) {
         StageOutcome st;
         st.id = a.id;
@@ -555,7 +575,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
             R.stages.push_back(std::move(st));
             continue;
         }
-        auto cand = processSlot(a.id, y, *run);
+        auto cand = processSlot(a.id, y, *run, s);
         if (!cand) return std::unexpected(cand.error());
         const auto w = slotTrajectory(info, run->approved, N, fs, s.strength * slotStrengthOf(s, a.id));
         st.frameWeight = frameMax(w, T, hop);
@@ -569,6 +589,23 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         budget::StageReport br;
         st.judged = true;
         st.budgetJudged = bud.has_value();
+        if (a.id == "glue") {
+            // A finish the user asked for: it changes dynamics on purpose, so the DNA and budget results are reported
+            // (in the stage verdict) but never used to reject or back it off. Not charged to the repair budget.
+            v = D.evaluate(tryOut);
+            if (bud) br = bud->evaluateStage(a.id, y, tryOut, allowed);
+            st.verdict = v;
+            st.budget = br;
+            st.changeDbReSong = toDb(diffEnergy(tryOut, y) / songE);
+            st.status = std::string("applied (a finish, not a repair; Musical DNA ") + (v.pass ? "kept" : "reports a dynamics change") + ")";
+            std::vector<std::pair<std::string, double>> gp{{"strength", s.strength}, {"glue_amount_db", s.glueAmountDb}};
+            auto addedG = R.ledger->addStage(a.id, a.name, "cw.glue", "continuum-1.0", a.provenance, gp, y, tryOut);
+            if (!addedG) return std::unexpected(addedG.error());
+            beforeFinish = y;
+            y = std::move(tryOut);
+            R.stages.push_back(std::move(st));
+            continue;
+        }
         bool ok = judge(a.id, y, tryOut, v, br);
         if (!ok) {
             auto masked = dna::applyProtection(y, tryOut, D.mask());
@@ -628,9 +665,10 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         R.stages.push_back(std::move(st));
     }
     R.restored = std::move(y);
-    R.finalVerdict = D.evaluate(R.restored);
+    // The final Musical DNA verdict and budget judge the REPAIRS; a Glue Bus finish is reported on its own stage line.
+    R.finalVerdict = D.evaluate(beforeFinish ? *beforeFinish : R.restored);
     R.verification = R.ledger->verify();
-    if (bud) R.finalBudget = bud->measure(R.restored);
+    if (bud) R.finalBudget = bud->measure(beforeFinish ? *beforeFinish : R.restored);
     R.overlaps = budget::findOverlaps(*R.ledger);
     return R;
 }

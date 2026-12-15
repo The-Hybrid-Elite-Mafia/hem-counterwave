@@ -29,6 +29,8 @@
 #include "engines/denoise/Denoise.h"
 #include "engines/dereverb/Dereverb.h"
 #include "engines/transient/TransientForge.h"
+#include "engines/comb/CombGuard.h"
+#include "engines/glue/GlueBus.h"
 #include "engines/dethump/Dethump.h"
 #include "engines/stems/StemSession.h"
 #include "engines/neural/AiRebuild.h"
@@ -76,7 +78,7 @@ int usage() {
         "                        [--budget [normal|strict]] [--budget-report audit.json]   (correction budget audit, report only)\n"
         "                        [--dna mix|vocals|drums|bass|guitars|keys|synth|orchestral [--dna-report r.json] + DNA options]\n"
         "  counterwave_cli continuum <in.wav> [--out folder] [--approve all|declick,hum,...] [--strength 0-100] [--deep]\n"
-        "                          [--skip id,id] [--generative] [--reverb] [--transients] [--dna mix|vocals|...] [--budget normal|strict|off] + DNA options\n"
+        "                          [--skip id,id] [--generative] [--reverb] [--transients] [--glue [--glue-amount 0.5-8]] [--dna mix|vocals|...] [--budget normal|strict|off] + DNA options\n"
         "                          (HEM Continuum full-song plan / restore)\n"
         "  counterwave_cli budget    <original.wav> <candidate.wav> [--level normal|strict] [--report r.json]   (correction budget)\n"
         "  counterwave_cli dna       <in.wav> [--profile mix|vocals|...] [--out folder] + DNA options   (Musical DNA of a recording)\n"
@@ -100,6 +102,12 @@ int usage() {
         "                          [--set force=1]   (SPACE RECLAIM: diffuse room / reverb reduction, stereo)\n"
         "  counterwave_cli transient <in.wav> [<out.wav>] [--difference removed.wav] [--set min_smear_ms=2-40]\n"
         "                          [--set reduction_db=3-30] [--set enhance_db=0-6]   (TRANSIENT FORGE: smeared attacks)\n"
+        "  counterwave_cli comb      <in.wav> [<out.wav>] [--difference removed.wav] [--set min_gain=0.05-0.9] [--set force=1]\n"
+        "                          (COMB GUARD: a fixed short echo inside a channel, 0.7-12 ms, hollow / phasey sound)\n"
+        "  counterwave_cli glue      <in.wav> [<out.wav>] [--difference removed.wav] [--set target_gr_db=0.5-8] [--set ratio=0-10]\n"
+        "                          [--set attack=0-10] [--set release=0-10] [--set sc_hpf_hz=0-300] [--set low_thd=1] [--set feedback=1]\n"
+        "                          [--set colour=0-9] [--set mode=0-3] [--set lf_on=1 --set lf_amount=-15..15 ...] (all ids: engines/glue/GlueBus.cpp)\n"
+        "                          (GLUE BUS: mix-bus compressor + 2-band dynamic EQ, loudness matched; a finish, not a repair)\n"
         "'air' measures a hard treble cutoff (encoder low-pass). With an output it adds a SYNTHESISED high band above\n"
         "the cutoff (copied and tilted from the octave below; not recovered original audio). The difference file then\n"
         "holds minus the added band.\n"
@@ -301,6 +309,11 @@ std::expected<continuum::Settings, std::string> parseContinuumSettings(int argc,
     s.allowGenerative = hasFlag(argc, argv, "--generative");
     s.allowReverbReduction = hasFlag(argc, argv, "--reverb");
     s.allowTransientRepair = hasFlag(argc, argv, "--transients");
+    s.allowGlue = hasFlag(argc, argv, "--glue");
+    if (const std::string ga = argValue(argc, argv, "--glue-amount"); !ga.empty()) {
+        try { s.glueAmountDb = std::stod(ga); } catch (...) { return std::unexpected("--glue-amount expects dB (0.5-8)"); }
+        if (!(s.glueAmountDb >= 0.5 && s.glueAmountDb <= 8.0)) return std::unexpected("--glue-amount expects dB (0.5-8)");
+    }
     for (const auto& id : splitList(argValue(argc, argv, "--skip"))) s.skip.insert(id);
     auto prof = dna::parseProfile(argValue(argc, argv, "--dna", "mix"));
     if (!prof) return std::unexpected(prof.error());
@@ -1241,6 +1254,7 @@ int cmdImpulseEngine(int argc, char** argv, IEngine& eng, const char* what, cons
     if (auto r = writeWav(out, repaired, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
     std::printf("repaired %llu events (%llu samples changed, %llu skipped): %s\n", static_cast<unsigned long long>(rep->eventsRepaired),
                 static_cast<unsigned long long>(rep->samplesModified), static_cast<unsigned long long>(rep->eventsSkipped), out.c_str());
+    for (const auto& n : rep->notes) std::printf("  %s\n", n.c_str());
     const std::string diffPath = argValue(argc, argv, "--difference");
     if (!diffPath.empty()) {
         AudioBuffer d(w->audio.channels(), w->audio.frames(), w->audio.sampleRate());
@@ -1282,6 +1296,8 @@ int main(int argc, char** argv) {
     if (cmd == "denoise" && argc >= 3) { denoise::DenoiseEngine e; return cmdImpulseEngine(argc, argv, e, "noise floor", nullptr); }
     if (cmd == "dereverb" && argc >= 3) { dereverb::DereverbEngine e; return cmdImpulseEngine(argc, argv, e, "room / reverb", nullptr); }
     if (cmd == "transient" && argc >= 3) { transient::TransientEngine e; return cmdImpulseEngine(argc, argv, e, "smeared attacks", nullptr); }
+    if (cmd == "comb" && argc >= 3) { comb::CombEngine e; return cmdImpulseEngine(argc, argv, e, "comb filtering", nullptr); }
+    if (cmd == "glue" && argc >= 3) { glue::GlueEngine e; return cmdImpulseEngine(argc, argv, e, "glue bus", nullptr); }
     if (cmd == "defizz" && argc >= 3) { defizz::DefizzEngine e; return cmdImpulseEngine(argc, argv, e, "fizz", nullptr); }
     if (cmd == "declip" && argc >= 3) { declip::DeclipEngine e; return cmdImpulseEngine(argc, argv, e, "hard clipping", nullptr); }
     if (cmd == "stereo" && argc >= 3) { stereo::StereoEngine e; (void)e.setParameter("apply_fixes", 1.0); return cmdImpulseEngine(argc, argv, e, "stereo/phase defects", nullptr); }

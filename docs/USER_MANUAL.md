@@ -56,6 +56,17 @@ Doing it by hand, step by step:
      blur). It turns only that swell down to the level just before it. The hit itself and everything after it are never
      touched, so timing and groove stay exactly as they were. It is cautious on purpose: in the lab it finds about
      six in ten smeared hits and removes part of the smear, and it found no smear at all in clean material.
+     **19 CODEC RECOVERY** runs **COMB GUARD**: it looks for a comb filter inside each channel (the song plus a copy
+     of itself a few milliseconds later, which sounds hollow or "phasey") and, only when it is sure, undoes it
+     exactly. It is part of the normal scan. None of the Suno songs tested so far had one.
+     **26 MASTER & FINISH** runs the **GLUE BUS**: a mix-bus compressor with a 2-band dynamic EQ, for "depth" and glue.
+     It is a finish, not a repair, so it is off unless you switch it on (also `continuum --glue`). The slider is the
+     wet mix; by default it aims for 2 dB of gain reduction on the loud parts, 2:1, 30 ms attack, AUTO release,
+     side-chain high-pass at 90 Hz, then sets the loudness back to the original's and keeps every peak at or under
+     the original's peak, so it never wins a comparison by being louder. Musical DNA reports its dynamics change
+     instead of rejecting it. Every control (ratio, attack, release, AUTO / AUTO 2, side-chain filter, LOW THD,
+     feedback, colour, mix, stereo mode, dynamic EQ) is on the command line: `counterwave_cli glue in.wav out.wav
+     --set ratio=4 --set attack=3 ...`.
    The **HEM CONTINUUM** knob is the master strength. The **MUSICAL DNA PROTECTION** switches keep vocals, drums,
    instruments, dynamics, stereo image and intentional effects from being damaged.
 4. **RESTORE**. Every stage is checked against the song's Musical DNA and a correction budget; a stage that would
@@ -114,7 +125,7 @@ In the program folder:
 
 ## 6. What it does not do (yet)
 
-* Rack modules marked NOT BUILT (vocal reconstruction, spectral drawing, gap recovery, codec recovery and others)
+* Rack modules marked NOT BUILT (vocal reconstruction, spectral drawing, gap recovery and others)
   have no engine.
 * No ASIO driver or live input processing; playback uses the Windows audio system.
 * No project save/load: export the files you want to keep.

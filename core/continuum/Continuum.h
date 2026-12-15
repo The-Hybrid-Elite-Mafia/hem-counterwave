@@ -42,8 +42,8 @@ enum class Scale { Microscopic, Local, Global };
 const char* toString(Scale s) noexcept;
 
 // Engine slots in execution order.
-inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "dethump", "hum", "denoise",
-                                         "dereverb", "transient", "defizz", "spectral", "warble", "stereo", "air"};
+inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "dethump", "hum", "comb", "denoise",
+                                         "dereverb", "transient", "defizz", "spectral", "warble", "stereo", "air", "glue"};
 
 struct Settings {
     double strength = 1.0;            // 0..1, master strength applied to every trajectory
@@ -54,6 +54,10 @@ struct Settings {
                                        // not even scanned unless the user switched it on (rack module 14 / --reverb)
     bool allowTransientRepair = false; // Transient Forge: new in v1.2.0 and not yet judged by ear on real songs, so the slot
                                        // is not scanned unless the user switched it on (rack module 15 / --transients)
+    bool allowGlue = false;           // GLUE BUS (rack module 26): a mastering-style finish, not a repair. Never proposed
+                                       // unless switched on (--glue). Always last; its Musical DNA / budget results are
+                                       // reported, not used to reject it (it changes dynamics on purpose).
+    double glueAmountDb = 2.0;        // gain reduction aimed for on the loud half of the song (0.5 - 8 dB)
     std::set<std::string> skip;       // slots the user switched off
     dna::Settings dna;                // Musical DNA profile and user overrides
     budget::Level budget = budget::Level::Normal; // Phase R correction budget (cumulative damage prevention); Off = DNA only
