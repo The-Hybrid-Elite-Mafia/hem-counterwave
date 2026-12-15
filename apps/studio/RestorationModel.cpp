@@ -39,14 +39,14 @@ constexpr std::array<RackModule, kRackSize> kRackTable = {{
     {16, "GAP RECOVERY", ModuleKind::NotBuilt, "", "Built into IMPULSE ZERO (gap arbiter); no separate control"},
     {17, "HARMONIC INTEGRITY", ModuleKind::Engine, "warble", "Unsteady (warbling) harmonics"},
     {18, "ALIAS GUARD", ModuleKind::NotBuilt, "", "Not built yet: aliasing repair"},
-    {19, "CODEC RECOVERY", ModuleKind::NotBuilt, "", "Not built yet: codec artefact repair"},
+    {19, "CODEC RECOVERY", ModuleKind::Engine, "comb", "COMB GUARD: a fixed short echo inside a channel (hollow, phasey comb notches), undone exactly"},
     {20, "DYNAMIC INTEGRITY", ModuleKind::NotBuilt, "", "Not built yet: dynamics repair"},
     {21, "STEREO RESTORE", ModuleKind::Engine, "stereo", "Stereo fixes (shares one engine with 11)"},
     {22, "STEM SURGERY", ModuleKind::NotBuilt, "", "Works on a stem folder: open one in Stem View"},
     {23, "RESONANCE GUARD", ModuleKind::Engine, "spectral", "Ringing resonances (shares one engine with 05 and 08)"},
     {24, "GENERATIVE LAB", ModuleKind::NotBuilt, "", "AI Rebuild works on stems: open a stem folder in Stem View"},
     {25, "COUNTERWAVE CORE", ModuleKind::Service, "", "Always on: records every stage's residual and checks they add up"},
-    {26, "MASTER & FINISH", ModuleKind::NotBuilt, "", "Not built: mastering is never applied automatically (spec)"},
+    {26, "MASTER & FINISH", ModuleKind::Engine, "glue", "GLUE BUS: bus compressor + 2-band dynamic EQ, loudness matched. A finish, off unless switched on"},
     {27, "CONTINUUM (MASTER)", ModuleKind::Master, "", "Master strength for every module, DNA and budget guards on every stage"},
 }};
 
@@ -555,6 +555,7 @@ continuum::Settings RestorationModel::settings() const {
     s.allowGenerative = generative_;
     s.allowReverbReduction = mods_[13].power; // SPACE RECLAIM (module 14) is scanned only when switched on
     s.allowTransientRepair = mods_[14].power; // TRANSIENT FORGE (module 15) likewise
+    s.allowGlue = mods_[25].power;            // GLUE BUS (module 26): a finish, scanned only when switched on
     for (const auto& r : kRackTable) {
         if (r.kind != ModuleKind::Engine) continue;
         const auto& m = mods_[static_cast<std::size_t>(r.number - 1)];

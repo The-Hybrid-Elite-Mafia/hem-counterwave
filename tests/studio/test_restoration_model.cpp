@@ -50,8 +50,8 @@ TEST(restoration_rack_is_honest_and_complete) {
         }
         notBuilt += m.kind == ModuleKind::NotBuilt;
     }
-    CHECK(slots.size() == 13u); // every Continuum engine slot is on the rack (v1.2.0: + dereverb 14, transient 15)
-    CHECK(notBuilt == 9);
+    CHECK(slots.size() == 15u); // every Continuum engine slot is on the rack (v1.2.0: + dereverb 14, transient 15; v1.3.0: + comb 19, glue 26)
+    CHECK(notBuilt == 7); // v1.3.0: 19 (Comb Guard) and 26 (Glue Bus) are built
 }
 
 TEST(restoration_zero_state_and_controls) {
