@@ -91,7 +91,6 @@ int usage() {
         "  counterwave_cli decrackle <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 3-20]\n"
         "  counterwave_cli dethump   <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 4-60]\n"
         "  counterwave_cli denoise   <in.wav> [<out.wav>] [--difference removed.wav] [--set reduction_db=3-30] [--set force=1]\n"
-        "                          [--set low_hz=900] [--set high_hz=16000] [--set attack_guard_ms=30]   (AIR BED: hiss bed between hits)\n"
         "  counterwave_cli defizz    <in.wav> [<out.wav>] [--difference removed.wav] [--set threshold_db=1.5-12]\n"
         "  counterwave_cli declip    <in.wav> [<out.wav>] [--difference removed.wav]   (hard clipping, A-SPADE)\n"
         "  counterwave_cli stereo    <in.wav> [<out.wav>]   (polarity, channel delay, out-of-phase bass; width, mono loss)\n"

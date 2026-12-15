@@ -37,20 +37,7 @@ struct NoiseConfig {
     double minExposure = 0.5;     // a bin's floor counts only if the signal sits on it this often
     double steadyRatioDb = 4.5;   // ... and its 75th/25th level ratio (4-bin pooled) is noise-like (3 dB for pure noise)
     double stationaryFraction = 0.4;  // share of considered bins that must be confirmed to report a floor
-    // Band limits (AIR BED mode). Bins below lowHz or above highHz are never touched; 1/3-octave cosine ramps at both
-    // edges. 0 / 0 = whole spectrum (default, identical to the original engine).
-    double lowHz = 0.0;
-    double highHz = 0.0;
-    // Hit guard (AIR BED mode): a frame whose in-band energy jumps by attackRiseDb or more over the quietest of the
-    // previous 3 frames is a hit; the cut is lifted from one frame before it for attackGuardMs, then released over the
-    // same time. The bed between hits is cut, the hits keep their attack. 0 = off (default).
-    double attackGuardMs = 0.0;
-    double attackRiseDb = 3.0;
 };
-// Per-frame protection in [0, 1] from the hit guard (all 0 when the guard is off).
-std::vector<double> attackProtection(const std::vector<double>& x, const NoiseConfig& cfg, double sampleRate);
-// Per-bin weight in [0, 1] for the band limits above (1 everywhere when no limits are set).
-std::vector<double> bandWeights(const NoiseConfig& cfg, double sampleRate);
 NoiseConfig configForRate(double sampleRate);
 
 struct NoiseProfile {
