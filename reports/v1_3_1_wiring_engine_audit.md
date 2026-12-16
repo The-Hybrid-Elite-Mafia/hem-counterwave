@@ -3,7 +3,8 @@
 Steven asked for a full audit of HEM CounterWave 1.3.0: fix known bugs, unwired UI and stale docs, check every rack
 module, tab, button, CLI command and engine for dead or faked wiring, and verify every DSP engine end to end. Every
 number below comes from the tests added in this release (`tests/integration/test_engine_matrix.cpp`,
-`tests/studio/test_competition_lab.cpp`, `tests/studio/test_realtime_alloc.cpp`, Linux GCC 13 Release build).
+`tests/studio/test_competition_lab.cpp`, `tests/studio/test_realtime_alloc.cpp`; Linux GCC 13 Release unless marked. The lab material differs in the last
+bits between Linux and Windows maths libraries, so a few rows differ slightly between the two CI builds).
 
 ## 1. Bugs and unwired items found and fixed
 
@@ -34,8 +35,8 @@ original. "Exact blend" = the 50% output is exactly halfway between the input an
 
 | Engine (rack) | Planted defect | Change 25 / 50 / 75 / 100% (dB re song) | Exact blend | Defect before -> after |
 |---|---|---|---|---|
-| declick (01) | 3 clicks/s in a lab mix | -42 / -36 / -32 / -30 | yes | error -2.0 dB (12 clicks approved; hi-hats hide the rest) |
-| dethump (02) | low pulses on a voice | -37 / -31 / -27 / -25 | yes | error -3.5 dB |
+| declick (01) | 3 clicks/s in a lab mix | -42 / -36 / -32 / -30 | yes | error -2.0 dB Linux, -1.3 dB Windows (12-13 clicks approved; the hi-hats hide the rest) |
+| dethump (02) | low pulses on a voice | -37 / -31 / -27 / -25 | yes | error -3.5 dB Linux, -2.4 dB Windows |
 | decrackle (03) | 200 crackles/s on a voice | -47 / -41 / -37 / -35 | yes | error -6.8 dB |
 | defizz (04) | 4 dB band flicker above 5 kHz | -55 / -50 / -47 / -45 | no (strength scales the cut) | 4-20 kHz error -3.3 dB |
 | air (06, generative) | low-pass at 12 kHz | -35 / -29 / -26 / -23 | yes | energy above 12.5 kHz: 49 dB short of the original -> 8.8 dB short (synthesised, labelled) |
@@ -65,7 +66,7 @@ Each engine run alone through HEM Continuum with the guards at their defaults (a
 
 | Engine | Stage result | Left by the guards | Defect |
 |---|---|---|---|
-| declick | kept, protected regions restored | about 95% | -1.6 dB |
+| declick | kept (Linux: protected regions restored, about 95% left) | 95-100% | -1.6 dB Linux, -1.2 dB Windows |
 | declip | kept, protected regions restored, backed off to 50% | about 30% | -2.0 dB |
 | comb | kept, protected regions restored, backed off to 35% | about 22% | -1.9 dB |
 | hum (-40 dB) | kept, protected regions restored | about 0% | 0.0 dB |
