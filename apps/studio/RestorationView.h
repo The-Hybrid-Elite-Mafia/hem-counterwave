@@ -10,6 +10,7 @@
 //
 // Every control drives RestorationModel / PlaybackEngine state; every number shown is measured. Rack modules
 // without an engine say NOT BUILT and cannot be switched on.
+#include "apps/studio/CompetitionLabModel.h"
 #include "apps/studio/ListeningLabModel.h"
 #include "apps/studio/PlaybackEngine.h"
 #include "apps/studio/Platform.h"
@@ -43,7 +44,8 @@ inline constexpr int kWorkspaceTabs = 7;
 
 class RestorationView {
 public:
-    RestorationView(StudioSession& session, PlaybackEngine& engine, RestorationModel& model, ListeningLabModel& listening);
+    RestorationView(StudioSession& session, PlaybackEngine& engine, RestorationModel& model, ListeningLabModel& listening,
+                    CompetitionLabModel& competition);
     ~RestorationView();
     RestorationView(const RestorationView&) = delete;
     RestorationView& operator=(const RestorationView&) = delete;
@@ -103,6 +105,7 @@ private:
     PlaybackEngine& engine_;
     RestorationModel& model_;
     ListeningLabModel& lab_;
+    CompetitionLabModel& compete_;
     ViewFonts f_;
     float s_ = 1.0f;
     ViewActions actions_;

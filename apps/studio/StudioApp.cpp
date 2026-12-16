@@ -13,6 +13,7 @@
 //   --boost <dB>  --wait-renders (quick clean: render Gentle + Deep and wait)  --null-audio  --screenshot <file.ppm>  --frames <n>  --size <w> <h>  --play
 //   --ai-rebuild (stem mode: turn the AI Rebuild on when the folder opens)  --ai-pack <folder>
 //   --workspace restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --source <a|b|c>  --spectrum <a|b|c>  --listen <abx|preference|mushra>  --auto
+#include "apps/studio/CompetitionLabModel.h"
 #include "apps/studio/HemTheme.h"
 #include "apps/studio/Media.h"
 #include "apps/studio/PlaybackEngine.h"
@@ -98,6 +99,8 @@ struct Options {
     std::string preset, diagnose, source, spectrum;
     int tab = 0;
     std::string listen; // --listen abx|preference|mushra : start a blind test (original vs restored/anchor)
+    std::string compete; // --compete quick|full : run the COMPETITION LAB, wait for it, show its tab
+    std::string competeOut; // --compete-out folder : where its result files go (default: the current folder)
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -128,6 +131,8 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--diagnose" && i + 1 < argc) o.diagnose = argv[++i];
         else if (a == "--tab" && i + 1 < argc) o.tab = std::atoi(argv[++i]);
         else if (a == "--listen" && i + 1 < argc) o.listen = argv[++i];
+        else if (a == "--compete" && i + 1 < argc) o.compete = argv[++i];
+        else if (a == "--compete-out" && i + 1 < argc) o.competeOut = argv[++i];
         else if (a == "--source" && i + 1 < argc) o.source = argv[++i];
         else if (a == "--spectrum" && i + 1 < argc) o.spectrum = argv[++i];
         else if (a.size() > 0 && a[0] != '-' && o.open.empty()) o.open = a; // "open with" / drag onto the .exe
@@ -189,6 +194,7 @@ public:
                 automateRestoration();
                 applyAutomationView();
             }
+            automateCompetition();
             autoFrame_ = frameNo;
         }
         if (!opt_.screenshot.empty() && frameNo >= autoFrame_ + opt_.frames) {
@@ -250,6 +256,25 @@ public:
         }
     }
 
+    // --compete quick|full: the COMPETITION LAB tab's RUN button, waiting for the result.
+    void automateCompetition() {
+        if (opt_.compete.empty()) return;
+        std::error_code ec;
+        const std::string out = opt_.competeOut.empty() ? pathToUtf8(std::filesystem::current_path(ec)) : opt_.competeOut;
+        if (auto r = compete_.start(opt_.compete != "full", out); !r) {
+            std::fprintf(stderr, "compete: %s\n", r.error().c_str());
+            return;
+        }
+        compete_.waitIdle(7200.0);
+        std::fprintf(stderr, "compete: %s\n", compete_.progressText().c_str());
+        if (const auto* r = compete_.result()) {
+            std::fprintf(stderr, "compete gap repair: %s\ncompete click detection: %s\n", r->gap.verdict.text.c_str(), r->detect.verdict.text.c_str());
+            if (!r->folder.empty()) std::fprintf(stderr, "compete results: %s\n", r->folder.c_str());
+            if (!r->writeError.empty()) std::fprintf(stderr, "compete results not written: %s\n", r->writeError.c_str());
+        }
+        if (!quick_) view_.setTab(WorkspaceTab::Competition);
+    }
+
     void applyAutomationView() {
         if (opt_.stem >= 1 && session_.stemMode()) focusStem(opt_.stem - 1);
         if (opt_.select >= 1 && opt_.select <= 5) engine_.selectSource(static_cast<Source>(opt_.select - 1));
@@ -282,6 +307,7 @@ public:
         session_.poll();
         model_.update();
         listen_.update();
+        if (compete_.update()) status("COMPETITION LAB: " + compete_.progressText(), compete_.state() == CompetitionState::Failed);
         announceRenders();
         if (quick_) handleKeys();
         else view_.handleKeys();
@@ -653,7 +679,7 @@ private:
         dl->AddText(small_, small_->FontSize, ImVec2(tx + tw, o.y + 40 * s_), hem::kTextDim, "\xC2\xB7  100% OFFLINE  \xC2\xB7  NOTHING LEAVES THIS COMPUTER");
 
         const std::string out = "OUTPUT  " + (audioInfo_.empty() ? std::string("opens with the first song") : audioInfo_);
-        const std::string ver = std::string("v") + CW_VERSION + "  \xC2\xB7  PHASE U";
+        const std::string ver = std::string("v") + CW_VERSION + "  \xC2\xB7  QUICK CLEAN";
         const float ow = small_->CalcTextSizeA(small_->FontSize, 1e9f, 0, out.c_str()).x;
         const float vw = small_->CalcTextSizeA(small_->FontSize, 1e9f, 0, ver.c_str()).x;
         dl->AddText(small_, small_->FontSize, ImVec2(o.x + W - ow - 18 * s_, o.y + 14 * s_), output_.isOpen() ? hem::kCyan : hem::kAmber, out.c_str());
@@ -1219,7 +1245,8 @@ private:
     AudioOutput output_;
     RestorationModel model_{session_, engine_};
     ListeningLabModel listen_{session_, engine_, model_};
-    RestorationView view_{session_, engine_, model_, listen_};
+    CompetitionLabModel compete_;
+    RestorationView view_{session_, engine_, model_, listen_, compete_};
     bool quick_ = false;
 
     std::string pendingOpen_;

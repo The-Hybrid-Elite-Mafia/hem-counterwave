@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <vector>
 
 #ifndef GL_CLAMP_TO_EDGE
@@ -41,6 +42,16 @@ std::string fmtv(const char* f, double v) {
 }
 
 double linDb(double v) { return v > 0.0 ? 20.0 * std::log10(v) : -400.0; }
+
+// Validation badge: green for every validated status (including "validated (held-out)"), amber for restricted.
+ImU32 statusColour(const std::string& status) {
+    switch (diagnostics::tierOf(status)) {
+    case diagnostics::ValidationTier::Validated: return kGreen;
+    case diagnostics::ValidationTier::Restricted: return hem::kAmber;
+    case diagnostics::ValidationTier::NotValidated: return hem::kTextDim;
+    }
+    return hem::kTextDim;
+}
 
 ImU32 heat(float db) {
     struct Stop { float t; unsigned r, g, b; };
@@ -89,8 +100,9 @@ void crown(ImDrawList* dl, ImVec2 o, float w, float h) {
 
 } // namespace
 
-RestorationView::RestorationView(StudioSession& session, PlaybackEngine& engine, RestorationModel& model, ListeningLabModel& listening)
-    : session_(session), engine_(engine), model_(model), lab_(listening) {}
+RestorationView::RestorationView(StudioSession& session, PlaybackEngine& engine, RestorationModel& model, ListeningLabModel& listening,
+                                 CompetitionLabModel& competition)
+    : session_(session), engine_(engine), model_(model), lab_(listening), compete_(competition) {}
 
 RestorationView::~RestorationView() {
     for (unsigned& t : tex_)
@@ -117,7 +129,7 @@ void RestorationView::setLoop(bool on, double a, double b) {
 
 void RestorationView::applyLoop() { engine_.setLoop(loopOn_, loopA_, loopB_); }
 
-bool RestorationView::wantsFrames() const { return model_.busy() || model_.spectrumPending() || engine_.isPlaying(); }
+bool RestorationView::wantsFrames() const { return model_.busy() || model_.spectrumPending() || engine_.isPlaying() || compete_.running(); }
 
 void RestorationView::act(std::expected<void, std::string> r, const std::string& okMsg) {
     if (!actions_.status) return;
@@ -970,15 +982,136 @@ void RestorationView::tabStemView(float w, float h) {
 void RestorationView::tabCompetition(float w, float h) {
     (void)h;
     ImGui::PushTextWrapPos(w - 10 * s_);
-    title("ALGORITHM COMPETITION LAB  \xC2\xB7  VALIDATION STATUS", hem::kCyan);
+    title("ALGORITHM COMPETITION LAB", hem::kCyan);
     ImGui::PushFont(f_.small);
-    ImGui::TextUnformatted("Each engine was tested on held-out synthetic material with a known clean original (Phase S, criteria v1, frozen by SHA-256). "
-                           "These are the measured results the assistant and the plan use. Running a new competition takes about 10 minutes: "
-                           "counterwave_cli compete (in the program folder).");
+    ImGui::TextUnformatted("Competing repair and detection methods are run on test material where the clean original is known, and scored on "
+                           "accuracy, damage to clean audio, failures, worst case and speed. Every number below comes from the run you start "
+                           "here. The simplest method that meets every objective wins; if none does, the lab abstains and the defaults stay.");
+    ImGui::Spacing();
+    const bool run = compete_.running();
+    if (button("RUN QUICK TEST", ImVec2(180 * s_, 30 * s_), false, !run, hem::kAmber)) {
+        std::string folder;
+        if (session_.song().loaded) folder = pathToUtf8(pathFromUtf8(session_.song().path).parent_path());
+        else {
+            std::error_code ec;
+            folder = pathToUtf8(std::filesystem::current_path(ec));
+        }
+        act(compete_.start(true, folder), "COMPETITION LAB: quick run started (about a minute).");
+    }
+    ImGui::SameLine();
+    if (button("RUN FULL TEST", ImVec2(180 * s_, 30 * s_), false, !run)) {
+        std::string folder;
+        if (session_.song().loaded) folder = pathToUtf8(pathFromUtf8(session_.song().path).parent_path());
+        else {
+            std::error_code ec;
+            folder = pathToUtf8(std::filesystem::current_path(ec));
+        }
+        act(compete_.start(false, folder), "COMPETITION LAB: full run started (about 10 minutes).");
+    }
+    ImGui::SameLine();
+    if (button("STOP", ImVec2(110 * s_, 30 * s_), false, run)) compete_.stop();
+    const CompetitionRun* r = compete_.result();
+    if (r && !r->folder.empty()) {
+        ImGui::SameLine();
+        if (button("OPEN RESULTS FOLDER", ImVec2(210 * s_, 30 * s_), false, !run)) platform::revealInFolder(r->files.empty() ? r->folder : r->files.front());
+    }
+    ImGui::TextColored(hem::toVec(compete_.state() == CompetitionState::Failed ? hem::kAmber : hem::kText), "%s", compete_.progressText().c_str());
+    if (run) {
+        const int total = std::max(1, compete_.stepsTotal());
+        ImGui::ProgressBar(std::clamp(static_cast<float>(compete_.stepsDone()) / static_cast<float>(total), 0.0f, 1.0f), ImVec2(w * 0.6f, 14 * s_), "");
+    }
+    if (r && !run) {
+        ImGui::Spacing();
+        ImGui::TextColored(hem::toVec(hem::kCyan), "%s RUN  \xC2\xB7  %s  \xC2\xB7  %.1f s", r->quick ? "QUICK" : "FULL", r->info.startedUtc.c_str(), r->seconds);
+        if (!r->folder.empty()) ImGui::TextColored(hem::toVec(hem::kTextDim), "Saved: %s", r->folder.c_str());
+        if (!r->writeError.empty()) ImGui::TextColored(hem::toVec(hem::kAmber), "Results not saved: %s", r->writeError.c_str());
+        ImGui::Spacing();
+        ImGui::TextColored(hem::toVec(hem::kAmber), "GAP REPAIR (filling a removed click):");
+        ImGui::TextWrapped("%s", r->gap.verdict.text.c_str());
+        if (ImGui::BeginTable("##gap", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("METHOD", ImGuiTableColumnFlags_WidthStretch, 2.2f);
+            ImGui::TableSetupColumn("QUALIFIED", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+            ImGui::TableSetupColumn("ACCURACY dB", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+            ImGui::TableSetupColumn("WORST dB", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+            ImGui::TableSetupColumn("CLEAN DAMAGE dB", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("FAILURES", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+            ImGui::TableSetupColumn("TIME / GAP", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+            ImGui::TableHeadersRow();
+            for (const auto& c : r->gap.contenders) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(c.name.c_str());
+                if (ImGui::IsItemHovered() && !c.failedObjectives.empty()) {
+                    std::string t = "Missed:";
+                    for (const auto& f : c.failedObjectives) t += "\n- " + f;
+                    ImGui::SetTooltip("%s", t.c_str());
+                }
+                ImGui::TableSetColumnIndex(1);
+                const bool winner = c.id == r->gap.verdict.winnerId;
+                ImGui::TextColored(hem::toVec(c.qualified ? kGreen : !c.eligible ? hem::kTextDim : hem::kAmber), "%s",
+                                   winner ? "WINNER" : c.qualified ? "yes" : !c.eligible ? "baseline" : "no");
+                ImGui::TableSetColumnIndex(2);
+                ImGui::Text("%+.1f", c.pooledImprovementDb);
+                ImGui::TableSetColumnIndex(3);
+                ImGui::Text("%+.1f", c.worstImprovementDb);
+                ImGui::TableSetColumnIndex(4);
+                if (c.p95FalseAlarmDamageDb <= -399.0) ImGui::TextUnformatted("untouched");
+                else ImGui::Text("%.1f", c.p95FalseAlarmDamageDb);
+                ImGui::TableSetColumnIndex(5);
+                ImGui::Text("%zu / %zu", c.failures + c.nonFinite, c.trials);
+                ImGui::TableSetColumnIndex(6);
+                ImGui::Text("%.0f us", c.meanMicros);
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s",
+                           "ACCURACY: how much closer to the clean original than leaving the click (pooled). WORST: the worst single repair. "
+                           "CLEAN DAMAGE: change made when the 'click' was a false alarm on clean audio (95th percentile, lower is better). "
+                           "Hover a method to see which objectives it missed.");
+        ImGui::Spacing();
+        ImGui::TextColored(hem::toVec(hem::kAmber), "CLICK DETECTION:");
+        ImGui::TextWrapped("%s", r->detect.verdict.text.c_str());
+        if (ImGui::BeginTable("##det", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("METHOD", ImGuiTableColumnFlags_WidthStretch, 2.2f);
+            ImGui::TableSetupColumn("QUALIFIED", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+            ImGui::TableSetupColumn("FOUND", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+            ImGui::TableSetupColumn("FULLY COVERED", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+            ImGui::TableSetupColumn("FALSE ALARMS / MIN (CLEAN)", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+            ImGui::TableSetupColumn("TIME / AUDIO s", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+            ImGui::TableHeadersRow();
+            for (const auto& c : r->detect.contenders) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(c.name.c_str());
+                if (ImGui::IsItemHovered() && !c.failedObjectives.empty()) {
+                    std::string t = "Missed:";
+                    for (const auto& f : c.failedObjectives) t += "\n- " + f;
+                    ImGui::SetTooltip("%s", t.c_str());
+                }
+                ImGui::TableSetColumnIndex(1);
+                const bool winner = c.id == r->detect.verdict.winnerId;
+                ImGui::TextColored(hem::toVec(c.qualified ? kGreen : hem::kAmber), "%s", winner ? "WINNER" : c.qualified ? "yes" : "no");
+                ImGui::TableSetColumnIndex(2);
+                ImGui::Text("%.0f%%", 100.0 * c.recall);
+                ImGui::TableSetColumnIndex(3);
+                ImGui::Text("%.0f%%", 100.0 * c.coverage);
+                ImGui::TableSetColumnIndex(4);
+                ImGui::Text("%.2f", c.falseAlarmsPerMinuteClean);
+                ImGui::TableSetColumnIndex(5);
+                ImGui::Text("%.1f ms", c.millisPerAudioSecond);
+            }
+            ImGui::EndTable();
+        }
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    title("VALIDATION STATUS OF EVERY ENGINE", hem::kCyan);
+    ImGui::TextUnformatted("From the independent held-out validation (Phase S, criteria v1, frozen by SHA-256) and each module's own lab "
+                           "measurements. These are the statuses the diagnostic assistant and the plan quote.");
     ImGui::Spacing();
     if (ImGui::BeginTable("##val", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("ENGINE", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn("STATUS", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("STATUS", ImGuiTableColumnFlags_WidthStretch, 0.9f);
         ImGui::TableSetupColumn("WHAT THE TEST SHOWED", ImGuiTableColumnFlags_WidthStretch, 4.0f);
         ImGui::TableHeadersRow();
         for (const auto& v : diagnostics::validationTable()) {
@@ -986,8 +1119,7 @@ void RestorationView::tabCompetition(float w, float h) {
             ImGui::TableSetColumnIndex(0);
             ImGui::TextUnformatted(v.slot.c_str());
             ImGui::TableSetColumnIndex(1);
-            const ImU32 c = v.status == "validated" ? kGreen : v.status == "restricted" ? hem::kAmber : hem::kTextDim;
-            ImGui::TextColored(hem::toVec(c), "%s", v.status.c_str());
+            ImGui::TextColored(hem::toVec(statusColour(v.status)), "%s", v.status.c_str());
             ImGui::TableSetColumnIndex(2);
             ImGui::TextWrapped("%s", v.note.c_str());
         }

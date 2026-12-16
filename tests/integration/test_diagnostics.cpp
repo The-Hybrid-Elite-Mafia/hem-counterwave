@@ -144,3 +144,55 @@ TEST(diagnostics_reports_unmeasurable_causes_honestly) {
     CHECK(clk != nullptr && clk->verdict == Verdict::CannotCheck); // switched off by the user
     CHECK(!proposes(d, "declick"));
 }
+
+TEST(diagnostics_validation_table_covers_every_slot_and_badges_read_right) {
+    // every Continuum engine slot has a row (v1.2.0 / v1.3.0 slots too), plus the whole chain
+    for (const char* slot : continuum::kSlots) {
+        const auto& t = validationTable();
+        const bool listed = std::any_of(t.begin(), t.end(), [&](const SlotValidation& v) { return v.slot == slot; });
+        if (!listed) INFO("validation table has no row for '%s'", slot);
+        CHECK(listed);
+        CHECK(!validationOf(slot).note.empty());
+    }
+    CHECK(validationTable().size() == std::size(continuum::kSlots) + 1);
+    // the held-out validated engines read as validated (the studio badge is green for them)
+    CHECK(tierOf(validationOf("declip").status) == ValidationTier::Validated);
+    CHECK(tierOf(validationOf("denoise").status) == ValidationTier::Validated);
+    CHECK(tierOf("validated") == ValidationTier::Validated);
+    CHECK(tierOf(validationOf("declick").status) == ValidationTier::Restricted);
+    CHECK(tierOf(validationOf("hum").status) == ValidationTier::NotValidated);
+    CHECK(tierOf(validationOf("glue").status) == ValidationTier::NotValidated);
+    CHECK(tierOf("not validated") == ValidationTier::NotValidated); // "not validated" must never read as validated
+}
+
+TEST(diagnostics_reverb_comb_and_smear_are_checked_by_their_modules) {
+    CHECK(has(interpret("there is way too much reverb on the vocal"), Symptom::Underwater));
+    auto slotOf = [](Symptom s, const std::string& id) {
+        for (const auto& h : hypothesesFor(s))
+            if (h.id == id) return h.slot;
+        return std::string("(none)");
+    };
+    CHECK(slotOf(Symptom::Underwater, "reverb") == "dereverb"); // Space Reclaim exists since v1.2.0
+    CHECK(slotOf(Symptom::Underwater, "smear") == "transient");
+    CHECK(slotOf(Symptom::Metallic, "comb") == "comb");
+    CHECK(slotOf(Symptom::StrangeStereo, "comb") == "comb");
+    for (const auto& h : hypothesesFor(Symptom::Underwater))
+        CHECK(h.why.find("no CounterWave engine measures or removes reverb") == std::string::npos);
+
+    const AudioBuffer x = lab::makeCleanStereo(lab::Material::Mix, kFs, 4.0, 17);
+    // Space Reclaim off (the default): the assistant must say it was not measured, never "not found"
+    const auto off = run(x, "the singer sounds far away, like too much reverb");
+    const auto* rv = finding(off, "reverb");
+    CHECK(rv != nullptr && rv->verdict == Verdict::CannotCheck);
+    CHECK(rv != nullptr && rv->evidence.find("Switch it on") != std::string::npos);
+    // switched on: it is really measured (a dry lab mix has no excess reverb, so nothing is proposed)
+    continuum::Settings on;
+    on.allowReverbReduction = true;
+    on.allowTransientRepair = true;
+    const auto d = run(x, "the singer sounds far away, like too much reverb", on);
+    const auto* rv2 = finding(d, "reverb");
+    CHECK(rv2 != nullptr && rv2->verdict != Verdict::CannotCheck);
+    const auto* sm = finding(d, "smear");
+    CHECK(sm != nullptr && sm->verdict != Verdict::CannotCheck);
+    CHECK(!proposes(d, "dereverb"));
+}

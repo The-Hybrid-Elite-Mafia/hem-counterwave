@@ -239,3 +239,29 @@ TEST(restoration_auto_restore_one_press) {
     CHECK(m3.autoStep() == AutoStep::NothingToDo);
     CHECK(m3.result() == nullptr && m3.autoFiles().empty());
 }
+
+TEST(restoration_opt_in_module_switched_on_after_the_scan_is_not_a_silent_no_op) {
+    PlaybackEngine eng;
+    StudioSession s(eng);
+    RestorationModel m(s, eng);
+    s.openBuffer(clickySong(31), (tempDir("cw_restoration_optin") / "song.wav").string(), "WAV", true);
+    m.update();
+    CHECK(m.startAnalyze().has_value()); // module 14 (SPACE RECLAIM) is off: not scanned
+    CHECK(m.waitIdle(300.0));
+    CHECK(m.applyPreset("Clicks only").has_value());
+    CHECK(m.setPower(14, true).has_value());
+    CHECK(m.setStrength(14, 100.0).has_value());
+    const auto r = m.startRestore();
+    CHECK(!r.has_value());
+    CHECK(!r.has_value() && r.error().find("14 SPACE RECLAIM") != std::string::npos && r.error().find("ANALYZE again") != std::string::npos);
+    // analyze again with it on: it is scanned now, so RESTORE runs (it may or may not find excess reverb)
+    CHECK(m.startAnalyze().has_value());
+    CHECK(m.waitIdle(300.0));
+    bool scanned = false;
+    for (const auto& a : m.plan()->actions)
+        if (a.id == "dereverb") scanned = a.abstainReason.rfind("off unless", 0) != 0;
+    CHECK(scanned);
+    CHECK(m.startRestore().has_value());
+    CHECK(m.waitIdle(300.0));
+    CHECK(m.state() == WorkState::Restored);
+}

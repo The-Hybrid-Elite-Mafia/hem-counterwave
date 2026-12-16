@@ -102,6 +102,7 @@ struct StageOutcome {
     std::string id, name, status; // "kept", "kept, protected regions restored", "backed off to 50%", "rejected", ...
     std::size_t eventsAtRun = 0;   // actionable events found when re-detected on the current audio
     double weightScale = 1.0;      // back-off factor applied to the trajectory
+    double keptShare = 1.0;        // share of the engine's proposed change left after the guards, by level (RMS ratio; 1 = all of it)
     bool masked = false;
     double changeDbReSong = -400.0;
     std::vector<float> frameWeight; // trajectory used, per analysis frame (max over the frame)

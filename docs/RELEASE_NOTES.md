@@ -1,5 +1,28 @@
 # HEM CounterWave release notes
 
+## 1.3.1 — Wiring and engine audit
+
+* **COMPETITION LAB runs in the program.** The tab used to show a fixed table and send you to a command prompt. It
+  now runs the real competition (quick: seconds; full: about 10 minutes, can be stopped), shows every method's
+  measured scores and the verdict, and saves the same report and CSV files as `counterwave_cli compete`.
+* **Validation table covers all 15 engines.** Space Reclaim, Transient Forge, Comb Guard and Glue Bus were missing.
+  Engines that passed the held-out validation (declip, denoise) now show green; they showed grey before because the
+  colour check only matched the exact word "validated".
+* **No more silent no-ops.** Switching on 14 SPACE RECLAIM, 15 TRANSIENT FORGE or 26 GLUE BUS (or allowing generative
+  for 06) after ANALYZE used to let RESTORE run without them and say nothing. RESTORE now asks you to analyze again.
+* **Diagnostic assistant.** "Too much reverb" is now checked by Space Reclaim (it used to say no engine could measure
+  reverb), "hollow / phasey" by Comb Guard and "smeared, washed" by Transient Forge. When a module is off it says
+  "not measured, switch it on", never "not found".
+* **Honest stage reports.** Every Continuum stage now says how much of the engine's proposed change the Musical DNA
+  and correction-budget checks left in. The audit found that the checks cancel almost all of a hum repair and reject
+  a clear hiss repair, even though a perfect repair would fail them too (they compare against the song as it came
+  in). That behaviour is unchanged and now reported; see `reports/v1_3_1_wiring_engine_audit.md`.
+* **New tests.** Every engine (14 plus the Glue Bus finish) is checked on 48 kHz 32-bit float stereo test material:
+  bypass and 0% are bit-identical, strength 25-100% changes more each step with no NaN, Inf or added DC, and the
+  planted defect really goes down. The playback callback is measured to make zero heap allocations.
+* Quick Clean screen header no longer says "PHASE U"; `docs/STATUS.md` brought up to date.
+
+
 ## 1.3.0 — Comb Guard, Glue Bus
 
 * **19 COMB GUARD** (`comb`, rack slot of CODEC RECOVERY): finds a fixed comb filter inside a channel (the song plus

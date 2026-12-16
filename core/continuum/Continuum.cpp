@@ -585,6 +585,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
                 if (e.peakScore > 0.0) allowed.push_back({e.peakScore - 30.0, e.peakScore + 30.0}); // the fitted line +- the budget's main lobe
         // Try: full trajectory; protected regions restored; backed off. Judged cumulatively against the original.
         AudioBuffer tryOut = weighted(y, *cand, w, 1.0);
+        const double proposedE = diffEnergy(tryOut, y); // what the engine proposed, before any guard
         dna::Verdict v;
         budget::StageReport br;
         st.judged = true;
@@ -651,11 +652,19 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
             continue;
         }
         if (bud) bud->commit(br.charge);
-        st.changeDbReSong = toDb(diffEnergy(tryOut, y) / songE);
-        char b[160];
+        const double keptE = diffEnergy(tryOut, y);
+        st.changeDbReSong = toDb(keptE / songE);
+        st.keptShare = proposedE > 0.0 ? std::min(1.0, std::sqrt(keptE / proposedE)) : 1.0; // by level (RMS), like a strength
+        char b[200];
         if (st.weightScale < 1.0) std::snprintf(b, sizeof b, "kept, protected regions restored, backed off to %.0f%%", 100.0 * st.weightScale);
         else std::snprintf(b, sizeof b, "%s", st.masked ? "kept, protected regions restored" : "kept");
         st.status = b;
+        // Say how much of the repair the guards left, so a stage the guards all but cancelled never reads as done.
+        if (st.masked) {
+            std::snprintf(b, sizeof b, "; about %.0f%% of the proposed change remains%s", 100.0 * st.keptShare,
+                          st.keptShare < 0.1 ? " (the Musical DNA / budget guards kept almost none of this repair)" : "");
+            st.status += b;
+        }
         std::vector<std::pair<std::string, double>> params{{"events", static_cast<double>(st.eventsAtRun)}, {"strength", s.strength},
                                                            {"back_off", st.weightScale}, {"protected_regions_restored", st.masked ? 1.0 : 0.0}};
         auto added = R.ledger->addStage(a.id, a.name, run->detection.engineId.empty() ? a.id : run->detection.engineId, "continuum-1.0",
@@ -753,7 +762,7 @@ std::string toJson(const Result& r) {
     for (std::size_t i = 0; i < r.stages.size(); ++i) {
         const auto& s = r.stages[i];
         if (i) o << ",";
-        o << "{\"id\":\"" << s.id << "\",\"status\":\"" << s.status << "\",\"events\":" << s.eventsAtRun << ",\"backOff\":" << s.weightScale
+        o << "{\"id\":\"" << s.id << "\",\"status\":\"" << s.status << "\",\"events\":" << s.eventsAtRun << ",\"backOff\":" << s.weightScale << ",\"keptShare\":" << s.keptShare
           << ",\"masked\":" << (s.masked ? "true" : "false") << ",\"changeDb\":" << (s.changeDbReSong > -399.0 ? s.changeDbReSong : -400.0);
         if (s.judged) o << ",\"verdict\":" << dna::toJson(s.verdict);
         if (s.budgetJudged) o << ",\"budget\":" << budget::toJson(s.budget.report);

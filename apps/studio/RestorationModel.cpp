@@ -642,6 +642,22 @@ std::expected<void, std::string> RestorationModel::startRestore() {
     if (!plan_) return std::unexpected("ANALYZE the song first");
     if (masterPct() <= 0.0) return std::unexpected("CONTINUUM (MASTER) is off or at 0%: switch it on and raise it");
     const auto s = settings();
+    // Opt-in modules (14 SPACE RECLAIM, 15 TRANSIENT FORGE, 26 GLUE BUS) are only scanned when they are on at ANALYZE,
+    // and 06 ATMOS AIR REBUILD is only planned when generative reconstruction was allowed at ANALYZE. Switched on
+    // afterwards they would silently do nothing, so say so instead.
+    for (const auto& a : plan_->actions) {
+        const auto it = s.slotStrength.find(a.id);
+        if (it == s.slotStrength.end() || it->second <= 0.0) continue;
+        const bool notScanned = a.abstainReason.rfind("off unless you switch it on", 0) == 0;
+        const bool generativeLater = s.allowGenerative && a.abstainReason.rfind("generative", 0) == 0; // allowed after the scan
+        if (!notScanned && !generativeLater) continue;
+        std::string mod;
+        for (const auto& r : kRackTable)
+            if (r.kind == ModuleKind::Engine && a.id == r.slot) mod = std::string(r.number < 10 ? "0" : "") + std::to_string(r.number) + " " + r.name;
+        return std::unexpected(mod + (notScanned ? " was switched on after the scan, so it has not measured this song yet"
+                                                 : " was allowed after the scan, so the plan has no step for it yet") +
+                               ": press ANALYZE again, then RESTORE");
+    }
     std::string approve;
     for (const auto& a : plan_->actions) {
         const auto it = s.slotStrength.find(a.id);
