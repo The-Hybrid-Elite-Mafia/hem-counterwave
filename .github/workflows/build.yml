@@ -108,8 +108,12 @@ jobs:
             --null-audio --analyze --preset "Clicks only" --source a --play --frames 10 --size 1600 940 --screenshot studio_workspace.ppm
           xvfb-run -a -s "-screen 0 1600x940x24" ./build/HEM_CounterWave_Studio --open tests/data/studio/tone_440_660.wav \
             --null-audio --auto --frames 10 --size 1600 940 --screenshot studio_auto.ppm
+          xvfb-run -a -s "-screen 0 1600x940x24" ./build/HEM_CounterWave_Studio --null-audio --compete quick --compete-out . \
+            --frames 10 --size 1600 940 --screenshot studio_competition.ppm
           test -s studio_workspace.ppm
           test -s studio_auto.ppm
+          test -s studio_competition.ppm
+          test -s CounterWave_Competition_*/COMPETITION_REPORT.md
       - uses: actions/upload-artifact@v4
         with:
           name: studio_smoke_screenshot
@@ -117,6 +121,8 @@ jobs:
             studio_smoke.ppm
             studio_workspace.ppm
             studio_auto.ppm
+            studio_competition.ppm
+            CounterWave_Competition_*/COMPETITION_REPORT.md
       - name: Sanitizer build (ASan + UBSan)
         run: |
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCW_ENABLE_SANITIZERS=ON
