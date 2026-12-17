@@ -10,6 +10,8 @@
 //     (interference does not stop when the music gets quiet);
 //   - wanders by less than 0.1 Hz (robust standard deviation) and its level sits within 6 dB of its median in 90%
 //     of windows;
+//   - v1.3.1: in a song that repeats sample for sample (an exact DAW loop, found by autocorrelation and checked to
+//     -40 dB), only lines on the 50/60 Hz mains grid can be hum; the loop's other steady lines are "loop-line" (reported).
 //   - stands alone: no more than one other clear line (12 dB) within +-6 Hz in the median window (loops, repeated
 //     notes and periodic vibrato make combs of lines);
 //   - keeps a steady phase: at a fixed frequency, its phase advances by a nearly constant angle from one 4 s window
@@ -64,6 +66,7 @@ struct HumConfig {
     double memberFreqTolHz = 0.1;   // a member's own line (where visible) sits within 0.1 Hz of h x f0, ...
     double memberMaxAboveDb = 6.0;  // ... and may not be more than 6 dB above the family's strongest line
     double memberSteadiness = 0.9;  // family members without a line of their own need a steadier phase
+    double minToneDbfs = -120.0;    // quieter tones (rounding lines of synthetic signals) are reported only
     double maskedBelowDb = -30.0;   // lone steady tones this far under the music in their 1/3 octave: report only
     double searchHz = 0.1;          // removal: per-window fundamental search range
     double fitSec = 8.0;            // amplitude/phase fit window (hop 1/2, Hann overlap-add)

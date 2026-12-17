@@ -206,6 +206,20 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
     std::vector<std::size_t> live;
     for (std::size_t b = 0; b < B; ++b)
         if (!t.silent[b]) live.push_back(b);
+    // v1.3.1: the stationarity test uses the blocks whose minimum-search window lies wholly inside the file (and past
+    // the smoothing's start-up) when at least 8 of them exist. Near the ends the window is cut short, so the tracked
+    // minimum sits higher or lower than in the middle; on a clip under ~8 s those edge blocks were a fifth or more of
+    // all blocks and made a real hiss floor look non-stationary (it was never confirmed).
+    std::vector<std::size_t> inner;
+    {
+        const double halfW = 0.5 * cfg.minWindowSec * sr / static_cast<double>(cfg.hop);
+        const double warm = 3.0 / std::max(1e-6, 1.0 - cfg.smoothAlpha); // frames for the recursive smoothing to settle
+        for (auto b : live) {
+            const double centre = (static_cast<double>(b) + 0.5) * static_cast<double>(cfg.blockFrames);
+            if (centre >= halfW + warm && centre + halfW <= static_cast<double>(t.frames)) inner.push_back(b);
+        }
+    }
+    const std::vector<std::size_t>& statBlocks = inner.size() >= 8 ? inner : live;
 
     // stationarity, measured before the music guards (the guards clip the upper tail by construction)
     std::vector<double> med(bins, 0.0);
@@ -228,7 +242,7 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
                 considered[k] = 1;
                 ++nConsidered;
                 col.clear();
-                for (auto b : live) col.push_back(lam[b * bins + k]);
+                for (auto b : statBlocks) col.push_back(lam[b * bins + k]);
                 const double p10 = quantile(col, 0.1), p90 = quantile(col, 0.9);
                 if (p10 > 0.0 && 10.0 * std::log10(p90 / p10) < cfg.stationaryRatioDb) { stationary[k] = 1; ++nStationary; }
             }
@@ -270,8 +284,14 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
     {
         const std::size_t G = 4, groups = bins / G;
         std::vector<std::vector<float>> q(groups);
+        // v1.3.1: on a short clip, where the end blocks are over a fifth of the audio, the same blocks as the
+        // stationarity test. Near the ends the tracked floor is off (cut-short window, smoothing start-up), which made
+        // a 3-5 s clip's real hiss look unexposed and unsteady. Songs keep every non-silent block (unchanged).
+        std::vector<unsigned char> useBlock(B, 0);
+        const bool shortClip = inner.size() >= 8 && 5 * (live.size() - inner.size()) > live.size();
+        for (auto b : (shortClip ? inner : live)) useBlock[b] = 1;
         stft::forEachFrame(x, cfg.fftSize, cfg.hop, [&](std::size_t f, const std::vector<std::complex<double>>& X) {
-            if (t.silent[std::min(B - 1, f / cfg.blockFrames)]) return;
+            if (!useBlock[std::min(B - 1, f / cfg.blockFrames)]) return;
             for (std::size_t g = 0; g < groups; ++g) {
                 double num = 0.0, den = 0.0;
                 for (std::size_t k = g * G; k < g * G + G; ++k) { num += std::norm(X[k]); den += p.lambdaAt(f, k); }

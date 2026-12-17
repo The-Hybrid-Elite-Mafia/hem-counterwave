@@ -169,6 +169,82 @@ TEST(denoise_leaves_clean_music_alone) {
     }
 }
 
+TEST(denoise_never_worsens_hiss_under_hats_and_leaves_40s_of_clean_music_alone) {
+    // v1.3.1 (Different Devils test): hiss only above 6 kHz under dense hi-hats. The denoiser may abstain (it cannot
+    // tell a steady hiss from a steady hi-hat texture there), but if it acts it must lower the error, and 40 s of clean
+    // lab music stays unconfirmed. A whole-song "tail" test tried for this case confirmed hats + hiss and took 6 dB
+    // off the hats (error -11.9 -> -5.6 dB), so it was dropped; this test pins that.
+    const double secs = 40.0;
+    auto clean = lab::makeCleanStereo(lab::Material::PluckedString, kFs, secs, 71);
+    {
+        const auto hats = lab::makeCleanStereo(lab::Material::HiHats, kFs, secs, 72);
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < clean.frames(); ++i) clean.channel(c)[i] = 0.5 * (clean.channel(c)[i] + hats.channel(c)[i]);
+    }
+    double rms = 0.0;
+    for (int c = 0; c < 2; ++c) rms += energyOf(clean.channel(c));
+    rms = std::sqrt(rms / (2.0 * static_cast<double>(clean.frames())));
+    denoise::DenoiseEngine e;
+    (void)e.configure(kFs, 2);
+    (void)e.setParameter("strength", 100.0);
+    e.setBypassed(false);
+    for (double levelDb : {-30.0, -15.0}) {
+        AudioBuffer noisy = clean;
+        std::uint64_t st = 0x9E3779B97F4A7C15ull;
+        for (int c = 0; c < 2; ++c) {
+            std::vector<double> w(clean.frames());
+            for (auto& v : w) { // uniform white noise, then everything under 6 kHz removed
+                st = st * 6364136223846793005ull + 1442695040888963407ull;
+                v = static_cast<double>(st >> 11) / 9007199254740992.0 - 0.5;
+            }
+            const std::size_t n = 2048, cut = static_cast<std::size_t>(6000.0 / kFs * static_cast<double>(n));
+            auto h = stft::transform(w, n, n / 4, [&](std::size_t, std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k < cut; ++k) X[k] = 0.0;
+            });
+            const double hr = std::sqrt(energyOf(h) / static_cast<double>(h.size()));
+            for (std::size_t i = 0; i < h.size(); ++i) noisy.channel(c)[i] += rms * std::pow(10.0, levelDb / 20.0) * h[i] / hr;
+        }
+        const auto det = e.detect(noisy);
+        AudioBuffer out;
+        auto r = e.process(noisy, det, out);
+        CHECK(r.has_value());
+        double before = 0.0, after = 0.0;
+        for (int c = 0; c < 2; ++c) { before += diffEnergy(noisy.channel(c), clean.channel(c)); after += diffEnergy(out.channel(c), clean.channel(c)); }
+        INFO("plucks + hats + hiss above 6 kHz at %.0f dB: %zu confirmed floor events, error vs clean %.2f -> %.2f dB", levelDb,
+             countKind(det, "noise-floor"), db(before / energyOf(clean.channel(0))), db(after / energyOf(clean.channel(0))));
+        CHECK(after <= before * 1.001);
+    }
+    for (auto m : {lab::Material::Mix, lab::Material::PluckedString}) {
+        const auto c40 = lab::makeCleanStereo(m, kFs, secs, 73);
+        const auto d = e.detect(c40);
+        INFO("40 s clean %s: %zu confirmed floor events", name(m), countKind(d, "noise-floor"));
+        CHECK(countKind(d, "noise-floor") == 0);
+    }
+}
+
+TEST(denoise_confirms_hiss_on_short_clips) {
+    // v1.3.1 (QA harness): on clips under ~8 s the blocks near the ends (cut-short minimum window, smoothing start-up)
+    // made a real hiss floor look non-stationary and unexposed; 3-8 s clips of a held note in hiss were never cleaned.
+    for (double secs : {3.0, 5.0, 8.0}) {
+        AudioBuffer x(1, static_cast<std::size_t>(secs * kFs), kFs);
+        std::uint64_t st = 0x2545F4914F6CDD1Dull;
+        for (std::size_t i = 0; i < x.frames(); ++i) {
+            const double t = static_cast<double>(i) / kFs;
+            double v = 0.0;
+            for (int h = 1; h <= 3; ++h) v += 0.3 / h * std::sin(2.0 * 3.141592653589793 * 196.0 * h * t);
+            st = st * 6364136223846793005ull + 1442695040888963407ull;
+            v += 0.03 * 1.7320508 * 2.0 * (static_cast<double>(st >> 11) / 9007199254740992.0 - 0.5);
+            x.channel(0)[i] = v;
+        }
+        denoise::DenoiseEngine e;
+        (void)e.configure(kFs, 1);
+        const auto d = e.detect(x);
+        INFO("%.0f s held note in hiss: %zu confirmed floor events, exposed %.2f", secs, countKind(d, "noise-floor"),
+             d.diagnostics.at("exposed_fraction_ch0"));
+        CHECK(countKind(d, "noise-floor") == 1);
+    }
+}
+
 TEST(denoise_engine_contract) {
     denoise::DenoiseEngine e;
     CHECK(e.bypassed());

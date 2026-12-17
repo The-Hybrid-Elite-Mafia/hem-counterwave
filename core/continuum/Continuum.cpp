@@ -415,7 +415,7 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
         const std::size_t frames = stft::frameCount(N, n, hop);
         const auto win = stft::hannPeriodic(n);
         const stft::FftPlan plan(n);
-        // pass 1: per-cell L/R coherence of the input from cross- and auto-spectra summed over +-4 frames (about
+        // pass 1: per-cell L/R coherence of the input from cross- and auto-spectra summed over +-4 frames and +-4 bins (about
         // +-43 ms at 48 kHz; a ring of 9 frames keeps memory small), quantised to 8 bits for the credit map
         const std::size_t W = 4, ringN = 2 * W + 1;
         const auto kLo = static_cast<std::size_t>(std::ceil(f.diffuseLoHz * static_cast<double>(n) / fs));
@@ -462,8 +462,13 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
             if (fr < W) continue;
             const std::size_t t = fr - W; // the ring now holds frames t-W .. t+W
             for (std::size_t k = kLo; k < bins; ++k) {
-                const double den = std::sqrt(std::max(0.0, sumXX[k]) * std::max(0.0, sumYY[k]));
-                const double coh = den > 0.0 ? std::min(1.0, std::abs(sumXY[k]) / den) : 1.0;
+                // pooled over +-4 bins as well (as Space Reclaim itself does): 9 x 9 cells keep the estimator's own
+                // floor on purely diffuse sound low (about 0.1), so diffuse cells are credited almost fully
+                std::complex<double> xy = 0.0;
+                double xx = 0.0, yy = 0.0;
+                for (std::size_t j = k >= 4 ? k - 4 : 0; j <= std::min(bins - 1, k + 4); ++j) { xy += sumXY[j]; xx += sumXX[j]; yy += sumYY[j]; }
+                const double den = std::sqrt(std::max(0.0, xx) * std::max(0.0, yy));
+                const double coh = den > 0.0 ? std::min(1.0, std::abs(xy) / den) : 1.0;
                 credit[t * bins + k] = static_cast<unsigned char>(std::lround(255.0 * (1.0 - coh)));
             }
         }

@@ -110,7 +110,7 @@ bool Report::writeJson(const std::filesystem::path& file) const {
           << ", \"allocations\": " << jnum(r.allocations) << ", \"rate_invariant\": " << jbool(r.rateInvariant) << ", \"block_invariant\": " << jbool(r.blockInvariant)
           << ", \"deterministic\": " << jbool(r.deterministic) << ", \"faults_clean\": " << jbool(r.faultsClean) << ", \"monotonic\": " << jbool(r.monotonic)
           << ", \"bypass_exact\": " << jbool(r.bypassExact) << ", \"denormal_ratio\": " << jnum(r.denormalRatio) << ", \"sweep_mag_dev_db\": " << jnum(r.sweepMagDevDb)
-          << ", \"sweep_latency_samples\": " << jnum(r.sweepLatency) << ", \"thdn_delta_db\": " << jnum(r.thdnDeltaDb) << ", \"imd_delta_db\": " << jnum(r.imdDeltaDb)
+          << ", \"sweep_latency_samples\": " << jnum(r.sweepLatency) << ", \"thdn_delta_db\": " << jnum(r.thdnDeltaDb) << ", \"imd_delta_db\": " << jnum(r.imdDeltaDb) << ", \"thdn_out_db\": " << jnum(r.thdnOutDb) << ", \"imd_out_db\": " << jnum(r.imdOutDb)
           << ", \"seconds\": " << jnum(r.seconds) << "}" << (i + 1 < rs.size() ? "," : "") << "\n";
     }
     o << "  ],\n  \"checks\": [\n";
@@ -147,16 +147,16 @@ bool Report::writeMarkdown(const std::filesystem::path& file) const {
     o << "|---|---|---|---|---|---|---|---|---|---|---|---|\n";
     for (const auto& r : rs) {
         auto yn = [](bool b) { return b ? "yes" : "**NO**"; };
-        o << "| " << r.id << " | " << r.model << " | " << (std::isnan(r.artifactDeltaDb) ? "n/a" : fmtNum(r.artifactDeltaDb) + " dB") << (r.defectUnit.empty() ? "" : " (" + r.defectUnit + ")")
+        o << "| " << r.id << " | " << r.model << " | " << (std::isnan(r.artifactDeltaDb) ? "n/a" : (r.artifactDeltaDb > 300.0 ? std::string("restored exactly") : fmtNum(r.artifactDeltaDb) + " dB")) << (r.defectUnit.empty() ? "" : " (" + r.defectUnit + ")")
           << " | " << (std::isnan(r.cleanNullDb) ? "n/a" : (r.cleanNullDb <= -399.0 ? std::string("untouched") : fmtNum(r.cleanNullDb, 1) + " dB")) << " | "
           << (std::isnan(r.cleanBarkDb) ? "n/a" : fmtNum(r.cleanBarkDb, 2) + " dB") << " | " << fmtNum(r.inputTruePeakDbtp) << " -> " << fmtNum(r.maxTruePeakDbtp) << " dBTP | "
           << (std::isnan(r.allocations) ? "n/a" : fmtNum(r.allocations, 0)) << (r.model == "offline" ? " (offline, not a real-time path)" : " in the audio callback") << " | "
           << yn(r.rateInvariant) << " / " << yn(r.blockInvariant) << " / " << yn(r.deterministic) << " | " << yn(r.bypassExact) << " | " << yn(r.monotonic) << " | "
           << (r.faultsClean ? "clean" : "**NaN/Inf out**") << " | " << fmtNum(r.denormalRatio) << " |\n";
     }
-    o << "\n## Measurement signals through each engine (100 %, reported, not gated)\n\n| Engine | Sweep magnitude deviation | Sweep latency (samples) | THD+N change (997 Hz) | IMD change (19+20 kHz) | Harness time |\n|---|---|---|---|---|---|\n";
+    o << "\n## Measurement signals through each engine (100 %, reported, not gated)\n\n| Engine | Sweep magnitude deviation | Sweep latency (samples) | THD+N out (change), 997 Hz | IMD out (change), 19+20 kHz | Harness time |\n|---|---|---|---|---|---|\n";
     for (const auto& r : rs)
-        o << "| " << r.id << " | " << fmtNum(r.sweepMagDevDb) << " dB | " << fmtNum(r.sweepLatency, 0) << " | " << fmtNum(r.thdnDeltaDb) << " dB | " << fmtNum(r.imdDeltaDb) << " dB | "
+        o << "| " << r.id << " | " << fmtNum(r.sweepMagDevDb) << " dB | " << fmtNum(r.sweepLatency, 0) << " | " << fmtNum(r.thdnOutDb) << " dB (" << fmtNum(r.thdnDeltaDb) << ") | " << fmtNum(r.imdOutDb) << " dB (" << fmtNum(r.imdDeltaDb) << ") | "
           << fmtNum(r.seconds, 1) << " s |\n";
     bool notes = false;
     for (const auto& r : rs)

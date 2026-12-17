@@ -73,10 +73,11 @@ Doing it by hand, step by step:
    instruments, dynamics, stereo image and intentional effects from being damaged.
 4. **RESTORE**. Every stage is checked against the song's Musical DNA and a correction budget; a stage that would
    harm the music is backed off or rejected, and the report says so, including how much of each repair the checks
-   left in ("about 30% of the proposed change remains"). The checks compare against the song as it came in, so a
-   loud, steady defect (strong hum, an obvious hiss floor) can look like damage to them: the report then says they
-   kept almost none of that repair. Running that one module on its own from the command line
-   (`counterwave_cli hum` / `denoise`) applies it in full.
+   left in ("about 30% of the proposed change remains"). Since 1.3.1 the checks give each repair credit for the
+   defect it found: the change inside the clicks, clipped spots, thumps, hum lines, hiss floor or reverb tail the
+   engine measured is counted as the repair, and only what it changes outside that is judged as possible damage
+   (the report says "52% of its change is inside the defect it found"). A rejected stage is skipped and the later
+   stages still run.
 5. Compare: **MONITOR A ORIGINAL / B RESTORED / Δ DIFFERENCE** (keys **1 / 2 / 3**; switching keeps the same spot).
    **S** on a rack module plays only what that module changed. **UNDO / REDO** step through the last 3 restores.
 6. **VALIDATE** measures the restored song against the original. **EXPORT** writes `<song>_RESTORED.wav`,

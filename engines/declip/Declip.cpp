@@ -45,7 +45,27 @@ ClipAnalysis analyzeClipping(const std::vector<double>& x, const DeclipConfig& c
             if (a2 >= l2) ++atExtreme;
             else if (a2 >= 0.98 * e2) ++under;
         }
-        const bool pileUp = atExtreme >= 8 && atExtreme >= 2 * under;
+        bool pileUp = atExtreme >= 8 && atExtreme >= 2 * under;
+        if (pileUp && plateaus < cfg.minRuns) {
+            // v1.3.1 (QA harness): an exactly repeating waveform (a 19 + 20 kHz test tone at 48 kHz repeats every 48
+            // samples; a sample-exact loop) repeats its extreme exactly too, and 6000 single peaks were "repaired".
+            // Clipping flattens different music to one level, so the samples around each hit differ. When most hits
+            // are exact copies of the previous hit's surroundings (+-16 samples), it is repetition, not clipping.
+            constexpr std::size_t kCtx = 16;
+            const double tol = 1e-5 * std::fabs(extreme); // float rounding of a computed tone may differ by an ulp
+            std::size_t prev = x.size(), hits = 0, copies = 0;
+            for (std::size_t i = kCtx; i + kCtx < x.size(); ++i) {
+                if (!at(i)) continue;
+                if (prev < x.size() && i > prev + kCtx) {
+                    ++hits;
+                    bool same = true;
+                    for (std::size_t d = 0; d <= 2 * kCtx && same; ++d) same = std::fabs(x[prev - kCtx + d] - x[i - kCtx + d]) <= tol;
+                    copies += same ? 1 : 0;
+                }
+                prev = i;
+            }
+            if (hits > 0 && 2 * copies >= hits) pileUp = false;
+        }
         if (plateaus < cfg.minRuns && !pileUp) return 0.0;
         for (std::size_t i = 0; i < x.size(); ++i)
             if (at(i)) a.mask[i] = sign;

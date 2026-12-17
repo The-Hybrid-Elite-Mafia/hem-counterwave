@@ -35,6 +35,8 @@ struct EngineRow {
     bool rateInvariant = true, blockInvariant = true, deterministic = true, faultsClean = true, monotonic = true, bypassExact = true;
     double denormalRatio = NAN;      // time(subnormal tail) / time(normal quiet tail)
     double sweepMagDevDb = NAN, sweepLatency = NAN, thdnDeltaDb = NAN, imdDeltaDb = NAN;
+    double thdnOutDb = NAN, imdOutDb = NAN; // absolute output values (a pure float input measures ~-150 dB, so a
+                                            // change alone overstates a still-tiny distortion)
     double seconds = 0.0;            // harness time spent on this engine
 };
 

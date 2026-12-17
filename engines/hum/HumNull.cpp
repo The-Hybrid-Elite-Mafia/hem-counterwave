@@ -626,12 +626,79 @@ std::string HumEngine::serialize() const { return params_.serialize(); }
 std::expected<void, std::string> HumEngine::deserialize(const std::string& s) { return params_.deserialize(s); }
 HumConfig HumEngine::config() const { return configForRate(sampleRate_); }
 
+namespace {
+// v1.3.1: length in samples of a sample-exact repetition of the whole song (a DAW loop copied bar for bar), or 0.
+// Such a song holds every partial of the loop as a perfectly steady line on a grid of 1/period Hz, which no
+// steadiness test can tell from hum; only lines on the mains grid may then be called hum.
+std::size_t exactLoopPeriod(const AudioBuffer& in) {
+    const std::size_t N = in.frames();
+    const double fs = in.sampleRate();
+    if (N < static_cast<std::size_t>(2.0 * fs) || in.channels() < 1) return 0;
+    std::vector<double> m(N, 0.0);
+    for (int c = 0; c < in.channels(); ++c)
+        for (std::size_t i = 0; i < N; ++i) m[i] += in.channel(c)[i] / static_cast<double>(in.channels());
+    constexpr std::size_t D = 8;
+    const std::size_t M = N / D;
+    std::size_t n = 4;
+    while (n < 2 * M) n *= 2;
+    std::vector<std::complex<double>> y(n, 0.0);
+    for (std::size_t i = 0; i < M; ++i) {
+        double a = 0.0;
+        for (std::size_t k = 0; k < D; ++k) a += m[i * D + k];
+        y[i] = a / static_cast<double>(D);
+    }
+    const stft::FftPlan plan(n);
+    plan.forward(y);
+    for (auto& v : y) v = std::norm(v);
+    plan.inverse(y);
+    const double r0 = y[0].real();
+    if (!(r0 > 0.0)) return 0;
+    const auto lmin = static_cast<std::size_t>(0.25 * fs / static_cast<double>(D));
+    const std::size_t lmax = M / 2;
+    if (lmax <= lmin + 2) return 0;
+    // up to three strongest local peaks of the (overlap-normalised) autocorrelation
+    std::vector<std::pair<double, std::size_t>> pk;
+    for (std::size_t L = lmin + 1; L < lmax; ++L) {
+        const double a = y[L].real() / static_cast<double>(M - L), b = y[L - 1].real() / static_cast<double>(M - L + 1),
+                     c2 = y[L + 1].real() / static_cast<double>(M - L - 1);
+        if (a > b && a >= c2 && a > 0.5 * r0 / static_cast<double>(M)) pk.push_back({a, L});
+    }
+    std::sort(pk.begin(), pk.end(), [](const auto& u, const auto& v) { return u.first > v.first; });
+    if (pk.size() > 3) pk.resize(3);
+    double e0 = 0.0;
+    for (double v : m) e0 += v * v;
+    for (const auto& [score, L] : pk) {
+        const std::size_t centre = L * D;
+        for (std::size_t P = centre > D ? centre - D : 1; P <= centre + D && P < N / 2; ++P) {
+            double e = 0.0, ex = 0.0;
+            for (std::size_t i = 0; i + P < N; ++i) {
+                const double d = m[i + P] - m[i];
+                e += d * d;
+                ex += m[i] * m[i];
+            }
+            if (ex > 1e-3 * e0 && e <= 1e-4 * ex) return P;
+        }
+    }
+    return 0;
+}
+
+bool onMainsGrid(double f) {
+    for (double mains : {50.0, 60.0}) {
+        const double k = std::round(f / mains);
+        if (k >= 1.0 && std::fabs(f - k * mains) <= 0.5) return true;
+    }
+    return false;
+}
+} // namespace
+
 DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
     const FiniteInput finite(inRaw);
     const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.hum";
     const auto cfg = config();
+    const std::size_t loopP = exactLoopPeriod(in);
+    r.diagnostics["exact_loop_period_s"] = static_cast<double>(loopP) / in.sampleRate();
     for (int c = 0; c < in.channels(); ++c) {
         const auto a = analyzeHum(in.channel(c), in.sampleRate(), cfg);
         const std::string ch = std::to_string(c);
@@ -643,6 +710,11 @@ DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
             ev.start = 0;
             ev.length = in.channel(c).size();
             ev.kind = t.harmonic > 0 ? "hum" : (t.toneToBandDb < cfg.maskedBelowDb ? "steady-tone-masked" : "steady-tone");
+            if (loopP > 0 && !onMainsGrid(t.freqHz)) ev.kind = "loop-line"; // the loop's own partial: reported only
+            // v1.3.1 (QA harness): a 19 + 20 kHz test tone stored as 32-bit float carries perfectly steady rounding
+            // lines at every 1 kHz near -150 dBFS. Fitting them under the loud tones added -104 dB of new content.
+            // A tone that quiet is inaudible on any playback: reported only.
+            if (t.levelDbfs < cfg.minToneDbfs) ev.kind = "steady-tone-masked";
             ev.peakScore = t.freqHz;
             ev.confidence = std::min(t.presence, t.quietPresence);
             r.events.push_back(ev);

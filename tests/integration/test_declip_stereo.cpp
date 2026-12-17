@@ -49,6 +49,18 @@ TEST(declip_detects_hard_clipping_only) {
     std::vector<double> sub(static_cast<std::size_t>(kFs * 2));
     for (std::size_t i = 0; i < sub.size(); ++i) sub[i] = 0.9 * std::sin(2.0 * 3.141592653589793 * 44.0 * static_cast<double>(i) / kFs);
     CHECK(!declip::analyzeClipping(sub, cfg).clipped());
+    // v1.3.1 (QA harness): a 19 + 20 kHz twin tone at 48 kHz repeats exactly every 48 samples, so its extreme sample
+    // value recurs 3000 times; that is repetition, not clipping (6000 single peaks used to be "repaired")
+    std::vector<double> tt(static_cast<std::size_t>(kFs * 3));
+    for (std::size_t i = 0; i < tt.size(); ++i) {
+        const double t = static_cast<double>(i) / kFs;
+        tt[i] = static_cast<double>(static_cast<float>(0.25 * (std::sin(2.0 * 3.141592653589793 * 19000.0 * t) + std::sin(2.0 * 3.141592653589793 * 20000.0 * t))));
+    }
+    CHECK(!declip::analyzeClipping(tt, cfg).clipped());
+    // ... while the same tone really clipped is still found
+    double ttPeak = 0.0;
+    for (double v : tt) ttPeak = std::max(ttPeak, std::fabs(v));
+    CHECK(declip::analyzeClipping(clipAt(tt, 0.7 * ttPeak), cfg).clipped());
 }
 
 TEST(declip_finds_clipping_hidden_by_louder_clicks) {

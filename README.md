@@ -65,6 +65,11 @@ AI Rebuild live there too.
   In the Studio: open a stem folder and switch **AI REBUILD** on. A stem the AI wipes out is caught and gets the normal
   cleaning instead. See `reports/phase_M2_ai_rebuild.md` (models trained on non-commercial data: check before selling).
 - **Ground-truth lab** that makes clean test music, injects known clicks, and scores the repair against the clean original.
+- **QA harness** (`counterwave_qa_harness`, `tests/qa_harness/`): a reusable test bench that puts every engine and the
+  playback path through 7 gates (meter self-check, wiring, real work, 44.1-96 kHz and block-size invariance, real-time
+  safety and NaN / Inf / +100 dBFS faults, the chain guards, determinism) in 32-bit float, writes `qa_report.json` /
+  `qa_report.md`, and has every number recomputed independently in float64 by `reference_python/verify_reference.py
+  --qa-dump`. The core knows nothing about CounterWave, so other projects can plug in their own adapters.
 - **CounterWave Core** (`clean ... --ledger folder`): records what every cleaning stage changed as its own audio file,
   proves the stages add up exactly to the total change, flags stages that undo or repeat each other's work, and can
   reject a stage or a whole class of change (`--reject 2`, `--reject-class D`). Output unchanged. See
@@ -153,6 +158,8 @@ results go into a `<song>_CONTINUUM` folder next to the original.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
+build/counterwave_qa_harness --report-dir qa_report --dump qa_report/crosscheck
+python3 reference_python/verify_reference.py --qa-dump qa_report/crosscheck
 ```
 Needs CMake 3.25+, a C++23 compiler (GCC 13, Clang 18, or MSVC 17.8+), and optionally Python 3 with NumPy + SciPy
 for the independent reference test. No other dependencies.

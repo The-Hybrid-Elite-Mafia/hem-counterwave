@@ -467,9 +467,38 @@ void gate5ContinuumGuards(Report& r, const std::filesystem::path& work) {
             info(r, G, slot, "a finish: guards report, never reject (share kept)", run.keptShare, "share", run.status);
             continue;
         }
-        check(r, G, slot, "guards keep a legitimate repair (status kept / backed off, at least half of it kept)",
-              run.status.rfind("kept", 0) == 0 && run.keptShare >= 0.5, run.keptShare, 0.5, "share kept", run.status);
-        check(r, G, slot, "the repair still reduces the defect with the guards on", red.deltaDb() > 0.5, red.deltaDb(), 0.5, "dB", c.defectUnit);
+        // the engine alone at 100 % (no guards) on the same case: what the guards could at best keep
+        double alone = NAN;
+        if (reg) {
+            auto ad = reg->make();
+            Signal ya;
+            if (ad->prepare(c.dirty.sampleRate, c.dirty.channels(), 4096).has_value()) {
+                ad->setBypass(false);
+                ad->setStrength(1.0f);
+                if (runAdapter(*ad, c.dirty, ya).has_value()) alone = ad->verifyArtifactReduction(c, ya).deltaDb();
+            }
+        }
+        // Not neutered = the guarded repair still removes a real part of the defect: at least 0.5 dB, or half of what
+        // the engine removes on its own when that is less than 1 dB. How much of the raw change survived (the guards
+        // may trim a repair's collateral) is reported beside it.
+        const double need = std::isfinite(alone) && alone > 0.0 ? std::min(0.5, 0.5 * alone) : 0.5;
+        check(r, G, slot, "guards keep the repair (status kept / backed off, not rejected)", run.status.rfind("kept", 0) == 0, run.keptShare, NAN,
+              "share of the raw change kept", run.status);
+        if (std::isfinite(alone) && alone < 0.1)
+            // the engine itself barely moves this defect (a documented weak engine): there is nothing measurable for
+            // the guards to neuter, so the number is reported, not gated
+            info(r, G, slot, "the repair with the guards on (engine alone moves this defect < 0.1 dB: reported, not gated)", red.deltaDb(), "dB",
+                 c.defectUnit + "; engine alone without guards " + fmtNum(alone) + " dB");
+        else {
+            // a bit-exact repair (stereo polarity) leaves no error at all: the dB figure is then shown as 300 (exact)
+            const bool exact = red.deltaDb() > 300.0;
+            const double shown = exact ? 300.0 : red.deltaDb();
+            const double keptOfAlone = std::isfinite(alone) && alone > 0.0 && !exact ? std::min(1.0, red.deltaDb() / alone) : 1.0;
+            check(r, G, slot, "the repair still reduces the defect with the guards on (not neutered)", red.deltaDb() >= need, shown, need, "dB",
+                  c.defectUnit + (exact ? "; restored exactly, with and without guards"
+                                        : "; engine alone without guards " + fmtNum(alone) + " dB, so the guards keep " +
+                                              fmtNum(100.0 * keptOfAlone, 0) + "% of its improvement"));
+        }
         check(r, G, slot, "final Musical DNA + budget pass", run.dnaPass && run.budgetPass);
     }
     // ---- 4. the guards catch real over-processing

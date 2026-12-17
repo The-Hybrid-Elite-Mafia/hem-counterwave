@@ -715,6 +715,19 @@ def _true_peak(chans):
     return 20.0 * np.log10(max(np.max(np.abs(resample_poly(c, 4, 1))) for c in chans) + 1e-300)
 
 
+def _true_peak_spec(chans):
+    """The harness's published interpolator, rebuilt from its spec with NumPy/SciPy: 129-tap sinc cut at the original
+    Nyquist, Kaiser window beta 8, 4x, centred (output sample 4k is input sample k)."""
+    from scipy.signal import upfirdn
+    m = np.arange(129) - 64
+    h = np.sinc(m / 4.0) * np.kaiser(129, 8.0)
+    peak = 0.0
+    for c in chans:
+        y = upfirdn(h, np.asarray(c, dtype=np.float64), up=4)[64:64 + 4 * len(c)]
+        peak = max(peak, float(np.max(np.abs(y))))
+    return 20.0 * np.log10(peak + 1e-300)
+
+
 def _bark_power(chans, fs):
     edges = np.array([20, 100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150, 3700,
                       4400, 5300, 6400, 7700, 9500, 12000, 15500], dtype=float)
@@ -824,12 +837,17 @@ def qa_dump_main(d):
                 continue
             if not cmp(key, py, cpp, tol):
                 bad.append(f"{name}.{key}: python {py:.9g} vs C++ {cpp:.9g}")
-        # true peak: different interpolation filters (SciPy polyphase vs the harness's Kaiser sinc): 0.1 dB, and never
-        # under the sample peak
+        # true peak: (1) the same interpolator rebuilt from its spec (129-tap Kaiser-8 sinc, 4x) must agree to 1e-6 dB;
+        # (2) SciPy's own polyphase resampler (a different filter) as a sanity check: 0.25 dB, since two valid
+        # interpolators differ by up to ~0.15 dB on sharp, near-Nyquist peaks (a declipped waveform); never under the
+        # sample peak
+        tps = _true_peak_spec(list(x))
         tp = _true_peak(list(x))
-        if not (abs(tp - m["true_peak_dbtp"]) <= 0.1 and m["true_peak_dbtp"] >= m["peak_dbfs"] - 1e-9):
-            bad.append(f"{name}.true_peak_dbtp: SciPy {tp:.4f} vs C++ {m['true_peak_dbtp']:.4f}")
-        worst["true_peak_dbtp#"] = max(worst.get("true_peak_dbtp#", 0.0), abs(tp - m["true_peak_dbtp"]))
+        if not (abs(tps - m["true_peak_dbtp"]) <= 1e-6 and abs(tp - m["true_peak_dbtp"]) <= 0.25
+                and m["true_peak_dbtp"] >= m["peak_dbfs"] - 1e-9):
+            bad.append(f"{name}.true_peak_dbtp: spec filter {tps:.6f} / SciPy polyphase {tp:.4f} vs C++ {m['true_peak_dbtp']:.6f}")
+        worst["true_peak_dbtp#"] = max(worst.get("true_peak_dbtp#", 0.0), abs(tps - m["true_peak_dbtp"]))
+        worst["true_peak_vs_polyphase_db#"] = max(worst.get("true_peak_vs_polyphase_db#", 0.0), abs(tp - m["true_peak_dbtp"]))
     summary = ", ".join(f"{k[:-1]} {v:.1e}" for k, v in sorted(worst.items()) if k.endswith("#"))
     check("qa_harness_metrics_match_float64_numpy_scipy", not bad,
           (f"{len(man['signals'])} signals; largest differences: {summary}") if not bad else "; ".join(bad[:12]))

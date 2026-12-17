@@ -314,15 +314,18 @@ void gate2RealWork(const AdapterFactory& make, Report& r, const GateOptions& o) 
         }
         const Signal sn = gen::sine(fs, 3.0, 997.0, -6.0);
         if (auto y = runAt(*a, sn, 1.0f, false)) {
-            const double dt = thdnDb(*y, 997.0) - thdnDb(sn, 997.0);
+            const double tOut = thdnDb(*y, 997.0), dt = tOut - thdnDb(sn, 997.0);
             r.row(S).thdnDeltaDb = dt;
-            info(r, G, S, "997 Hz sine: THD+N change", dt, "dB", hasNanOrInf(*y) ? "non-finite output" : "");
+            r.row(S).thdnOutDb = tOut;
+            info(r, G, S, "997 Hz sine: THD+N change", dt, "dB",
+                 hasNanOrInf(*y) ? "non-finite output" : "output THD+N " + fmtNum(tOut) + " dB");
         }
         const Signal tt = gen::twinTone(fs, 3.0);
         if (auto y = runAt(*a, tt, 1.0f, false)) {
-            const double di = twinToneImdDb(*y, 19000.0, 20000.0) - twinToneImdDb(tt, 19000.0, 20000.0);
+            const double iOut = twinToneImdDb(*y, 19000.0, 20000.0), di = iOut - twinToneImdDb(tt, 19000.0, 20000.0);
             r.row(S).imdDeltaDb = di;
-            info(r, G, S, "19+20 kHz twin tone: IMD change", di, "dB");
+            r.row(S).imdOutDb = iOut;
+            info(r, G, S, "19+20 kHz twin tone: IMD change", di, "dB", "output IMD " + fmtNum(iOut) + " dB");
         }
         const Signal im = gen::dirac(fs, 1.0);
         if (auto y = runAt(*a, im, 1.0f, false)) check(r, G, S, "Dirac impulse: finite output, same shape", !hasNanOrInf(*y) && y->sameShape(im));
