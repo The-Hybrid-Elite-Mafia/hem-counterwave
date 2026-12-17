@@ -226,4 +226,4 @@ Another Claude session audited a private copy and proposed two checks:
 
 ### CI
 
-{CILINK}
+Every push of PR #24 runs windows-msvc, linux-gcc (with the ASan+UBSan pass) and linux-tsan, each with the QA harness and the Python cross-check, and uploads the qa_report files as artifacts: https://github.com/The-Hybrid-Elite-Mafia/hem-counterwave/pull/24/checks
