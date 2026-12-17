@@ -206,6 +206,20 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
     std::vector<std::size_t> live;
     for (std::size_t b = 0; b < B; ++b)
         if (!t.silent[b]) live.push_back(b);
+    // v1.3.1: the stationarity test uses the blocks whose minimum-search window lies wholly inside the file (and past
+    // the smoothing's start-up) when at least 8 of them exist. Near the ends the window is cut short, so the tracked
+    // minimum sits higher or lower than in the middle; on a clip under ~8 s those edge blocks were a fifth or more of
+    // all blocks and made a real hiss floor look non-stationary (it was never confirmed).
+    std::vector<std::size_t> inner;
+    {
+        const double halfW = 0.5 * cfg.minWindowSec * sr / static_cast<double>(cfg.hop);
+        const double warm = 3.0 / std::max(1e-6, 1.0 - cfg.smoothAlpha); // frames for the recursive smoothing to settle
+        for (auto b : live) {
+            const double centre = (static_cast<double>(b) + 0.5) * static_cast<double>(cfg.blockFrames);
+            if (centre >= halfW + warm && centre + halfW <= static_cast<double>(t.frames)) inner.push_back(b);
+        }
+    }
+    const std::vector<std::size_t>& statBlocks = inner.size() >= 8 ? inner : live;
 
     // stationarity, measured before the music guards (the guards clip the upper tail by construction)
     std::vector<double> med(bins, 0.0);
@@ -228,7 +242,7 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
                 considered[k] = 1;
                 ++nConsidered;
                 col.clear();
-                for (auto b : live) col.push_back(lam[b * bins + k]);
+                for (auto b : statBlocks) col.push_back(lam[b * bins + k]);
                 const double p10 = quantile(col, 0.1), p90 = quantile(col, 0.9);
                 if (p10 > 0.0 && 10.0 * std::log10(p90 / p10) < cfg.stationaryRatioDb) { stationary[k] = 1; ++nStationary; }
             }
@@ -270,8 +284,14 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
     {
         const std::size_t G = 4, groups = bins / G;
         std::vector<std::vector<float>> q(groups);
+        // v1.3.1: on a short clip, where the end blocks are over a fifth of the audio, the same blocks as the
+        // stationarity test. Near the ends the tracked floor is off (cut-short window, smoothing start-up), which made
+        // a 3-5 s clip's real hiss look unexposed and unsteady. Songs keep every non-silent block (unchanged).
+        std::vector<unsigned char> useBlock(B, 0);
+        const bool shortClip = inner.size() >= 8 && 5 * (live.size() - inner.size()) > live.size();
+        for (auto b : (shortClip ? inner : live)) useBlock[b] = 1;
         stft::forEachFrame(x, cfg.fftSize, cfg.hop, [&](std::size_t f, const std::vector<std::complex<double>>& X) {
-            if (t.silent[std::min(B - 1, f / cfg.blockFrames)]) return;
+            if (!useBlock[std::min(B - 1, f / cfg.blockFrames)]) return;
             for (std::size_t g = 0; g < groups; ++g) {
                 double num = 0.0, den = 0.0;
                 for (std::size_t k = g * G; k < g * G + G; ++k) { num += std::norm(X[k]); den += p.lambdaAt(f, k); }
@@ -292,10 +312,25 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
             }
         }
     }
+    // v1.3.1 (QA harness): a held, steady tone is stationary and steady too, so its harmonics were confirmed as
+    // "noise" and a held sung note lost 12 dB. A noise floor is smooth across frequency; a bin whose floor stands more
+    // than 3 dB over the lower quartile of the floor in the third of an octave around it (at least +-8 bins) is a tone.
+    std::vector<unsigned char> peaky(bins, 0);
+    {
+        const double r = std::pow(2.0, 1.0 / 6.0);
+        std::vector<double> nb;
+        for (std::size_t k = 0; k < bins; ++k) {
+            const double kd = static_cast<double>(k);
+            const auto lo = static_cast<std::size_t>(std::max(0.0, std::min(kd - 8.0, std::floor(kd / r))));
+            const auto hi = std::min(bins - 1, static_cast<std::size_t>(std::max(kd + 8.0, std::ceil(kd * r))));
+            nb.assign(p.medianPsd.begin() + static_cast<std::ptrdiff_t>(lo), p.medianPsd.begin() + static_cast<std::ptrdiff_t>(hi) + 1);
+            peaky[k] = p.medianPsd[k] > cfg.toneOverFloor * quantile(nb, 0.25) ? 1 : 0;
+        }
+    }
     p.confirmed.assign(bins, 0);
     std::size_t nConfirmed = 0;
     for (std::size_t k = 0; k < bins; ++k)
-        if (considered[k] && stationary[k] && steadyDb[k] < cfg.steadyRatioDb && p.exposure[k] >= cfg.minExposure) {
+        if (considered[k] && stationary[k] && !peaky[k] && steadyDb[k] < cfg.steadyRatioDb && p.exposure[k] >= cfg.minExposure) {
             p.confirmed[k] = 1;
             ++nConfirmed;
         }
@@ -356,6 +391,46 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
             col.clear();
             for (auto bb : live) col.push_back(p.lambda[bb * bins + k]);
             p.medianPsd[k] = quantile(col, 0.5);
+        }
+    }
+
+    // v1.3.1 (QA harness): colour limit. A hiss floor's level changes by at most 3 dB per octave (pink noise); where
+    // music covers a band all the time (a held voice), minimum statistics there measure the music, not the noise, and
+    // a held sung note lost up to 4.5 dB. Each octave's floor (10th percentile of its confirmed bins) bounds every
+    // other bin's floor at that level plus 3 dB per octave of distance (x2 headroom for the noise's own spread).
+    if (nConfirmed >= 8) {
+        const double binHz = sr / static_cast<double>(cfg.fftSize);
+        std::vector<std::pair<double, double>> anchors; // (centre Hz, floor)
+        std::vector<double> col;
+        for (double lo = 200.0; lo < sr / 2.0; lo *= 2.0) {
+            col.clear();
+            for (std::size_t k = 0; k < bins; ++k) {
+                const double hz = static_cast<double>(k) * binHz;
+                if (hz >= lo && hz < 2.0 * lo && p.confirmed[k] && p.medianPsd[k] > 0.0) col.push_back(p.medianPsd[k]);
+            }
+            if (col.size() >= 4) anchors.push_back({lo * std::sqrt(2.0), quantile(col, 0.1)});
+        }
+        if (!anchors.empty()) {
+            std::vector<double> lim(bins, 0.0);
+            for (std::size_t k = 0; k < bins; ++k) {
+                const double hz = std::max(static_cast<double>(k), 1.0) * binHz;
+                double best = std::numeric_limits<double>::infinity();
+                for (const auto& [fc, v] : anchors) best = std::min(best, cfg.floorSpread * v * std::pow(10.0, cfg.colourDbPerOctave * std::fabs(std::log2(hz / fc)) / 10.0));
+                lim[k] = best;
+            }
+            std::vector<double> ratios;
+            for (std::size_t b = 0; b < B; ++b) {
+                ratios.clear();
+                for (std::size_t k = 0; k < bins; ++k)
+                    if (p.confirmed[k] && p.medianPsd[k] > 0.0) ratios.push_back(p.lambda[b * bins + k] / p.medianPsd[k]);
+                const double drift = ratios.empty() ? 1.0 : quantile(ratios, 0.5);
+                for (std::size_t k = 0; k < bins; ++k) p.lambda[b * bins + k] = static_cast<float>(std::min<double>(p.lambda[b * bins + k], lim[k] * drift));
+            }
+            for (std::size_t k = 0; k < bins; ++k) {
+                col.clear();
+                for (auto bb : live) col.push_back(p.lambda[bb * bins + k]);
+                p.medianPsd[k] = quantile(col, 0.5);
+            }
         }
     }
 
@@ -471,7 +546,9 @@ NoiseConfig DenoiseEngine::config() const {
     return c;
 }
 
-DetectionResult DenoiseEngine::detect(const AudioBuffer& in) const {
+DetectionResult DenoiseEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.denoise";
     const auto cfg = config();
@@ -507,8 +584,10 @@ DetectionResult DenoiseEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> DenoiseEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> DenoiseEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                                  AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     out = in;
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;

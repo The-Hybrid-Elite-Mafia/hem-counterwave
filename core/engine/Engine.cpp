@@ -6,6 +6,22 @@
 
 namespace cw {
 
+FiniteInput::FiniteInput(const AudioBuffer& in) : in_(in) {
+    for (int c = 0; c < in.channels() && !copy_; ++c)
+        for (double v : in.channel(c))
+            if (!std::isfinite(v)) {
+                copy_.emplace(in);
+                break;
+            }
+    if (!copy_) return;
+    for (int c = 0; c < copy_->channels(); ++c)
+        for (double& v : copy_->channel(c))
+            if (!std::isfinite(v)) {
+                v = 0.0;
+                ++replaced_;
+            }
+}
+
 ParameterSet::ParameterSet(std::vector<ParameterSpec> specs) : specs_(std::move(specs)) { resetToNeutral(); }
 
 void ParameterSet::resetToNeutral() {

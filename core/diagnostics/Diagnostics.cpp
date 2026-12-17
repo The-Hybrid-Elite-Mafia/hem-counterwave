@@ -30,10 +30,11 @@ const std::vector<Lexicon>& lexicon() {
     static const std::vector<Lexicon> L = {
         {Symptom::Metallic, {{"metallic", 2}, {"metal", 1}, {"robot", 2}, {"tinny", 2}, {"phasey", 2}, {"phasing", 2}, {"flang", 2},
                              {"swirl", 2}, {"warbl", 1}, {"chorus", 1}, {"ringing", 1}, {"shimmer", 2}, {"digital", 1},
-                             {"artifact", 1}, {"artefact", 1}, {"glassy", 1}, {"autotune", 1}, {"vocoder", 2}}},
+                             {"artifact", 1}, {"artefact", 1}, {"glassy", 1}, {"autotune", 1}, {"vocoder", 2}, {"comb", 2}}},
         {Symptom::Underwater, {{"underwater", 3}, {"under water", 3}, {"muffled", 2}, {"muffle", 2}, {"behind a wall", 3},
                                {"in a box", 2}, {"wet", 1}, {"washed", 2}, {"blurry", 2}, {"smear", 2}, {"murky", 2},
-                               {"through a pillow", 3}, {"far away", 1}, {"distant", 1}, {"cloudy", 2}, {"hazy", 2}}},
+                               {"through a pillow", 3}, {"far away", 1}, {"distant", 1}, {"cloudy", 2}, {"hazy", 2},
+                               {"reverb", 3}, {"echo", 2}, {"roomy", 2}, {"in a cave", 3}, {"cathedral", 2}, {"bathroom", 2}}},
         {Symptom::Static, {{"static", 3}, {"hiss", 3}, {"noise", 2}, {"noisy", 2}, {"crackl", 2}, {"fuzz", 2}, {"sizzl", 2},
                            {"white noise", 3}, {"tape", 1}, {"vinyl", 1}, {"background", 1}, {"radio", 1}}},
         {Symptom::Clicks, {{"click", 3}, {"pop", 3}, {"tick", 2}, {"glitch", 2}, {"snap", 1}, {"skip", 1}, {"stutter", 1},
@@ -314,10 +315,17 @@ std::vector<Hypothesis> hypothesesFor(Symptom s) {
                             "A flipped or delayed channel makes the stereo image hollow, lopsided or phasey, and can thin the bass."};
     const Hypothesis soft{"soft-saturation", "soft saturation / harmonic distortion", "",
                           "Rounded (soft) clipping and added harmonics: no CounterWave engine measures this yet."};
-    const Hypothesis reverb{"reverb", "too much reverb / room", "", "Excess reverb makes a voice sound distant; no CounterWave engine measures or removes reverb yet."};
+    const Hypothesis reverb{"reverb", "too much reverb / room", "dereverb",
+                            "Excess diffuse reverb makes a voice sound distant and washed out. SPACE RECLAIM (module 14) measures it "
+                            "when it is switched on; reverb in a mix is usually intended, so it is off by default."};
+    const Hypothesis comb{"comb", "comb filtering (a fixed short echo inside a channel)", "comb",
+                          "A copy of the sound delayed by under 12 ms cuts regular notches into the spectrum: hollow, phasey, metallic."};
+    const Hypothesis smear{"smear", "smeared attacks (pre-echo before hits)", "transient",
+                           "Energy that swells in before a drum hit blurs the attack, so the mix sounds soft and washed. TRANSIENT FORGE "
+                           "(module 15) measures it when it is switched on."};
     switch (s) {
-    case Symptom::Metallic: return {haze, warble, tones, fizz, stereo};
-    case Symptom::Underwater: return {band, haze, warble, stereo, reverb};
+    case Symptom::Metallic: return {haze, warble, tones, fizz, stereo, comb};
+    case Symptom::Underwater: return {band, haze, warble, stereo, reverb, smear};
     case Symptom::Static: return {noise, crackle, fizz, clicks};
     case Symptom::Clicks: return {clicks, crackle, pulses, clip};
     case Symptom::ArtificialCymbals: return {fizz, sib, haze, band};
@@ -325,10 +333,10 @@ std::vector<Hypothesis> hypothesesFor(Symptom s) {
     case Symptom::LostAir: return {band, sib};
     case Symptom::UnnaturalVoice: return {warble, haze, sib, tones};
     case Symptom::DistortedBass: return {clip, pulses, stereo, soft};
-    case Symptom::StrangeStereo: return {stereo, haze};
+    case Symptom::StrangeStereo: return {stereo, comb, haze};
     case Symptom::HumBuzz: return {hum, tones, noise};
     case Symptom::Distortion: return {clip, crackle, fizz, soft};
-    case Symptom::Unknown: return {clip, clicks, crackle, pulses, hum, noise, fizz, haze, warble, stereo, band};
+    case Symptom::Unknown: return {clip, clicks, crackle, pulses, hum, noise, fizz, haze, warble, stereo, comb, band, reverb, smear};
     }
     return {};
 }
@@ -348,9 +356,23 @@ const std::vector<SlotValidation>& validationTable() {
         {"warble", "not validated", "not in the phase S suite; its real-song flags are unconfirmed by ear"},
         {"stereo", "not validated", "not in the phase S suite"},
         {"air", "not validated", "generative: synthesises a new top band"},
+        {"comb", "not validated", "not in the phase S suite; lab: planted combs of 0.8-9 ms found within 1 sample and undone (error -9..-14 dB "
+                                   "before, -29..-52 dB after); never offered on clean lab material or the tested Suno songs"},
+        {"dereverb", "not validated", "not in the phase S suite; off unless switched on; lab late-reverb error -1.85 -> -3.66 dB, dry mix kept; "
+                                       "not yet judged by ear"},
+        {"transient", "not validated", "not in the phase S suite; off unless switched on; lab found 17-19 of 30 smeared hits, smear -1.8 to "
+                                        "-2.6 dB, attacks untouched; not yet judged by ear"},
+        {"glue", "not validated (finish)", "a finish, not a repair, so it has no clean original to score against; every control measured "
+                                            "against its published dial; loudness matched, peak-safe"},
         {"continuum", "restricted", "whole chain: changed a clean lab mix at -35 dB"},
     };
     return t;
+}
+
+ValidationTier tierOf(const std::string& status) noexcept {
+    if (status.rfind("validated", 0) == 0) return ValidationTier::Validated;
+    if (status.rfind("restricted", 0) == 0) return ValidationTier::Restricted;
+    return ValidationTier::NotValidated;
 }
 
 SlotValidation validationOf(const std::string& slot) {
@@ -382,6 +404,11 @@ Diagnosis diagnose(const std::string& description, const continuum::Plan& plan, 
             } else if (const auto* a = actionOf(plan, h.slot); a == nullptr) {
                 f.verdict = Verdict::CannotCheck;
                 f.evidence = "the scan has no result for " + h.slot;
+            } else if (a->abstainReason.rfind("off unless you switch it on", 0) == 0) {
+                // opt-in modules (Space Reclaim, Transient Forge) are not scanned unless switched on: never report
+                // "not found" for something that was not measured
+                f.verdict = Verdict::CannotCheck;
+                f.evidence = "not measured: " + a->name + " is " + a->abstainReason + ". Switch it on and ANALYZE again to check";
             } else {
                 const Measured m = measure(*a, plan.sampleRate, h.id);
                 f.verdict = m.verdict;
@@ -440,7 +467,7 @@ Diagnosis diagnose(const std::string& description, const continuum::Plan& plan, 
                                   "hear it, it may be in the music itself or outside what CounterWave can measure.";
     } else {
         bool anyValidated = false;
-        for (const auto& s : d.proposedSlots) anyValidated |= validationOf(s).status.rfind("validated", 0) == 0;
+        for (const auto& s : d.proposedSlots) anyValidated |= tierOf(validationOf(s).status) == ValidationTier::Validated;
         d.confidence = std::string(anyValidated ? "Medium to high" : "Medium") + ": " + std::to_string(found) +
                        " likely cause(s) measured" + (confN ? ", mean detector confidence " + fmt("%.2f", confAcc / static_cast<double>(confN)) : std::string()) +
                        ". Detector confidences are rules of thumb, not calibrated probabilities." +

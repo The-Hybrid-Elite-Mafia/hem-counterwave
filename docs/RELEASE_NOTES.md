@@ -1,5 +1,50 @@
 # HEM CounterWave release notes
 
+## 1.3.1 — Wiring and engine audit
+
+* **COMPETITION LAB runs in the program.** The tab used to show a fixed table and send you to a command prompt. It
+  now runs the real competition (quick: seconds; full: about 10 minutes, can be stopped), shows every method's
+  measured scores and the verdict, and saves the same report and CSV files as `counterwave_cli compete`.
+* **Validation table covers all 15 engines.** Space Reclaim, Transient Forge, Comb Guard and Glue Bus were missing.
+  Engines that passed the held-out validation (declip, denoise) now show green; they showed grey before because the
+  colour check only matched the exact word "validated".
+* **No more silent no-ops.** Switching on 14 SPACE RECLAIM, 15 TRANSIENT FORGE or 26 GLUE BUS (or allowing generative
+  for 06) after ANALYZE used to let RESTORE run without them and say nothing. RESTORE now asks you to analyze again.
+* **Diagnostic assistant.** "Too much reverb" is now checked by Space Reclaim (it used to say no engine could measure
+  reverb), "hollow / phasey" by Comb Guard and "smeared, washed" by Transient Forge. When a module is off it says
+  "not measured, switch it on", never "not found".
+* **Honest stage reports.** Every Continuum stage now says how much of the engine's proposed change the Musical DNA
+  and correction-budget checks left in.
+* **The safety checks no longer cancel real repairs.** They compared every stage with the song as it came in, so a
+  perfect hum or hiss repair looked like damage (hum kept 1%, hiss rejected). Now each repair gets credit for the
+  defect it measured (the clicks, clipped runs, thumps and crackles it found, its hum lines, the steady hiss floor,
+  the diffuse reverb cells, or a whole-song polarity / comb undo) and only what it changes outside that is judged.
+  A stage the checks reject is skipped and the later stages still run (it used to stop the chain). Multi-defect test
+  song: +13.5 dB closer to the clean original through Continuum and AUTO RESTORE; a 6 dB top-end cut and flattened
+  drum attacks on clean music are still rejected.
+* **QA harness (`counterwave_qa_harness`).** A reusable test bench (engine-agnostic core, CounterWave adapters) that
+  puts every engine through 7 gates at 44.1 / 48 / 88.2 / 96 kHz in 32-bit float: meter self-check, wiring, real
+  work (bit-exact bypass and 0%, monotonic strength, loudness-matched defect reduction, clean material left alone),
+  sample-rate and block-size invariance, real-time safety and faults (NaN, Inf, +100 dBFS, denormals, zero heap
+  allocations in the playback callback), the chain guards, and determinism. Every measurement is recomputed
+  independently in float64 with NumPy/SciPy. Runs in CI on Windows and Linux, under ASan+UBSan and under TSan; each
+  run uploads `qa_report.json` / `qa_report.md`. Guide: `tests/qa_harness/README.md`.
+* **Bugs the harness found, fixed:** one NaN / Inf sample spread over the whole song (Glue Bus, Hum Null) or hung the
+  clean chain; one +100 dBFS spike raised a Glue Bus song by 17 dB; a partial stereo fix in Continuum cancelled the
+  polarity / delay repair; Hum Null took a looped kick's comb for hum and missed hum under a bass line; the noise
+  floor took a held sung note for hiss (-12 dB) and never confirmed hiss on clips under 8 s; declip went blind when
+  a few clicks were louder than the clipping, and "repaired" 6000 peaks of an unclipped test tone; Hum Null fitted
+  -150 dB rounding lines of a test tone (adding -104 dB of new content); Pop Surge made pulses worse at 88.2 / 96 kHz
+  and smeared the voice under them; Harmonic Integrity missed G3 voices and drifted out of time; the Gentle chain
+  failed on files under 4096 frames and stem sessions at 0% were not bit-exact; playback passed NaN to the device and
+  a new song played from the old position; Musical DNA read a tempo into a held note's vibrato; Hum Null took the
+  lines of a sample-exact loop for steady tones.
+* **New tests.** Every engine (14 plus the Glue Bus finish) is checked on 48 kHz 32-bit float stereo test material:
+  bypass and 0% are bit-identical, strength 25-100% changes more each step with no NaN, Inf or added DC, and the
+  planted defect really goes down. The playback callback is measured to make zero heap allocations.
+* Quick Clean screen header no longer says "PHASE U"; `docs/STATUS.md` brought up to date.
+
+
 ## 1.3.0 — Comb Guard, Glue Bus
 
 * **19 COMB GUARD** (`comb`, rack slot of CODEC RECOVERY): finds a fixed comb filter inside a channel (the song plus

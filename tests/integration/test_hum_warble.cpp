@@ -148,6 +148,28 @@ TEST(hum_abstains_on_clean_music) {
         }
 }
 
+TEST(hum_leaves_rounding_lines_of_a_test_tone_alone) {
+    // v1.3.1 (QA harness): a 19 + 20 kHz twin tone stored as 32-bit float has perfectly steady rounding lines every
+    // 1 kHz near -150 dBFS. They were offered as steady tones and fitting them added -104 dB of new content.
+    AudioBuffer tt(1, static_cast<std::size_t>(kFs * 3), kFs);
+    for (std::size_t i = 0; i < tt.frames(); ++i) {
+        const double t = static_cast<double>(i) / kFs;
+        tt.channel(0)[i] = static_cast<double>(static_cast<float>(0.25 * (std::sin(2.0 * 3.141592653589793 * 19000.0 * t) + std::sin(2.0 * 3.141592653589793 * 20000.0 * t))));
+    }
+    hum::HumEngine e;
+    (void)e.configure(kFs, 1);
+    const auto d = e.detect(tt);
+    std::size_t repairable = 0, rounding = 0;
+    for (const auto& ev : d.events) {
+        if (ev.kind != "hum" && ev.kind != "steady-tone") continue;
+        ++repairable; // the two real tones are steady tones by design (a whine); nothing else may be offered
+        rounding += (std::fabs(ev.peakScore - 19000.0) > 1.0 && std::fabs(ev.peakScore - 20000.0) > 1.0) ? 1 : 0;
+        INFO("  offered: %s at %.2f Hz", ev.kind.c_str(), ev.peakScore);
+    }
+    INFO("twin tone: %zu events, %zu offered for repair, %zu of them rounding lines", d.events.size(), repairable, rounding);
+    CHECK(rounding == 0);
+}
+
 TEST(hum_removal_leaves_music_alone) {
     // Subtracting hum frequencies from clean music (no hum present) must barely change it.
     const auto cfg = hum::configForRate(kFs);

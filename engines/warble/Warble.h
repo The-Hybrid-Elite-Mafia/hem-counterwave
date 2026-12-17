@@ -7,7 +7,7 @@
 // each partial on its own. So the detector never looks at how much a note moves; it looks at how differently its
 // harmonics move.
 //
-// Detection: 2048-point STFT (hop 128 at 44.1/48 kHz), peaks 10 dB over the +-10-bin median and within 40 dB of the
+// Detection: 2048-point STFT (hop 128 at 44.1/48 kHz), peaks 20 dB over the +-5-bin median and within 40 dB of the
 // frame's strongest peak, frequency from the phase advance between frames (phase-vocoder instantaneous frequency),
 // peaks linked into partial tracks (nearest within 0.6 bin, at least 0.25 s long). Pairs of simultaneous tracks whose
 // frequency ratio is an integer n = 2..8 (within 1%) are taken as harmonics of one note; their cents difference
@@ -19,8 +19,10 @@
 // magnitude and instantaneous frequency smoothed over +-8 frames (about 43 ms; vibrato at 5 Hz passes almost
 // untouched) and identity phase locking around the peaks. Onset frames are not smoothed. Segments are crossfaded in
 // and out over 20 ms. With strength 0 the resynthesis reproduces the input exactly (verified). Outside the approved
-// segments the output is the input, bit for bit. Limit: the resynthesised phase drifts from the original during a
-// segment, so the 20 ms crossfade at its end can comb briefly; the repair is not a waveform-exact restoration.
+// segments the output is the input, bit for bit. v1.3.1: the output phase is the original phase plus the integrated
+// frequency correction, leaking back to the original with a 50 ms time constant, so the repair stays time-aligned
+// with the input over long segments (it used to random-walk away from it). It is still not a waveform-exact
+// restoration: inside a segment the phase moves by up to the removed jitter.
 #include "core/engine/Engine.h"
 
 #include <cstddef>
@@ -32,7 +34,11 @@ struct WarbleConfig {
     std::size_t fftSize = 2048;
     std::size_t hop = 128;
     double peakProminenceDb = 20.0;
-    std::size_t prominenceHalfWidth = 10;
+    // v1.3.1: was 10. A +-10-bin window around a harmonic of a note below ~250 Hz holds 2-3 neighbouring
+    // harmonics whose main lobes fill over half of it, so the median sat on a lobe skirt only ~22 dB down and any
+    // jitter dropped a G3 voice out of tracking (the engine could not see warble on it at all). +-5 bins reaches the
+    // valleys between harmonics down to ~170 Hz (F3); lower notes need a longer FFT (documented limit).
+    std::size_t prominenceHalfWidth = 5;
     double peakFloorDb = -50.0;  // re the strongest peak of the frame
     double linkBins = 0.6;
     double minTrackSec = 0.25;

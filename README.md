@@ -1,12 +1,12 @@
 # HEM CounterWave — Omega Continuum
-**Hybrid Elite Mafia Audio Sciences** · version 1.3.0 (phases A-Y: engines, Continuum, validation, diagnosis, studio workspace, benchmark, listening lab, installer)
+**Hybrid Elite Mafia Audio Sciences** · version 1.3.1 (phases A-Y: engines, Continuum, validation, diagnosis, studio workspace, benchmark, listening lab, installer)
 
 A standalone C++23 audio restoration lab for AI-generated music: the engine core, a command-line tool and
 **HEM CounterWave Studio**, the desktop window.
 
 ## Install (Windows)
-Run `HEM_CounterWave_1.3.0_Setup_x64.exe` (per-user, no administrator rights; Start menu, optional desktop shortcut
-and "Open with" for WAV / FLAC / MP3), or unzip the portable `HEM_CounterWave_1.3.0_windows_x64.zip`. Full guide:
+Run `HEM_CounterWave_1.3.1_Setup_x64.exe` (per-user, no administrator rights; Start menu, optional desktop shortcut
+and "Open with" for WAV / FLAC / MP3), or unzip the portable `HEM_CounterWave_1.3.1_windows_x64.zip`. Full guide:
 [docs/USER_MANUAL.md](docs/USER_MANUAL.md). Release notes: [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md).
 
 ## HEM CounterWave Studio (Windows: `HEM_CounterWave_Studio.exe`)
@@ -23,6 +23,10 @@ The window opens on the **restoration workspace** (Steven's target layout). Noth
    **S** on a rack module plays only what that module changed. **UNDO / REDO** step through the last 3 restores.
 5. **VALIDATE** measures the restored song against the original; **EXPORT** writes `<song>_RESTORED.wav`,
    `_DIFFERENCE.wav` and the reports next to the song. The original is never changed. Nothing goes online.
+
+**COMPETITION LAB** tab: runs the algorithm competition in the program (quick run in seconds, full run about 10
+minutes), shows each method's measured scores and the verdict, saves the report next to the song, and lists the
+validation status of all 15 engines.
 
 **LISTENING LAB** tab: a blind test the program runs for you. Pick ABX (can I hear a difference?), PREFERENCE (which
 sounds better?) or MUSHRA (rate versions 0-100 against the original, with a hidden reference and a dull 3.5 kHz
@@ -61,6 +65,11 @@ AI Rebuild live there too.
   In the Studio: open a stem folder and switch **AI REBUILD** on. A stem the AI wipes out is caught and gets the normal
   cleaning instead. See `reports/phase_M2_ai_rebuild.md` (models trained on non-commercial data: check before selling).
 - **Ground-truth lab** that makes clean test music, injects known clicks, and scores the repair against the clean original.
+- **QA harness** (`counterwave_qa_harness`, `tests/qa_harness/`): a reusable test bench that puts every engine and the
+  playback path through 7 gates (meter self-check, wiring, real work, 44.1-96 kHz and block-size invariance, real-time
+  safety and NaN / Inf / +100 dBFS faults, the chain guards, determinism) in 32-bit float, writes `qa_report.json` /
+  `qa_report.md`, and has every number recomputed independently in float64 by `reference_python/verify_reference.py
+  --qa-dump`. The core knows nothing about CounterWave, so other projects can plug in their own adapters.
 - **CounterWave Core** (`clean ... --ledger folder`): records what every cleaning stage changed as its own audio file,
   proves the stages add up exactly to the total change, flags stages that undo or repeat each other's work, and can
   reject a stage or a whole class of change (`--reject 2`, `--reject-class D`). Output unchanged. See
@@ -76,7 +85,7 @@ AI Rebuild live there too.
   song and a restoration plan is written with full-song corruption, protection and confidence maps; nothing changes
   until actions are approved. Approved engines then run one at a time on the current audio, correct only where their
   defects are (smooth strength curve), and the result is checked against the original's Musical DNA after every
-  stage (restored where it hurts, backed off, or rejected, and then Continuum stops). See `reports/phase_Q_continuum.md`.
+  stage (restored where it hurts, backed off, or rejected and skipped while the later stages still run). See `reports/phase_Q_continuum.md`.
 - **Correction budget** (`counterwave_cli budget original.wav processed.wav`, on by default in `continuum`): measures how
   much of each kind of change a processed song has spent against the untouched original (largely replaced samples,
   longest repair, every 1/3-octave band, every 4 s phrase, top end, low/mid/high balance, harmonic and non-harmonic
@@ -149,6 +158,8 @@ results go into a `<song>_CONTINUUM` folder next to the original.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
+build/counterwave_qa_harness --report-dir qa_report --dump qa_report/crosscheck
+python3 reference_python/verify_reference.py --qa-dump qa_report/crosscheck
 ```
 Needs CMake 3.25+, a C++23 compiler (GCC 13, Clang 18, or MSVC 17.8+), and optionally Python 3 with NumPy + SciPy
 for the independent reference test. No other dependencies.

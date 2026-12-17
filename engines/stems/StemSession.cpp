@@ -340,6 +340,18 @@ std::expected<SessionResult, std::string> runStemSession(std::vector<StemInput>&
                     stems[i].audio = AudioBuffer();
                     continue;
                 }
+                if (s.strength <= 0.0) {
+                    // v1.3.1: strength 0 is an exact bypass, as in the single-file chain (the cleanup stages used to
+                    // run at strength 0 and still change the stem by float rounding)
+                    clean::ChainReport rep;
+                    rep.preset = s.presetName;
+                    rep.requestedStrength = s.strength;
+                    rep.masteringBypassed = true;
+                    rep.outputPeakDbfs = res.stems[i].peakDbfs;
+                    rep.notes.push_back("Strength 0: output is bit-identical to the stem.");
+                    deliver(i, stems[i].audio, std::move(rep));
+                    continue;
+                }
                 AudioBuffer out;
                 auto rep = clean::runCleanupStages(stems[i].audio, s, out, true);
                 if (o.guard) {

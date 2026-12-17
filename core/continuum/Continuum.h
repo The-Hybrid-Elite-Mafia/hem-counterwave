@@ -102,6 +102,7 @@ struct StageOutcome {
     std::string id, name, status; // "kept", "kept, protected regions restored", "backed off to 50%", "rejected", ...
     std::size_t eventsAtRun = 0;   // actionable events found when re-detected on the current audio
     double weightScale = 1.0;      // back-off factor applied to the trajectory
+    double keptShare = 1.0;        // share of the engine's proposed change left after the guards, by level (RMS ratio; 1 = all of it)
     bool masked = false;
     double changeDbReSong = -400.0;
     std::vector<float> frameWeight; // trajectory used, per analysis frame (max over the frame)
@@ -109,6 +110,7 @@ struct StageOutcome {
     bool judged = false;
     budget::StageReport budget;     // cumulative correction budget after this stage (when the budget is on)
     bool budgetJudged = false;
+    double footprintShare = 0.0;    // share of the kept change inside the defect the engine found (credited, see Result)
 };
 
 struct Result {
@@ -120,8 +122,12 @@ struct Result {
     budget::Report finalBudget;               // whole chain against the untouched original (when the budget is on)
     bool budgetOn = false;
     std::vector<budget::OverlapFinding> overlaps; // stages that re-worked the same time-frequency information
-    bool stopped = false;
-    std::string stopReason;
+    // Stages the guards rejected at every strength, as "<id>: <reason>". A rejected stage is skipped: the song stays
+    // as it was before that stage and every later approved stage still runs and is judged on its own.
+    std::vector<std::string> rejected;
+    // Energy of the repairs' footprint changes, credited to the defects they found (dB re song). The final DNA verdict
+    // and budget judge the restored song with these taken out, i.e. only the collateral changes.
+    double explainedDbReSong = -400.0;
 };
 
 // Runs the approved actions. Fails if nothing is approved or the plan was made for different audio.

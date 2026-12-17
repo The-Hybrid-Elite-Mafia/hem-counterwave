@@ -71,6 +71,10 @@ struct SlotValidation {
 };
 const std::vector<SlotValidation>& validationTable();
 SlotValidation validationOf(const std::string& slot);
+// How a status reads at a glance (the studio's badge colour): every "validated ..." status (also "validated (held-out)")
+// is Validated; "restricted" is Restricted; anything else ("experimental", "not validated", ...) is NotValidated.
+enum class ValidationTier { Validated, Restricted, NotValidated };
+ValidationTier tierOf(const std::string& status) noexcept;
 
 struct Diagnosis {
     std::string description;

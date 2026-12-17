@@ -26,6 +26,73 @@ std::vector<double> halfSine(std::size_t L) {
     return d;
 }
 
+struct TemplateFit {
+    bool ok = false;
+    std::size_t offset = 0, length = 0;
+    double amplitude = 0.0;
+    double originalPower = 0.0;   // whitened power per sample over the pulse window as it is
+    double residualPower = 0.0;   // whitened residual power per sample over the pulse window after subtraction
+    double innovationPower = 0.0; // AR prediction-error power of the clean context
+};
+
+// Least-squares fit of one half-sine bump inside x[start, start+len) in the AR-whitened domain. The AR model comes
+// from up to ctx clean samples on each side (other events masked out). Every bump length 3..len and every offset is
+// tried; the fit with the largest whitened energy reduction wins.
+TemplateFit fitPulseTemplate(const std::vector<double>& x, const std::vector<unsigned char>& mask, std::size_t start,
+                             std::size_t len, std::size_t p, std::size_t ctx) {
+    TemplateFit r;
+    const std::size_t N = x.size();
+    if (len < 3 || start < p + 8 || start + len + p + 8 > N) return r;
+    const std::size_t l0 = start > ctx ? start - ctx : 0, r1 = std::min(N, start + len + ctx);
+    auto cleanRun = [&](std::size_t a, std::size_t b) {
+        std::size_t s = a;
+        for (std::size_t k = a; k < b; ++k) if (mask[k]) s = k + 1;
+        return s;
+    };
+    const std::size_t ls = cleanRun(l0, start);
+    std::size_t re = start + len;
+    while (re < r1 && !mask[re]) ++re;
+    std::vector<std::span<const double>> segs;
+    if (start - ls > 2 * p) segs.emplace_back(x.data() + ls, start - ls);
+    if (re - (start + len) > 2 * p) segs.emplace_back(x.data() + start + len, re - (start + len));
+    if (segs.empty()) return r;
+    const auto model = ar::burg(segs, p);
+    if (!model.ok || !(model.predictionErrorPower > 0.0)) return r;
+    // whitened window: the pulse span plus p samples after it (the filter's memory)
+    const std::size_t w0 = start - p, w1 = start + len + p;
+    std::vector<double> e(w1 - w0, 0.0);
+    for (std::size_t n = p; n < e.size(); ++n) {
+        double acc = 0.0;
+        for (std::size_t k = 0; k <= p; ++k) acc += model.a[k] * x[w0 + n - k];
+        e[n] = acc;
+    }
+    double eTot = 0.0;
+    for (std::size_t n = p; n < e.size(); ++n) eTot += e[n] * e[n];
+    double bestRed = 0.0;
+    for (std::size_t L = 3; L <= len; ++L) {
+        const auto d = halfSine(L);
+        std::vector<double> h(L + p, 0.0);
+        for (std::size_t k = 0; k <= p; ++k)
+            for (std::size_t j = 0; j < L; ++j) h[k + j] += model.a[k] * d[j];
+        double hn2 = 0.0;
+        for (double v : h) hn2 += v * v;
+        if (!(hn2 > 0.0)) continue;
+        for (std::size_t off = 0; off + L <= len; ++off) {
+            double acc = 0.0;
+            for (std::size_t k = 0; k < h.size(); ++k) acc += e[p + off + k] * h[k];
+            const double red = acc * acc / hn2;
+            if (red > bestRed) { bestRed = red; r.offset = off; r.length = L; r.amplitude = acc / hn2; }
+        }
+    }
+    if (r.length == 0) return r;
+    const double nW = static_cast<double>(e.size() - p);
+    r.originalPower = eTot / nW;
+    r.residualPower = std::max(0.0, eTot - bestRed) / nW;
+    r.innovationPower = model.predictionErrorPower;
+    r.ok = std::isfinite(r.amplitude) && std::isfinite(r.residualPower);
+    return r;
+}
+
 double robustSigma(const std::vector<double>& e, std::size_t from, std::size_t to) {
     std::vector<double> m;
     for (std::size_t i = from; i < to; ++i) m.push_back(std::fabs(e[i]));
@@ -313,7 +380,9 @@ PulseConfig DethumpEngine::config() const {
     return c;
 }
 
-DetectionResult DethumpEngine::detect(const AudioBuffer& in) const {
+DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.dethump";
     const auto cfg = config();
@@ -351,14 +420,21 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                                  AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     out = in;
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;
     if (bypassed_ || w == 0.0) { rep.notes.push_back("bypassed: output is bit-identical to input"); return rep; }
-    const std::size_t p = static_cast<std::size_t>(params_.at("ar_order"));
+    // v1.3.1: the AR order is set for 44.1/48 kHz; at higher rates the same musical span (a pitch period) holds
+    // proportionally more samples, so the repair model scales with the rate (32 at 48 kHz -> 64 at 96 kHz). With
+    // a fixed order, LSAR fills at 88.2/96 kHz made the pulses worse (harness Gate 3).
+    const std::size_t p = static_cast<std::size_t>(std::lround(params_.at("ar_order") * std::max(1.0, sampleRate_ / 48000.0)));
     const std::size_t ctx = std::max<std::size_t>(4 * p, toSamples(Milliseconds{params_.at("context_ms")}, Hertz{sampleRate_}));
+    constexpr double cfg_templateFitK = 3.0; // residual power allowed over the context innovation power
+    std::uint64_t templateRepairs = 0;
     for (int c = 0; c < in.channels(); ++c) {
         const auto& x = in.channel(c);
         std::vector<unsigned char> mask(x.size(), 0);
@@ -373,23 +449,63 @@ std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuff
             req.length = e.length;
             req.arOrder = p;
             req.contextSamples = ctx;
-            auto g = declick::reconstructGap(x, mask, req, declick::Method::Lsar);
-            if (!g.ok) { ++rep.eventsSkipped; rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": " + g.failureReason); continue; }
+            // v1.3.1: first try to explain the pulse as the engine's own model, a half-sine bump added to the music.
+            // Fit it by whitened least squares (AR model from the clean context on both sides) and subtract it; that
+            // keeps the music under the pulse instead of guessing it. Only when the bump does not explain the pulse
+            // (whitened residual well above the context's innovation level) is the span filled by LSAR.
+            std::vector<double> fill;
+            bool usedTemplate = false;
+            const TemplateFit tf = fitPulseTemplate(x, mask, e.start, e.length, p, ctx);
+            if (tf.ok && tf.originalPower <= cfg_templateFitK * tf.innovationPower) {
+                // the span is as predictable as the music around it: there is no pulse here to remove
+                ++rep.eventsSkipped;
+                rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": no energy above the music's own prediction error");
+                continue;
+            }
+            std::vector<double> tmpl;
+            if (tf.ok) {
+                tmpl.assign(x.begin() + static_cast<std::ptrdiff_t>(e.start), x.begin() + static_cast<std::ptrdiff_t>(e.start + e.length));
+                const auto d = halfSine(tf.length);
+                for (std::size_t j = 0; j < tf.length; ++j) tmpl[tf.offset + j] -= tf.amplitude * d[j];
+            }
+            // The subtraction only ever removes the fitted bump, so it is preferred whenever the bump explains most
+            // of the pulse (whitened residual at least 3 dB under the span's whitened energy, or down at the music's
+            // innovation level). LSAR invents the whole span; it is used only when the pulse is not bump-shaped.
+            // (Whitened energy cannot rank LSAR against the subtraction: on very tonal music the AR whitening hides
+            // a wrong fill made of the song's own partials, which is how LSAR made some pulses far worse.)
+            if (tf.ok && (tf.residualPower <= cfg_templateFitK * tf.innovationPower || tf.residualPower <= 0.5 * tf.originalPower)) {
+                fill = std::move(tmpl);
+                usedTemplate = true;
+            } else if (tf.ok && tf.originalPower < 100.0 * tf.innovationPower) {
+                // not bump-shaped AND only weakly above the music's own prediction error (< 20 dB): too little
+                // evidence to let LSAR invent the whole span; left alone
+                ++rep.eventsSkipped;
+                rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": weak and not pulse-shaped");
+                continue;
+            } else {
+                auto g = declick::reconstructGap(x, mask, req, declick::Method::Lsar);
+                if (!g.ok) { ++rep.eventsSkipped; rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": " + g.failureReason); continue; }
+                fill = std::move(g.estimate);
+            }
             // Plausibility: the estimate must stay within the level of the surrounding music. Long gaps in bright,
             // unpredictable passages can make LSAR overshoot; then the pulse is left alone rather than made worse.
             double around = 0.0, est = 0.0;
             const std::size_t lo = e.start > e.length ? e.start - e.length : 0, hi = std::min(x.size(), e.start + 2 * e.length);
             for (std::size_t k = lo; k < hi; ++k) if (k < e.start || k >= e.start + e.length) around = std::max(around, std::fabs(x[k]));
-            for (double v : g.estimate) est = std::max(est, std::fabs(v));
+            for (double v : fill) est = std::max(est, std::fabs(v));
             if (!(est <= 1.5 * around + 1e-6)) { ++rep.eventsSkipped; rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": estimate implausible"); continue; }
             for (std::size_t k = 0; k < e.length; ++k) {
-                const double v = x[e.start + k] + w * (g.estimate[k] - x[e.start + k]);
+                const double v = x[e.start + k] + w * (fill[k] - x[e.start + k]);
                 if (v != y[e.start + k]) { y[e.start + k] = v; ++rep.samplesModified; }
             }
+            if (usedTemplate) ++templateRepairs;
             rep.samplesEstimated += e.length;
             ++rep.eventsRepaired;
         }
     }
+    if (rep.eventsRepaired > 0)
+        rep.notes.push_back(std::to_string(templateRepairs) + " of " + std::to_string(rep.eventsRepaired) +
+                            " pulses removed by subtracting the fitted pulse shape (music underneath kept); the rest filled by LSAR");
     return rep;
 }
 

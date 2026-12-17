@@ -1,6 +1,7 @@
 #include "engines/glue/GlueBus.h"
 
 #include "core/budget/CorrectionBudget.h"
+#include "core/validation/Validation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -443,26 +444,52 @@ AudioBuffer compress(const AudioBuffer& in, const GlueSettings& s, GlueStats* st
         // would push them over the input's own peak on an already-loud master; with peak_catch on, a look-ahead
         // peak catcher (1.5 ms, release 80 ms, linked) holds them at the ceiling. Without it the make-up stops at
         // the ceiling and the song comes out quieter (reported).
-        const double ceiling = std::min(-0.1, st.inPeakDb);
+        // v1.3.1 (QA harness): the ceiling is a TRUE peak ceiling (4x oversampled, BS.1770): the input's true peak,
+        // at most -0.1 dBTP. Catching sample peaks alone let inter-sample peaks rise above the input's. And the
+        // loudness target ignores overs: samples beyond the ceiling (a +100 dBFS fault burst in a float file) are
+        // counted at the ceiling, so one spike cannot make the whole song louder.
+        const double inTp = validation::truePeakDbtp(in);
+        const double ceiling = std::min(-0.1, inTp);
+        double target = st.inLufs;
+        if (st.inPeakDb > ceiling) {
+            AudioBuffer capped = in;
+            const double lim = std::pow(10.0, ceiling / 20.0);
+            for (int c = 0; c < capped.channels(); ++c)
+                for (auto& v : capped.channel(c)) v = std::clamp(v, -lim, lim);
+            const double t = budget::integratedLoudness(capped);
+            if (std::isfinite(t) && st.inLufs - t > 1.0) target = t; // only when the overs move the reading by more than 1 LU
+        }
         const AudioBuffer comp = out;
-        double corr = 0.0;
-        for (int it = 0; it < 4; ++it) {
+        double corr = 0.0, sampleCeiling = ceiling;
+        for (int it = 0; it < 8; ++it) {
             const double g = std::pow(10.0, corr / 20.0);
             out = comp;
             for (int c = 0; c < out.channels(); ++c)
                 for (auto& v : out.channel(c)) v *= g;
-            if (s.peakCatch) st.caughtDb = catchPeaks(out, ceiling);
-            else if (peakDb(out) > ceiling) {
-                const double k = std::pow(10.0, (ceiling - peakDb(out)) / 20.0);
+            if (s.peakCatch) st.caughtDb = catchPeaks(out, sampleCeiling);
+            else if (peakDb(out) > sampleCeiling) {
+                const double k = std::pow(10.0, (sampleCeiling - peakDb(out)) / 20.0);
                 for (int c = 0; c < out.channels(); ++c)
                     for (auto& v : out.channel(c)) v *= k;
             }
+            // inter-sample overs: catch the sample peaks lower by the measured excess on the next pass
+            const double tp = validation::truePeakDbtp(out);
+            const bool overTp = tp > ceiling + 0.005;
+            if (overTp) sampleCeiling -= tp - ceiling + 0.01;
             const double outL = budget::integratedLoudness(out);
-            if (!std::isfinite(outL) || !std::isfinite(st.inLufs)) break;
-            const double err = st.inLufs - outL;
-            if (std::fabs(err) < 0.02) break;
-            corr += err;
-            if (!s.peakCatch && err > 0.0 && peakDb(out) >= ceiling - 1e-9) break; // cannot get louder without catching
+            if (!std::isfinite(outL) || !std::isfinite(target)) break;
+            const double err = target - outL;
+            if (std::fabs(err) < 0.02 && !overTp) break;
+            corr += err; // the lowered sample ceiling holds the true peak; the gain still tracks the loudness
+            if (!s.peakCatch && err > 0.0 && peakDb(out) >= sampleCeiling - 1e-9 && !overTp) break; // cannot get louder without catching
+        }
+        // never leave an inter-sample over above the ceiling (a last trim, at most the remaining excess)
+        const double tpEnd = validation::truePeakDbtp(out);
+        if (tpEnd > ceiling) {
+            const double k = std::pow(10.0, (ceiling - tpEnd) / 20.0);
+            for (int c = 0; c < out.channels(); ++c)
+                for (auto& v : out.channel(c)) v *= k;
+            corr += ceiling - tpEnd;
         }
         st.makeupDb = corr;
     }
@@ -598,7 +625,9 @@ GlueSettings GlueEngine::settings() const {
     return s;
 }
 
-DetectionResult GlueEngine::detect(const AudioBuffer& in) const {
+DetectionResult GlueEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.glue";
     if (in.frames() == 0) return r;
@@ -618,8 +647,10 @@ DetectionResult GlueEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> GlueEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> GlueEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                               AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     out = in;
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;

@@ -49,6 +49,50 @@ TEST(declip_detects_hard_clipping_only) {
     std::vector<double> sub(static_cast<std::size_t>(kFs * 2));
     for (std::size_t i = 0; i < sub.size(); ++i) sub[i] = 0.9 * std::sin(2.0 * 3.141592653589793 * 44.0 * static_cast<double>(i) / kFs);
     CHECK(!declip::analyzeClipping(sub, cfg).clipped());
+    // v1.3.1 (QA harness): a 19 + 20 kHz twin tone at 48 kHz repeats exactly every 48 samples, so its extreme sample
+    // value recurs 3000 times; that is repetition, not clipping (6000 single peaks used to be "repaired")
+    std::vector<double> tt(static_cast<std::size_t>(kFs * 3));
+    for (std::size_t i = 0; i < tt.size(); ++i) {
+        const double t = static_cast<double>(i) / kFs;
+        tt[i] = static_cast<double>(static_cast<float>(0.25 * (std::sin(2.0 * 3.141592653589793 * 19000.0 * t) + std::sin(2.0 * 3.141592653589793 * 20000.0 * t))));
+    }
+    CHECK(!declip::analyzeClipping(tt, cfg).clipped());
+    // ... while the same tone really clipped is still found
+    double ttPeak = 0.0;
+    for (double v : tt) ttPeak = std::max(ttPeak, std::fabs(v));
+    CHECK(declip::analyzeClipping(clipAt(tt, 0.7 * ttPeak), cfg).clipped());
+}
+
+TEST(declip_finds_clipping_hidden_by_louder_clicks) {
+    // v1.3.1 QA harness finding: clicks louder than the clip level used to hide the clipping completely (the rules
+    // only looked at the song's extreme). With 1 or 10 clicks above it, every clipped sample is still found; clean
+    // material with clicks stays unflagged.
+    const auto cfg = declip::configForRate(kFs);
+    for (auto m : {lab::Material::HarmonicVoice, lab::Material::Mix}) {
+        const auto clean = lab::makeClean(m, kFs, 6.0, 93);
+        double peak = 0.0;
+        for (double v : clean) peak = std::max(peak, std::fabs(v));
+        const auto y0 = clipAt(clean, 0.5 * peak);
+        std::size_t truth = 0;
+        for (double v : clean) truth += std::fabs(v) >= 0.5 * peak ? 1 : 0;
+        for (int clicks : {1, 10}) {
+            auto y = y0;
+            auto c = clean;
+            for (int k = 0; k < clicks; ++k) {
+                const std::size_t at = y.size() / 11 * static_cast<std::size_t>(k + 1) / 1 % (y.size() - 4) + 1;
+                const double v = (k % 2 ? -1.0 : 1.0) * 0.9 * peak;
+                y[at] = v;
+                y[at + 1] = -0.6 * v;
+                c[at] = v;
+                c[at + 1] = -0.6 * v;
+            }
+            const auto a = declip::analyzeClipping(y, cfg);
+            INFO("%-15s %2d click(s): %zu clipped samples found (truth about %zu)", name(m), clicks, a.clippedSamples, truth);
+            CHECK(a.clipped());
+            CHECK(a.clippedSamples >= truth * 97 / 100 && a.clippedSamples <= truth + 4);
+            CHECK(!declip::analyzeClipping(c, cfg).clipped());
+        }
+    }
 }
 
 TEST(declip_spade_beats_lsar_baseline) {

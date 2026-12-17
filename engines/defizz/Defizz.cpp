@@ -249,7 +249,9 @@ FizzConfig DefizzEngine::config() const {
     return c;
 }
 
-DetectionResult DefizzEngine::detect(const AudioBuffer& in) const {
+DetectionResult DefizzEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.defizz";
     const auto cfg = config();
@@ -274,8 +276,10 @@ DetectionResult DefizzEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> DefizzEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> DefizzEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                                 AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     out = in;
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(HEMCounterWave VERSION 1.3.0 LANGUAGES CXX)
+project(HEMCounterWave VERSION 1.3.1 LANGUAGES CXX)
 
 # HEM CounterWave — Omega Continuum
 # Phase F/G/H foundation build. No third-party dependencies are required for
@@ -14,10 +14,21 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(CW_ENABLE_SANITIZERS "Build with AddressSanitizer + UBSan (GCC/Clang only)" OFF)
+option(CW_ENABLE_TSAN "Build with ThreadSanitizer (GCC/Clang only; not together with CW_ENABLE_SANITIZERS)" OFF)
 option(CW_ENABLE_AVX2 "Compile with AVX2 code generation" OFF)
+if(CW_ENABLE_SANITIZERS AND CW_ENABLE_TSAN)
+  message(FATAL_ERROR "CW_ENABLE_SANITIZERS and CW_ENABLE_TSAN cannot be combined")
+endif()
 
 # Windows: link the C++ runtime statically so the programs run without installing the Visual C++ Redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# The warning set every first-party target compiles with (the QA harness also treats warnings as errors).
+if(MSVC)
+  set(HEM_WARNINGS /W4 /permissive-)
+else()
+  set(HEM_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion)
+endif()
 
 if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8 /EHsc)
@@ -32,6 +43,10 @@ else()
   if(CW_ENABLE_SANITIZERS)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
+  endif()
+  if(CW_ENABLE_TSAN)
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread)
   endif()
 endif()
 
@@ -209,6 +224,7 @@ if(CW_BUILD_STUDIO)
     apps/studio/RestorationModel.cpp
     apps/studio/SpectrumImage.cpp
     apps/studio/ListeningLabModel.cpp
+    apps/studio/CompetitionLabModel.cpp
   )
   target_link_libraries(cw_studio PUBLIC cw_core cw_miniaudio)
 
@@ -291,6 +307,7 @@ add_executable(counterwave_tests
   tests/integration/test_transient_forge.cpp
   tests/integration/test_glue_bus.cpp
   tests/integration/test_comb_guard.cpp
+  tests/integration/test_engine_matrix.cpp
 )
 target_link_libraries(counterwave_tests PRIVATE cw_core)
 target_compile_definitions(counterwave_tests PRIVATE CW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
@@ -312,8 +329,40 @@ if(CW_BUILD_STUDIO)
     tests/studio/test_restoration_model.cpp
     tests/studio/test_spectrum_image.cpp
     tests/studio/test_listening_lab.cpp
+    tests/studio/test_competition_lab.cpp
+    tests/studio/test_realtime_alloc.cpp
   )
   target_link_libraries(studio_tests PRIVATE cw_studio)
   target_compile_definitions(studio_tests PRIVATE CW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   add_test(NAME studio_model_playback_media COMMAND studio_tests)
+
+  # Mastering-grade QA + DSP verification harness (tests/qa_harness/README.md). The harness core is engine-agnostic;
+  # the CounterWave* files hold the adapters and the two CounterWave-specific gates.
+  add_executable(counterwave_qa_harness
+    tests/qa_harness/AllocCounter.cpp
+    tests/qa_harness/SignalMetrics.cpp
+    tests/qa_harness/QaReport.cpp
+    tests/qa_harness/QaGates.cpp
+    tests/qa_harness/CounterWaveAdapters.cpp
+    tests/qa_harness/CounterWaveGates.cpp
+    tests/qa_harness/CounterWaveQaMain.cpp
+  )
+  target_link_libraries(counterwave_qa_harness PRIVATE cw_studio)
+  target_compile_options(counterwave_qa_harness PRIVATE ${HEM_WARNINGS} $<IF:$<CXX_COMPILER_ID:MSVC>,/WX,-Werror>)
+  target_compile_definitions(counterwave_qa_harness PRIVATE CW_QA_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+  if(CW_ENABLE_SANITIZERS)
+    target_compile_definitions(counterwave_qa_harness PRIVATE QA_SANITIZER_BUILD=1)
+  endif()
+  if(CW_ENABLE_TSAN)
+    target_compile_definitions(counterwave_qa_harness PRIVATE QA_TSAN_BUILD=1)
+  endif()
+  add_test(NAME counterwave_qa_harness
+    COMMAND counterwave_qa_harness --report-dir ${CMAKE_CURRENT_BINARY_DIR}/qa_report --dump ${CMAKE_CURRENT_BINARY_DIR}/qa_report/crosscheck)
+  set_tests_properties(counterwave_qa_harness PROPERTIES TIMEOUT 7200)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME qa_python_float64_cross_check
+      COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/reference_python/verify_reference.py
+              --qa-dump ${CMAKE_CURRENT_BINARY_DIR}/qa_report/crosscheck)
+    set_tests_properties(qa_python_float64_cross_check PROPERTIES DEPENDS counterwave_qa_harness)
+  endif()
 endif()

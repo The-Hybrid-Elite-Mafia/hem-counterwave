@@ -82,7 +82,9 @@ DetectorConfig DeclickEngine::detectorConfig() const {
     return d;
 }
 
-DetectionResult DeclickEngine::detect(const AudioBuffer& in) const {
+DetectionResult DeclickEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.declick";
     const double fs = in.sampleRate() > 0 ? in.sampleRate() : sampleRate_;
@@ -179,8 +181,10 @@ DetectionResult DeclickEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                                  AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     ProcessReport rep;
     out = in; // exact copy: every sample not explicitly repaired stays bit-identical
     const double w = params_.at("strength") / 100.0;

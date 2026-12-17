@@ -1,5 +1,6 @@
 #include "core/continuum/Continuum.h"
 
+#include "core/numerics/StreamingStft.h"
 #include "core/project/Sha256.h"
 #include "engines/air/Air.h"
 #include "engines/clean/AutoChain.h"
@@ -288,6 +289,225 @@ std::vector<float> frameMax(const std::vector<double>& w, std::size_t frames, st
     return f;
 }
 
+// ---- repair footprints (v1.3.1, QA harness gate 5) ----
+// The guards (Musical DNA, correction budget) compare every stage with the ORIGINAL song. That original contains the
+// defect, so a perfect repair moves the song away from it: removing 60 Hz hum changed "intelligibility"/"formant", and
+// the guards cancelled 99% of a correct hum repair. A repair's footprint is where the engine says the defect is, from
+// its own detection: the sample spans of the clicks / crackles / clipped runs / pulses it repairs, the narrow lines of
+// the hum it nulls, the steady floor a denoiser removes (per frequency bin, the change up to 1.5x its median level over
+// time: noise is steady, removed music follows the notes), or (stereo / comb: an exact all-or-nothing undo of a
+// confirmed whole-song fault) its whole change. The change inside the footprint is credited as
+// "explained" by the defect; the guards judge everything else (the collateral change) exactly as before, cumulatively:
+// they see original + all collateral changes so far. Footprints are bounded so they cannot hide gross damage: spans
+// cover at most 50% of the song (each a padded impulse event), at most 64 hum lines of 4 Hz, and a denoiser is
+// credited only the steady part of its change (removed music follows the notes and is judged). The full change's DNA
+// ratio is reported on the stage line.
+struct Footprint {
+    bool whole = false;
+    std::vector<std::pair<std::size_t, std::size_t>> spans; // [start, end), every channel
+    std::vector<std::pair<double, double>> bandsHz;         // narrow lines, all of the song
+    bool stationary = false; // a steady noise floor: the steady part of the change in each frequency bin
+    bool diffuse = false;    // reverb: the change in time-frequency cells where left and right were decorrelated
+    double diffuseLoHz = 0.0;
+    bool any() const { return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty(); }
+};
+
+Footprint footprintFor(const std::string& id, const DetectionResult& approved, std::size_t N, double fs) {
+    Footprint f;
+    if (id == "stereo" || id == "comb") {
+        // exact, all-or-nothing undo of a confirmed whole-song fault (polarity/delay; a feed-forward comb whose delay,
+        // gain, persistence and second rahmonic all match): the whole change is the repair
+        f.whole = !approved.events.empty();
+        return f;
+    }
+    if (id == "hum") {
+        for (const auto& e : approved.events)
+            if (e.peakScore > 0.0) f.bandsHz.push_back({e.peakScore - 2.0, e.peakScore + 2.0});
+        if (f.bandsHz.size() > 64) f.bandsHz.clear(); // lines, not a spectrum: at most 64 x 4 Hz can be credited
+        return f;
+    }
+    if (id == "denoise") {
+        // the denoiser only acts on a confirmed steady hiss floor; what it removes should be that floor
+        f.stationary = !approved.events.empty();
+        return f;
+    }
+    if (id == "dereverb") {
+        // Space Reclaim (opt-in) turns down sound that is decorrelated between left and right above its low cut. The
+        // credited part of its change is weighted per time-frequency cell by how diffuse the input was there
+        // (1 - L/R coherence); change on coherent (dry, centred) sound is left for the guards to judge.
+        f.diffuse = !approved.events.empty();
+        if (const auto* info = infoFor("dereverb")) f.diffuseLoHz = info->loHz;
+        return f;
+    }
+    if (id != "declick" && id != "decrackle" && id != "declip" && id != "dethump") return f;
+    const auto pad = static_cast<std::size_t>(std::ceil(0.00025 * fs)); // 0.25 ms: the repairs stay inside their events
+    std::vector<std::pair<std::size_t, std::size_t>> raw;
+    for (const auto& e : approved.events) {
+        if (e.kind == "protected-transient" || e.kind == "zc-tick" || e.length == 0) continue;
+        raw.push_back({e.start > pad ? e.start - pad : 0, std::min(N, e.start + e.length + pad)});
+    }
+    std::sort(raw.begin(), raw.end());
+    std::size_t total = 0;
+    for (const auto& r : raw) {
+        if (!f.spans.empty() && r.first <= f.spans.back().second) f.spans.back().second = std::max(f.spans.back().second, r.second);
+        else f.spans.push_back(r);
+    }
+    for (const auto& r : f.spans) total += r.second - r.first;
+    if (static_cast<double>(total) > 0.5 * static_cast<double>(N)) f.spans.clear(); // too much of the song to credit
+    return f;
+}
+
+// The part of (after - before) that lies inside the footprint.
+AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after, const Footprint& f, double fs) {
+    AudioBuffer r = after;
+    for (int c = 0; c < r.channels(); ++c) {
+        auto& rc = r.channel(c);
+        const auto& bc = before.channel(c);
+        for (std::size_t i = 0; i < rc.size(); ++i) rc[i] -= bc[i];
+    }
+    if (f.whole) return r;
+    const std::size_t N = r.frames();
+    if (!f.spans.empty()) {
+        // span weight 1 inside, 0.25 ms raised-cosine edges outside
+        std::vector<double> m(N, 0.0);
+        const auto ramp = std::max<std::size_t>(1, static_cast<std::size_t>(std::ceil(0.00025 * fs)));
+        for (const auto& [a, b] : f.spans) {
+            for (std::size_t i = a; i < b; ++i) m[i] = 1.0;
+            for (std::size_t k = 1; k <= ramp; ++k) {
+                const double w = 0.5 * (1.0 + std::cos(std::numbers::pi * static_cast<double>(k) / static_cast<double>(ramp + 1)));
+                if (a >= k) m[a - k] = std::max(m[a - k], w);
+                if (b - 1 + k < N) m[b - 1 + k] = std::max(m[b - 1 + k], w);
+            }
+        }
+        for (int c = 0; c < r.channels(); ++c) {
+            auto& rc = r.channel(c);
+            for (std::size_t i = 0; i < N; ++i) rc[i] *= m[i];
+        }
+        return r;
+    }
+    if (f.stationary) {
+        const std::size_t n = 2048, hop = 512;
+        for (int c = 0; c < r.channels(); ++c) {
+            // pass 1: per-bin median magnitude of the change over time
+            std::vector<std::vector<float>> mags(n / 2 + 1);
+            stft::forEachFrame(r.channel(c), n, hop, [&](std::size_t, const std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k <= n / 2; ++k) mags[k].push_back(static_cast<float>(std::abs(X[k])));
+            });
+            std::vector<double> cap(n / 2 + 1, 0.0);
+            for (std::size_t k = 0; k <= n / 2; ++k) {
+                auto& m = mags[k];
+                if (m.empty()) continue;
+                std::nth_element(m.begin(), m.begin() + static_cast<std::ptrdiff_t>(m.size() / 2), m.end());
+                cap[k] = 1.5 * m[m.size() / 2];
+            }
+            // pass 2: keep the steady part (magnitude capped at 1.5x the median, phase kept)
+            r.channel(c) = stft::transform(r.channel(c), n, hop, [&](std::size_t, std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k <= n / 2; ++k) {
+                    const double a = std::abs(X[k]);
+                    if (a > cap[k]) X[k] *= cap[k] / a;
+                }
+            });
+        }
+        return r;
+    }
+    if (f.diffuse && r.channels() == 2) {
+        const std::size_t n = 2048, hop = 512, bins = n / 2 + 1;
+        const std::size_t frames = stft::frameCount(N, n, hop);
+        const auto win = stft::hannPeriodic(n);
+        const stft::FftPlan plan(n);
+        // pass 1: per-cell L/R coherence of the input from cross- and auto-spectra summed over +-4 frames and +-4 bins (about
+        // +-43 ms at 48 kHz; a ring of 9 frames keeps memory small), quantised to 8 bits for the credit map
+        const std::size_t W = 4, ringN = 2 * W + 1;
+        const auto kLo = static_cast<std::size_t>(std::ceil(f.diffuseLoHz * static_cast<double>(n) / fs));
+        std::vector<std::complex<double>> ringXY(ringN * bins), sumXY(bins), L(n), R(n);
+        std::vector<double> ringXX(ringN * bins, 0.0), ringYY(ringN * bins, 0.0), sumXX(bins, 0.0), sumYY(bins, 0.0);
+        std::vector<unsigned char> credit(frames * bins, 0);
+        auto analyse = [&](std::size_t fr, std::size_t slot) {
+            const std::ptrdiff_t st = static_cast<std::ptrdiff_t>(fr * hop) - static_cast<std::ptrdiff_t>(n - hop);
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::ptrdiff_t j = st + static_cast<std::ptrdiff_t>(i);
+                const bool in = j >= 0 && j < static_cast<std::ptrdiff_t>(N);
+                L[i] = in ? before.channel(0)[static_cast<std::size_t>(j)] * win[i] : 0.0;
+                R[i] = in ? before.channel(1)[static_cast<std::size_t>(j)] * win[i] : 0.0;
+            }
+            plan.forward(L);
+            plan.forward(R);
+            for (std::size_t k = 0; k < bins; ++k) {
+                const std::size_t q = slot * bins + k;
+                sumXY[k] -= ringXY[q];
+                sumXX[k] -= ringXX[q];
+                sumYY[k] -= ringYY[q];
+                ringXY[q] = L[k] * std::conj(R[k]);
+                ringXX[q] = std::norm(L[k]);
+                ringYY[q] = std::norm(R[k]);
+                sumXY[k] += ringXY[q];
+                sumXX[k] += ringXX[q];
+                sumYY[k] += ringYY[q];
+            }
+        };
+        auto clearSlot = [&](std::size_t slot) {
+            for (std::size_t k = 0; k < bins; ++k) {
+                const std::size_t q = slot * bins + k;
+                sumXY[k] -= ringXY[q];
+                sumXX[k] -= ringXX[q];
+                sumYY[k] -= ringYY[q];
+                ringXY[q] = 0.0;
+                ringXX[q] = 0.0;
+                ringYY[q] = 0.0;
+            }
+        };
+        for (std::size_t fr = 0; fr < frames + W; ++fr) {
+            if (fr < frames) analyse(fr, fr % ringN);
+            else clearSlot(fr % ringN);
+            if (fr < W) continue;
+            const std::size_t t = fr - W; // the ring now holds frames t-W .. t+W
+            for (std::size_t k = kLo; k < bins; ++k) {
+                // pooled over +-4 bins as well (as Space Reclaim itself does): 9 x 9 cells keep the estimator's own
+                // floor on purely diffuse sound low (about 0.1), so diffuse cells are credited almost fully
+                std::complex<double> xy = 0.0;
+                double xx = 0.0, yy = 0.0;
+                for (std::size_t j = k >= 4 ? k - 4 : 0; j <= std::min(bins - 1, k + 4); ++j) { xy += sumXY[j]; xx += sumXX[j]; yy += sumYY[j]; }
+                const double den = std::sqrt(std::max(0.0, xx) * std::max(0.0, yy));
+                const double coh = den > 0.0 ? std::min(1.0, std::abs(xy) / den) : 1.0;
+                credit[t * bins + k] = static_cast<unsigned char>(std::lround(255.0 * (1.0 - coh)));
+            }
+        }
+        // pass 2: keep the change in each cell in proportion to how diffuse the input was there
+        for (int c = 0; c < 2; ++c)
+            r.channel(c) = stft::transform(r.channel(c), n, hop, [&](std::size_t fr, std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k < bins; ++k) X[k] *= fr < frames ? static_cast<double>(credit[fr * bins + k]) / 255.0 : 0.0;
+            });
+        return r;
+    }
+    if (!f.bandsHz.empty()) {
+        std::size_t n = 65536;
+        while (n > 4096 && N < 2 * n) n /= 2;
+        const double binHz = fs / static_cast<double>(n);
+        for (int c = 0; c < r.channels(); ++c)
+            r.channel(c) = stft::transform(r.channel(c), n, n / 4, [&](std::size_t, std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k <= n / 2; ++k) {
+                    const double hz = static_cast<double>(k) * binHz;
+                    bool in = false;
+                    for (const auto& [lo, hi] : f.bandsHz) in |= hz >= lo && hz <= hi;
+                    if (!in) X[k] = 0.0;
+                }
+            });
+        return r;
+    }
+    for (int c = 0; c < r.channels(); ++c) std::fill(r.channel(c).begin(), r.channel(c).end(), 0.0);
+    return r;
+}
+
+AudioBuffer plus(const AudioBuffer& a, const AudioBuffer& b, double sign = 1.0) {
+    AudioBuffer o = a;
+    for (int c = 0; c < o.channels(); ++c) {
+        auto& oc = o.channel(c);
+        const auto& bc = b.channel(c);
+        for (std::size_t i = 0; i < oc.size(); ++i) oc[i] += sign * bc[i];
+    }
+    return o;
+}
+
 AudioBuffer weighted(const AudioBuffer& y, const AudioBuffer& cand, const std::vector<double>& w, double scale) {
     AudioBuffer o = y;
     for (int c = 0; c < y.channels(); ++c) {
@@ -371,7 +591,9 @@ double slotStrengthOf(const Settings& s, const std::string& id) {
 }
 } // namespace
 
-std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s) {
+std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings& s) {
+    const FiniteInput finite(xRaw); // NaN / Inf read as silence (the fingerprint is of the cleaned samples, as in execute)
+    const AudioBuffer& x = finite.get();
     if (x.channels() < 1 || x.frames() == 0) return std::unexpected("Continuum: empty audio");
     for (const auto& id : s.skip)
         if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, comb, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue)"));
@@ -519,7 +741,9 @@ std::expected<void, std::string> approve(Plan& p, const std::string& which) {
     return {};
 }
 
-std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& plan, const Settings& s) {
+std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& plan, const Settings& s) {
+    const FiniteInput finite(xRaw);
+    const AudioBuffer& x = finite.get();
     if (sampleFingerprint(x) != plan.sourceFingerprint) return std::unexpected("Continuum: the plan was made for different audio");
     std::size_t approved = 0;
     for (const auto& a : plan.actions) approved += a.approved;
@@ -540,11 +764,40 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
     R.budgetOn = bud.has_value();
     // A try passes when the Musical DNA is kept AND the cumulative correction budget is not exceeded.
     budget::HzRanges allowed; // per stage: the narrow defect lines it is allowed to remove (hum and steady tones)
+    // Explained (footprint) change of every kept stage so far: the guards judge  song + explained  = the original plus
+    // only the collateral changes (see Footprint).
+    AudioBuffer explained = x;
+    for (int c = 0; c < explained.channels(); ++c) std::fill(explained.channel(c).begin(), explained.channel(c).end(), 0.0);
+    Footprint fp;          // the current stage's footprint
+    double fullRatio = 0.0; // the current try's full-change DNA ratio (when a footprint is used)
     auto judge = [&](const std::string& id, const AudioBuffer& before, const AudioBuffer& cand, dna::Verdict& v, budget::StageReport& br) {
-        v = D.evaluate(cand);
+        if (!fp.any()) {
+            // judged like before, on the collateral view (the earlier stages' credited repairs taken out)
+            const AudioBuffer beforeView = plus(before, explained, -1.0);
+            const AudioBuffer candView = plus(cand, explained, -1.0);
+            v = D.evaluate(candView);
+            bool ok = v.pass;
+            if (bud) {
+                br = bud->evaluateStage(id, beforeView, candView, allowed);
+                ok = ok && br.report.pass;
+            }
+            return ok;
+        }
+        const AudioBuffer stageExplained = explainedChange(before, cand, fp, fs);
+        // collateral view: what the song would be if only the out-of-footprint part of every kept stage had happened
+        const AudioBuffer beforeView = plus(before, explained, -1.0);
+        const AudioBuffer candView = plus(plus(cand, explained, -1.0), stageExplained, -1.0);
+        v = D.evaluate(candView);
+        {
+            // a stereo fix changes the stereo picture by design: its own stereo criteria do not count toward the slack
+            const auto full = D.evaluate(cand);
+            fullRatio = 0.0;
+            for (const auto& c : full.criteria)
+                if (c.applicable && c.limit > 0.0 && !(id == "stereo" && c.id.rfind("stereo", 0) == 0)) fullRatio = std::max(fullRatio, c.measured / c.limit);
+        }
         bool ok = v.pass;
         if (bud) {
-            br = bud->evaluateStage(id, before, cand, allowed);
+            br = bud->evaluateStage(id, beforeView, candView, allowed);
             ok = ok && br.report.pass;
         }
         return ok;
@@ -560,11 +813,6 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
             R.stages.push_back(std::move(st));
             continue;
         }
-        if (R.stopped) {
-            st.status = "not run: Continuum stopped earlier (" + R.stopReason + ")";
-            R.stages.push_back(std::move(st));
-            continue;
-        }
         const SlotInfo& info = *infoFor(a.id);
         // Re-evaluate on the current audio: earlier stages may have removed what this engine found.
         auto run = detectSlot(a.id, y, s, hop);
@@ -577,14 +825,26 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         }
         auto cand = processSlot(a.id, y, *run, s);
         if (!cand) return std::unexpected(cand.error());
-        const auto w = slotTrajectory(info, run->approved, N, fs, s.strength * slotStrengthOf(s, a.id));
+        auto w = slotTrajectory(info, run->approved, N, fs, s.strength * slotStrengthOf(s, a.id));
+        // Stereo fixes (polarity flip, inter-channel delay, out-of-phase bass) are all-or-nothing: half a polarity flip
+        // cancels the channel, half a delay fix comb-filters it. So the stage is applied whole or not at all: no
+        // partial weight, no protected-region crossfade, no back-off (v1.3.1, QA harness finding).
+        // Comb Guard's inverse comb is the same kind of exact undo: a partial blend of it with the input is a comb again.
+        const bool wholeOnly = a.id == "stereo" || a.id == "comb";
+        if (wholeOnly) {
+            const bool on = std::any_of(w.begin(), w.end(), [](double v) { return v > 0.0; });
+            std::fill(w.begin(), w.end(), on ? 1.0 : 0.0);
+        }
         st.frameWeight = frameMax(w, T, hop);
         allowed.clear();
         if (a.id == "hum")
             for (const auto& e : run->approved.events)
                 if (e.peakScore > 0.0) allowed.push_back({e.peakScore - 30.0, e.peakScore + 30.0}); // the fitted line +- the budget's main lobe
         // Try: full trajectory; protected regions restored; backed off. Judged cumulatively against the original.
+        fp = (a.id == "glue") ? Footprint{} : footprintFor(a.id, run->approved, N, fs);
+        fullRatio = 0.0;
         AudioBuffer tryOut = weighted(y, *cand, w, 1.0);
+        const double proposedE = diffEnergy(tryOut, y); // what the engine proposed, before any guard
         dna::Verdict v;
         budget::StageReport br;
         st.judged = true;
@@ -592,8 +852,8 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         if (a.id == "glue") {
             // A finish the user asked for: it changes dynamics on purpose, so the DNA and budget results are reported
             // (in the stage verdict) but never used to reject or back it off. Not charged to the repair budget.
-            v = D.evaluate(tryOut);
-            if (bud) br = bud->evaluateStage(a.id, y, tryOut, allowed);
+            v = D.evaluate(plus(tryOut, explained, -1.0));
+            if (bud) br = bud->evaluateStage(a.id, plus(y, explained, -1.0), plus(tryOut, explained, -1.0), allowed);
             st.verdict = v;
             st.budget = br;
             st.changeDbReSong = toDb(diffEnergy(tryOut, y) / songE);
@@ -607,7 +867,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
             continue;
         }
         bool ok = judge(a.id, y, tryOut, v, br);
-        if (!ok) {
+        if (!ok && !wholeOnly) {
             auto masked = dna::applyProtection(y, tryOut, D.mask());
             if (!masked) return std::unexpected(masked.error());
             const AudioBuffer full = std::move(*masked);
@@ -643,19 +903,35 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         st.budget = br;
         if (!ok) {
             const bool dnaFail = !v.pass;
-            st.status = dnaFail ? "rejected: it damaged the music at every strength (" + std::string(v.worstId) + ")"
-                                : "rejected: it went over the correction budget at every strength (" + br.report.worstId + ")";
-            R.stopped = true;
-            R.stopReason = a.id + (dnaFail ? " failed the Musical DNA check" : " went over the correction budget");
+            st.status = dnaFail ? "rejected and skipped: it damaged the music at every strength (" + std::string(v.worstId) + ")"
+                                : "rejected and skipped: it went over the correction budget at every strength (" + br.report.worstId + ")";
+            R.rejected.push_back(a.id + (dnaFail ? ": failed the Musical DNA check" : ": went over the correction budget"));
             R.stages.push_back(std::move(st));
             continue;
         }
         if (bud) bud->commit(br.charge);
-        st.changeDbReSong = toDb(diffEnergy(tryOut, y) / songE);
-        char b[160];
+        const double keptE = diffEnergy(tryOut, y);
+        st.changeDbReSong = toDb(keptE / songE);
+        st.keptShare = proposedE > 0.0 ? std::min(1.0, std::sqrt(keptE / proposedE)) : 1.0; // by level (RMS), like a strength
+        char b[320];
         if (st.weightScale < 1.0) std::snprintf(b, sizeof b, "kept, protected regions restored, backed off to %.0f%%", 100.0 * st.weightScale);
         else std::snprintf(b, sizeof b, "%s", st.masked ? "kept, protected regions restored" : "kept");
         st.status = b;
+        // Say how much of the repair the guards left, so a stage the guards all but cancelled never reads as done.
+        if (st.masked) {
+            std::snprintf(b, sizeof b, "; about %.0f%% of the proposed change remains%s", 100.0 * st.keptShare,
+                          st.keptShare < 0.1 ? " (the Musical DNA / budget guards kept almost none of this repair)" : "");
+            st.status += b;
+        }
+        if (fp.any()) {
+            const AudioBuffer ex = explainedChange(y, tryOut, fp, fs);
+            const double exE = energy(ex);
+            explained = plus(explained, ex);
+            st.footprintShare = keptE > 0.0 ? std::min(1.0, exE / keptE) : 0.0;
+            std::snprintf(b, sizeof b, "; %.0f%% of its change is inside the defect it found (credited), the rest was judged by the guards (the full change measures %.1fx the Musical DNA limits against the damaged original)",
+                          100.0 * st.footprintShare, fullRatio);
+            st.status += b;
+        }
         std::vector<std::pair<std::string, double>> params{{"events", static_cast<double>(st.eventsAtRun)}, {"strength", s.strength},
                                                            {"back_off", st.weightScale}, {"protected_regions_restored", st.masked ? 1.0 : 0.0}};
         auto added = R.ledger->addStage(a.id, a.name, run->detection.engineId.empty() ? a.id : run->detection.engineId, "continuum-1.0",
@@ -666,9 +942,12 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
     }
     R.restored = std::move(y);
     // The final Musical DNA verdict and budget judge the REPAIRS; a Glue Bus finish is reported on its own stage line.
-    R.finalVerdict = D.evaluate(beforeFinish ? *beforeFinish : R.restored);
+    // (the repairs' credited footprint changes are taken out: the final guards judge the collateral changes)
+    const AudioBuffer judgedSong = plus(beforeFinish ? *beforeFinish : R.restored, explained, -1.0);
+    R.finalVerdict = D.evaluate(judgedSong);
+    R.explainedDbReSong = toDb(std::max(energy(explained), 1e-300) / songE);
     R.verification = R.ledger->verify();
-    if (bud) R.finalBudget = bud->measure(beforeFinish ? *beforeFinish : R.restored);
+    if (bud) R.finalBudget = bud->measure(judgedSong);
     R.overlaps = budget::findOverlaps(*R.ledger);
     return R;
 }
@@ -739,7 +1018,11 @@ std::string toPlainText(const Result& r) {
         }
         o << "\n";
     }
-    if (r.stopped) o << "Stopped: " << r.stopReason << ". Later stages were not run.\n";
+    if (!r.rejected.empty()) {
+        o << "Skipped (rejected by the guards; the song was left as it was before each of them, later stages still ran):";
+        for (std::size_t i = 0; i < r.rejected.size(); ++i) o << (i ? "; " : " ") << r.rejected[i];
+        o << "\n";
+    }
     o << "Final check against the original: " << r.finalVerdict.text << "\n";
     o << "Residual check: " << r.verification.text << "\n";
     if (r.budgetOn) o << "Correction budget against the untouched original: " << budget::toPlainText(r.finalBudget);
@@ -749,11 +1032,13 @@ std::string toPlainText(const Result& r) {
 
 std::string toJson(const Result& r) {
     std::ostringstream o;
-    o << "{\"stopped\":" << (r.stopped ? "true" : "false") << ",\"stages\":[";
+    o << "{\"rejected\":[";
+    for (std::size_t i = 0; i < r.rejected.size(); ++i) o << (i ? "," : "") << "\"" << r.rejected[i] << "\"";
+    o << "],\"stages\":[";
     for (std::size_t i = 0; i < r.stages.size(); ++i) {
         const auto& s = r.stages[i];
         if (i) o << ",";
-        o << "{\"id\":\"" << s.id << "\",\"status\":\"" << s.status << "\",\"events\":" << s.eventsAtRun << ",\"backOff\":" << s.weightScale
+        o << "{\"id\":\"" << s.id << "\",\"status\":\"" << s.status << "\",\"events\":" << s.eventsAtRun << ",\"backOff\":" << s.weightScale << ",\"keptShare\":" << s.keptShare
           << ",\"masked\":" << (s.masked ? "true" : "false") << ",\"changeDb\":" << (s.changeDbReSong > -399.0 ? s.changeDbReSong : -400.0);
         if (s.judged) o << ",\"verdict\":" << dna::toJson(s.verdict);
         if (s.budgetJudged) o << ",\"budget\":" << budget::toJson(s.budget.report);

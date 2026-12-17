@@ -160,7 +160,9 @@ std::string StereoEngine::serialize() const { return params_.serialize(); }
 std::expected<void, std::string> StereoEngine::deserialize(const std::string& s) { return params_.deserialize(s); }
 StereoConfig StereoEngine::config() const { return configForRate(sampleRate_); }
 
-DetectionResult StereoEngine::detect(const AudioBuffer& in) const {
+DetectionResult StereoEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.stereo";
     if (in.channels() != 2) { r.diagnostics["stereo"] = 0.0; return r; }
@@ -194,8 +196,10 @@ DetectionResult StereoEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> StereoEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> StereoEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                                 AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     out = in;
     ProcessReport rep;
     if (bypassed_ || params_.at("apply_fixes") < 0.5) { rep.notes.push_back("bypassed: output is bit-identical to input"); return rep; }

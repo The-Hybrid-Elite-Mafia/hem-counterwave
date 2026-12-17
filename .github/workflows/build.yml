@@ -21,8 +21,17 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCW_ENABLE_AVX2=ON
       - name: Build
         run: cmake --build build
-      - name: Test
+      - name: Test (unit, integration, Python references, QA harness + float64 cross-check)
         run: ctest --test-dir build --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa_report_windows_msvc
+          path: |
+            build/qa_report/qa_report.json
+            build/qa_report/qa_report.md
+            build/qa_report/crosscheck/manifest.json
+            build/qa_report/crosscheck/python_qa_crosscheck.json
       - name: Check the programs need no Visual C++ Redistributable
         shell: pwsh
         run: |
@@ -96,7 +105,17 @@ jobs:
           libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libgl1-mesa-dri xvfb
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure
+      - name: Test (unit, integration, Python references, QA harness + float64 cross-check)
+        run: ctest --test-dir build --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa_report_linux_gcc
+          path: |
+            build/qa_report/qa_report.json
+            build/qa_report/qa_report.md
+            build/qa_report/crosscheck/manifest.json
+            build/qa_report/crosscheck/python_qa_crosscheck.json
       - name: AI pack runtime loads
         run: ./build/counterwave_cli ai-check --ai-pack build/AI_PACK
       - name: Studio window smoke test (software OpenGL, silent audio)
@@ -108,8 +127,12 @@ jobs:
             --null-audio --analyze --preset "Clicks only" --source a --play --frames 10 --size 1600 940 --screenshot studio_workspace.ppm
           xvfb-run -a -s "-screen 0 1600x940x24" ./build/HEM_CounterWave_Studio --open tests/data/studio/tone_440_660.wav \
             --null-audio --auto --frames 10 --size 1600 940 --screenshot studio_auto.ppm
+          xvfb-run -a -s "-screen 0 1600x940x24" ./build/HEM_CounterWave_Studio --null-audio --compete quick --compete-out . \
+            --frames 10 --size 1600 940 --screenshot studio_competition.ppm
           test -s studio_workspace.ppm
           test -s studio_auto.ppm
+          test -s studio_competition.ppm
+          test -s CounterWave_Competition_*/COMPETITION_REPORT.md
       - uses: actions/upload-artifact@v4
         with:
           name: studio_smoke_screenshot
@@ -117,9 +140,43 @@ jobs:
             studio_smoke.ppm
             studio_workspace.ppm
             studio_auto.ppm
+            studio_competition.ppm
+            CounterWave_Competition_*/COMPETITION_REPORT.md
       - name: Sanitizer build (ASan + UBSan)
         run: |
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCW_ENABLE_SANITIZERS=ON
           cmake --build build-asan
           ./build-asan/counterwave_tests
           ./build-asan/studio_tests
+      - name: QA harness under ASan + UBSan (meters, wiring, real-time safety + fault injection, threads)
+        run: ./build-asan/counterwave_qa_harness --gates 0,1,4,6 --no-timing --report-dir qa_report_asan
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa_report_asan_ubsan
+          path: qa_report_asan/qa_report.*
+
+  linux-tsan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: >
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev
+      - name: Configure (ThreadSanitizer)
+        run: cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCW_ENABLE_TSAN=ON
+      - name: Build the QA harness and the studio tests
+        run: cmake --build build-tsan --target counterwave_qa_harness studio_tests
+      - name: Studio tests under TSan (audio thread, renders, publishing)
+        env:
+          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
+        run: ./build-tsan/studio_tests
+      - name: QA harness under TSan (concurrent instances, parameter changes from another thread, real-time path)
+        env:
+          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
+        run: ./build-tsan/counterwave_qa_harness --gates 0,4,6 --no-timing --report-dir qa_report_tsan
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa_report_tsan
+          path: qa_report_tsan/qa_report.*

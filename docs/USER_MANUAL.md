@@ -45,7 +45,9 @@ Doing it by hand, step by step:
    * describe what you hear in the **DIAGNOSTIC ASSISTANT** ("the cymbals sound fake", "there is clicking") and press
      **ASK**, then **APPLY SUGGESTION**;
    * set modules by hand in the **RESTORATION ENGINE RACK** (power button + strength slider). Modules marked
-     **NOT BUILT** have no engine yet and cannot be switched on.
+     **NOT BUILT** have no engine yet and cannot be switched on (section 6 lists them). If you switch on 14, 15 or
+     26, or tick "Allow generative" for 06, AFTER the scan, RESTORE asks you to press ANALYZE again first, because
+     those modules have not measured the song yet.
      **14 SPACE RECLAIM** (reverb / room reduction) is never part of the scan unless you switch it on before
      ANALYZE (also before AUTO RESTORE), because most reverb in a song is meant to be there. It works on stereo songs:
      it turns down sound that is decorrelated between left and right (what a room adds) and keeps dry, centred sound,
@@ -70,7 +72,12 @@ Doing it by hand, step by step:
    The **HEM CONTINUUM** knob is the master strength. The **MUSICAL DNA PROTECTION** switches keep vocals, drums,
    instruments, dynamics, stereo image and intentional effects from being damaged.
 4. **RESTORE**. Every stage is checked against the song's Musical DNA and a correction budget; a stage that would
-   harm the music is backed off or rejected, and the report says so.
+   harm the music is backed off or rejected, and the report says so, including how much of each repair the checks
+   left in ("about 30% of the proposed change remains"). Since 1.3.1 the checks give each repair credit for the
+   defect it found: the change inside the clicks, clipped spots, thumps, hum lines, hiss floor or reverb tail the
+   engine measured is counted as the repair, and only what it changes outside that is judged as possible damage
+   (the report says "52% of its change is inside the defect it found"). A rejected stage is skipped and the later
+   stages still run.
 5. Compare: **MONITOR A ORIGINAL / B RESTORED / Δ DIFFERENCE** (keys **1 / 2 / 3**; switching keeps the same spot).
    **S** on a rack module plays only what that module changed. **UNDO / REDO** step through the last 3 restores.
 6. **VALIDATE** measures the restored song against the original. **EXPORT** writes `<song>_RESTORED.wav`,
@@ -80,8 +87,16 @@ Keys: **Space** play/pause, **1/2/3** A/B/Δ, **Home** start, **L** loop, **←/
 **Ctrl+Z / Ctrl+Y** undo/redo. Shift-drag on the waveform to set a loop.
 
 Tabs under the analysis view: **ANALYSIS** (lanes, spectrogram, maps), **SPECTRAL SURGERY** (spectrogram views),
-**WAVEFORM**, **STEM VIEW**, **COMPETITION LAB** (how each engine scored on test material with a known clean
-original), **LISTENING LAB** (blind tests, section 4) and **REPORTS** (plan, result, validation, assistant, versions).
+**WAVEFORM**, **STEM VIEW**, **COMPETITION LAB**, **LISTENING LAB** (blind tests, section 4) and **REPORTS** (plan,
+result, validation, assistant, versions).
+
+**COMPETITION LAB** runs the algorithm competition inside the program: **RUN QUICK TEST** (a few seconds) or **RUN
+FULL TEST** (about 10 minutes; **STOP** ends it and keeps nothing). Competing click-repair and click-detection methods
+are scored on test material where the clean original is known: accuracy, damage to clean audio, failures, worst case
+and speed. The simplest method that meets every objective wins; if none does, the program keeps its defaults. The
+results are saved in a `CounterWave_Competition_<time>` folder next to the song (**OPEN RESULTS FOLDER**). Below the
+results, the **VALIDATION STATUS** table lists every engine: green = passed the independent held-out validation,
+amber = restricted, grey = experimental or not validated yet.
 
 The **DIFFERENCE** file is exactly what was removed. It usually sounds like "robot / dial-up" noise with no words;
 that is normal and shows that the music itself was left alone.
@@ -125,8 +140,11 @@ In the program folder:
 
 ## 6. What it does not do (yet)
 
-* Rack modules marked NOT BUILT (vocal reconstruction, spectral drawing, gap recovery and others)
-  have no engine.
+* Rack modules marked NOT BUILT have no engine of their own: 12 VOCAL RECONSTRUCT (the AI vocal rebuild works on a
+  vocal stem in a stem folder instead), 13 SPECTRAL SURGEON (drawing repairs on the spectrogram; the SPECTRAL SURGERY
+  tab only shows and plays), 16 GAP RECOVERY (built into 01 IMPULSE ZERO, no separate control), 18 ALIAS GUARD,
+  20 DYNAMIC INTEGRITY, 22 STEM SURGERY (stem folders are cleaned on the QUICK CLEAN screen) and 24 GENERATIVE LAB
+  (AI Rebuild works on stem folders).
 * No ASIO driver or live input processing; playback uses the Windows audio system.
 * No project save/load: export the files you want to keep.
 * Engines are tuned on test material and a handful of real songs. Results on your songs are measured and reported,

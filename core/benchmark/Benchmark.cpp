@@ -77,7 +77,7 @@ bool restoreWith(const std::string& method, const AudioBuffer& x, AudioBuffer& o
         out = std::move(r->restored);
         std::string kept;
         for (const auto& st : r->stages) kept += (kept.empty() ? "" : " ") + st.id + "=" + st.status;
-        note = "approved " + approved + "; " + kept + (r->stopped ? "; STOPPED: " + r->stopReason : std::string());
+        note = "approved " + approved + "; " + kept + (r->rejected.empty() ? std::string() : "; " + std::to_string(r->rejected.size()) + " rejected and skipped");
         return true;
     }
     note = "unknown method";

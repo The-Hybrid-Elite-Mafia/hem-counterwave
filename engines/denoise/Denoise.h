@@ -35,6 +35,9 @@ struct NoiseConfig {
     double neighbourCap = 2.0;    // guard 2b
     double stationaryRatioDb = 6.0;
     double minExposure = 0.5;     // a bin's floor counts only if the signal sits on it this often
+    double colourDbPerOctave = 3.0; // a hiss floor tilts by at most 3 dB per octave (pink) ...
+    double floorSpread = 2.0;       // ... with x2 headroom over each octave's 10th-percentile floor
+    double toneOverFloor = 2.0;   // a bin over 2x (3 dB) the 1/3-octave lower-quartile floor is a tone, never confirmed noise
     double steadyRatioDb = 4.5;   // ... and its 75th/25th level ratio (4-bin pooled) is noise-like (3 dB for pure noise)
     double stationaryFraction = 0.4;  // share of considered bins that must be confirmed to report a floor
 };

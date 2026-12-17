@@ -10,7 +10,7 @@ core/validation/   Metrics: SNR, region SNR, bit-identical comparison
 core/residual/     CounterWave Core: correction ledger, per-stage residuals, provenance, rollback, overlap check, bounded correction
 core/preservation/ Musical DNA: preservation checks, instrument profiles, protected-region mask, guard, candidate choice
 core/continuum/    Continuum.*: full-song scan by every engine, restoration plan + maps, approval gate, coordinated restore
-                   (re-detect, time-varying strength curve, Musical DNA check per stage, back-off / reject / stop, ledger)
+                   (re-detect, time-varying strength curve, Musical DNA check per stage, back-off / reject and skip, ledger)
 core/budget/       CorrectionBudget: cumulative change budget vs the untouched original (samples, events, bands,
                    phrases, stems, song), BS.1770 loudness / EBU LRA, stage-history rules, overlap judgement, guard
 core/validation/   Validation (independent metrics, statistics, acceptance criteria + SHA-256 freeze), ValidationSuite

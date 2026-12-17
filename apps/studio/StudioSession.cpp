@@ -303,6 +303,8 @@ void StudioSession::closeSong() {
 }
 
 void StudioSession::setOriginal(std::shared_ptr<const AudioBuffer> a) {
+    // v1.3.1: a new song starts stopped at its top (it used to carry on from the old song's play position)
+    engine_.stop();
     // the restoration workspace's tracks belong to the previous BEFORE (the audio callback is not running here)
     engine_.publish(Slot::Restored, nullptr);
     engine_.publish(Slot::Solo, nullptr);

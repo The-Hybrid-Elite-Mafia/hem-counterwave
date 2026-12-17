@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
-#include <cstdio>
 #include <numbers>
 
 namespace cw::hum {
@@ -35,11 +34,25 @@ double neighbourMedian(const std::vector<double>& db, std::size_t k, std::size_t
 }
 } // namespace
 
-double phaseSteadiness(const std::vector<double>& x, double sr, double f, const HumConfig& cfg) {
-    // at most steadySec, and short enough for at least 12 phase steps
-    const double sec = std::min(cfg.steadySec, static_cast<double>(x.size()) / sr / 6.5);
+namespace {
+// The fixed-frequency probe behind the steadiness test: Hann-windowed phasors at exactly f over windows of at most
+// steadySec (hop 1/2). steadiness: how constant the phase step between neighbouring windows is (1 = a steady tone);
+// levelDb: median phasor magnitude (relative, for comparing probes on the same signal).
+struct Probe {
+    double steadiness = 0.0;
+    double levelDb = -300.0;
+};
+
+// the probe window: at most steadySec, and short enough for at least 12 phase steps
+double probeSeconds(std::size_t frames, double sr, const HumConfig& cfg) {
+    return std::min(cfg.steadySec, static_cast<double>(frames) / sr / 6.5);
+}
+
+Probe probe(const std::vector<double>& x, double sr, double f, const HumConfig& cfg) {
+    Probe p;
+    const double sec = probeSeconds(x.size(), sr, cfg);
     const auto W = static_cast<std::size_t>(std::max(256.0, std::round(sec * sr / 2.0) * 2.0));
-    if (x.size() < 3 * W) return 0.0;
+    if (x.size() < 3 * W) return p;
     const auto w = stft::hannPeriodic(W);
     const double om = 2.0 * std::numbers::pi * f / sr;
     std::vector<std::complex<double>> c;
@@ -60,8 +73,11 @@ double phaseSteadiness(const std::vector<double>& x, double sr, double f, const 
         const auto v = c[i + 1] * std::conj(c[i]);
         d.push_back(std::abs(v) > 0.0 ? v / std::abs(v) : std::complex<double>(0.0));
     }
+    std::vector<double> mags;
+    for (const auto& v : c) mags.push_back(std::abs(v));
+    p.levelDb = 20.0 * std::log10(std::max(percentile(mags, 0.5), 1e-300));
     const std::size_t G = std::min<std::size_t>(cfg.steadyGroup, d.size());
-    if (G < 2) return 0.0;
+    if (G < 2) return p;
     double sum = 0.0;
     std::size_t cnt = 0;
     for (std::size_t i = 0; i + G <= d.size(); ++i) {
@@ -70,7 +86,142 @@ double phaseSteadiness(const std::vector<double>& x, double sr, double f, const 
         sum += std::abs(g) / static_cast<double>(G);
         ++cnt;
     }
-    return cnt ? sum / static_cast<double>(cnt) : 0.0;
+    p.steadiness = cnt ? sum / static_cast<double>(cnt) : 0.0;
+    return p;
+}
+} // namespace
+
+double phaseSteadiness(const std::vector<double>& x, double sr, double f, const HumConfig& cfg) { return probe(x, sr, f, cfg).steadiness; }
+
+namespace {
+// x shifted down by f to complex baseband, low-passed (two 40 ms boxcars: nulls every 25 Hz, so nothing aliases into
+// the +-isolationHz neighbourhood) and decimated to about 100 Hz. Probing offset d on it equals probing f + d on x.
+struct Baseband {
+    std::vector<std::complex<double>> z;
+    double rate = 0.0;
+    double boxHz = 0.0;
+};
+
+Baseband toBaseband(const std::vector<double>& x, double sr, double f) {
+    Baseband b;
+    const auto L = std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(sr / 25.0)));
+    const auto D = std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(sr / 100.0)));
+    if (x.size() < 2 * L + D) return b;
+    b.rate = sr / static_cast<double>(D);
+    b.boxHz = sr / static_cast<double>(L);
+    const double om = 2.0 * std::numbers::pi * f / sr;
+    const std::complex<double> rot = std::polar(1.0, -om);
+    std::complex<double> ph = 1.0;
+    std::vector<std::complex<double>> a(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        a[i] = x[i] * ph;
+        ph *= rot;
+        if ((i & 1023) == 1023) ph /= std::abs(ph);
+    }
+    // two running means of length L (valid part only), then every D-th sample
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<std::complex<double>> m(a.size() - L + 1);
+        std::complex<double> acc = 0.0;
+        for (std::size_t i = 0; i < L; ++i) acc += a[i];
+        m[0] = acc / static_cast<double>(L);
+        for (std::size_t i = L; i < a.size(); ++i) {
+            acc += a[i] - a[i - L];
+            m[i - L + 1] = acc / static_cast<double>(L);
+        }
+        a.swap(m);
+    }
+    for (std::size_t i = 0; i < a.size(); i += D) b.z.push_back(a[i]);
+    return b;
+}
+
+// the fixed-frequency probe on baseband at offset d (Hz); the level is corrected for the boxcars' small droop
+Probe probeBaseband(const Baseband& b, double d, double sec, const HumConfig& cfg) {
+    Probe p;
+    const auto W = static_cast<std::size_t>(std::max(16.0, std::round(sec * b.rate / 2.0) * 2.0));
+    if (b.z.size() < 3 * W) return p;
+    const auto w = stft::hannPeriodic(W);
+    const double om = 2.0 * std::numbers::pi * d / b.rate;
+    std::vector<std::complex<double>> c;
+    for (std::size_t s = 0; s + W <= b.z.size(); s += W / 2) {
+        std::complex<double> acc = 0.0;
+        for (std::size_t i = 0; i < W; ++i) acc += w[i] * b.z[s + i] * std::polar(1.0, -om * static_cast<double>(s + i));
+        c.push_back(acc);
+    }
+    std::vector<double> mags;
+    for (const auto& v : c) mags.push_back(std::abs(v));
+    const double u = std::numbers::pi * d / b.boxHz;
+    const double droop = std::fabs(u) > 1e-12 ? std::pow(std::sin(u) / u, 2.0) : 1.0;
+    p.levelDb = 20.0 * std::log10(std::max(percentile(mags, 0.5) / std::max(droop, 1e-6), 1e-300));
+    std::vector<std::complex<double>> st;
+    for (std::size_t i = 0; i + 1 < c.size(); ++i) {
+        const auto v = c[i + 1] * std::conj(c[i]);
+        st.push_back(std::abs(v) > 0.0 ? v / std::abs(v) : std::complex<double>(0.0));
+    }
+    const std::size_t G = std::min<std::size_t>(cfg.steadyGroup, st.size());
+    if (G < 2) return p;
+    double sum = 0.0;
+    std::size_t cnt = 0;
+    for (std::size_t i = 0; i + G <= st.size(); ++i) {
+        std::complex<double> g = 0.0;
+        for (std::size_t j = i; j < i + G; ++j) g += st[j];
+        sum += std::abs(g) / static_cast<double>(G);
+        ++cnt;
+    }
+    p.steadiness = cnt ? sum / static_cast<double>(cnt) : 0.0;
+    return p;
+}
+
+struct Tooth {
+    double offsetHz = 0.0;
+    double levelDb = -300.0;
+};
+} // namespace
+
+bool steadyCombNeighbour(const std::vector<double>& x, double sr, double f, const HumConfig& cfg, double standDb) {
+    // A repeating part (a looped kick, an 808 on every beat, a pasted bar) is periodic, so its energy sits on a comb of
+    // teeth every 1/period Hz, and every tooth keeps a steady phase just like hum does. What sets hum apart is that it
+    // is one line: it has no evenly spaced steady teeth of about its own level around it. Hum that sits ON a comb
+    // (60 Hz hum over a kick on every beat) still stands well above the two teeth either side of it.
+    // The neighbourhood +-isolationHz is probed every half resolution bin (on a 100 Hz baseband copy, so the probes
+    // are cheap); steady local maxima outside the line's own main lobe are the teeth.
+    const double sec = probeSeconds(x.size(), sr, cfg);
+    if (!(sec > 0.0)) return false;
+    const Baseband b = toBaseband(x, sr, f);
+    if (b.z.empty()) return false;
+    const Probe self = probeBaseband(b, 0.0, sec, cfg);
+    const double step = 0.5 / sec, lobe = 2.5 / sec;
+    const auto K = static_cast<int>(std::floor(cfg.isolationHz / step));
+    std::vector<Probe> pr(static_cast<std::size_t>(2 * K + 1));
+    for (int k = -K; k <= K; ++k) {
+        const double d = k * step;
+        if (std::fabs(d) < lobe - step || f + d < cfg.minHz) continue;
+        pr[static_cast<std::size_t>(k + K)] = probeBaseband(b, d, sec, cfg);
+    }
+    std::vector<Tooth> lower, upper;
+    for (int k = -K + 1; k <= K - 1; ++k) {
+        const double d = k * step;
+        if (std::fabs(d) < lobe) continue;
+        const auto& m = pr[static_cast<std::size_t>(k + K)];
+        const auto& l = pr[static_cast<std::size_t>(k + K - 1)];
+        const auto& r = pr[static_cast<std::size_t>(k + K + 1)];
+        if (m.steadiness < cfg.minSteadiness || m.levelDb < l.levelDb || m.levelDb < r.levelDb) continue;
+        // parabolic peak (in dB) between the half-bin probes
+        const double den = l.levelDb - 2.0 * m.levelDb + r.levelDb;
+        const double dd = den < 0.0 ? std::clamp(0.5 * (l.levelDb - r.levelDb) / den, -0.5, 0.5) : 0.0;
+        const Tooth t{(k + dd) * step, m.levelDb - 0.25 * (l.levelDb - r.levelDb) * dd};
+        if (t.levelDb <= self.levelDb - standDb) continue;
+        (d < 0.0 ? lower : upper).push_back(t);
+    }
+    // a comb: teeth at -s and +s (f inside the comb), or at s and 2s on one side (f the comb's first or last tooth)
+    const double tol = 1.5 * step;
+    for (const auto& u : upper)
+        for (const auto& l : lower)
+            if (std::fabs(u.offsetHz + l.offsetHz) <= tol) return true;
+    for (const auto* side : {&lower, &upper})
+        for (const auto& a : *side)
+            for (const auto& c : *side)
+                if (std::fabs(c.offsetHz - 2.0 * a.offsetHz) <= tol) return true;
+    return false;
 }
 
 HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig& cfg) {
@@ -208,11 +359,14 @@ HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig&
         if (!measure(k, t, spread)) continue;
         t.presence = pres;
         t.quietPresence = qp;
-        if (t.wanderHz >= cfg.maxWanderHz || spread >= cfg.maxLevelSpreadDb) continue;
+        // the per-window peak frequency is pulled about by music in the neighbouring bins (a bass note 2 Hz away), so a
+        // line that wanders up to twice the limit still counts when its phase step (the precise test) is very steady
+        if (t.wanderHz >= 2.0 * cfg.maxWanderHz || spread >= cfg.maxLevelSpreadDb) continue;
         t.neighbourLines = neighbourLines(k);
         if (t.neighbourLines > cfg.maxNeighbourLines) continue;
         t.steadiness = phaseSteadiness(x, sr, t.freqHz, cfg);
-        if (t.steadiness < cfg.minSteadiness) continue;
+        if (t.steadiness < (t.wanderHz < cfg.maxWanderHz ? cfg.minSteadiness : cfg.memberSteadiness)) continue;
+        if (steadyCombNeighbour(x, sr, t.freqHz, cfg, cfg.combStandDb)) continue;
         bool dup = false;
         for (const auto& u : out.tones) dup |= std::fabs(u.freqHz - t.freqHz) < 2.5 * binHz;
         if (!dup) out.tones.push_back(t);
@@ -232,24 +386,12 @@ HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig&
             }
             if (hits > best || (hits == best && f0 > bestF0)) { best = hits; bestF0 = f0; }
         }
-    if (best >= 2) {
-        // refine f0 from the members (least squares through the origin)
-        double num = 0.0, den = 0.0;
-        for (const auto& t : out.tones) {
-            const double m = std::round(t.freqHz / bestF0);
-            if (m >= 1.0 && m <= cfg.maxHarmonic && std::fabs(t.freqHz - m * bestF0) < cfg.harmonicTolHz) { num += m * t.freqHz; den += m * m; }
-        }
-        out.familyF0 = num / den;
-        double familyTopDb = -300.0;
-        for (const auto& t : out.tones) {
-            const double m = std::round(t.freqHz / out.familyF0);
-            if (m >= 1.0 && m <= cfg.maxHarmonic && std::fabs(t.freqHz - m * out.familyF0) < cfg.harmonicTolHz)
-                familyTopDb = std::max(familyTopDb, t.levelDbfs);
-        }
-        // every other harmonic of the family is tested for phase steadiness at exactly h x f0 (no line needed: a
-        // harmonic the music covers in most windows can still keep its steady phase step)
+    // every other harmonic of a family is tested for phase steadiness at exactly h x f0 (no line needed: a harmonic
+    // the music covers in most windows can still keep its steady phase step). Returns how many were added.
+    auto addMembers = [&](double f0, double familyTopDb, double maxAboveDb, double minSteady) {
+        int added = 0;
         for (int h = 1; h <= cfg.maxHarmonic; ++h) {
-            const double fh = h * out.familyF0;
+            const double fh = h * f0;
             if (fh > std::min(cfg.maxHz, 0.95 * sr / 2.0)) break;
             bool have = false;
             for (const auto& t : out.tones) have |= std::fabs(t.freqHz - fh) < cfg.harmonicTolHz;
@@ -259,16 +401,21 @@ HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig&
             const double nbl = neighbourLines(k);
             if (nbl > cfg.maxNeighbourLines) continue;
             const double st = phaseSteadiness(x, sr, fh, cfg);
-            if (st < cfg.memberSteadiness) continue;
+            if (st < minSteady) continue;
+            // a member may sit on a repeating part's comb (60 Hz hum over a kick on every beat), but it must still
+            // stand clear of the teeth either side of it
+            if (steadyCombNeighbour(x, sr, fh, cfg, cfg.memberCombStandDb)) continue;
             Tone t;
             double spread = 0.0;
             // where it does show as a line, it must hold its frequency like hum (a harmonic drifts h times as far, up
             // to 3 x the tone limit), and it may not be much louder than the family's own strongest line
             if (measure(k, t, spread)) {
                 if (std::fabs(t.freqHz - fh) >= cfg.memberFreqTolHz) continue;
-                if (t.wanderHz >= std::min(cfg.maxWanderHz * h, 3.0 * cfg.maxWanderHz)) continue;
+                // (music in the neighbouring bins pulls the peak about: twice the limit when the phase is very steady)
+                const double wanderLimit = std::min(cfg.maxWanderHz * h, 3.0 * cfg.maxWanderHz) * (st >= minSteady ? 2.0 : 1.0);
+                if (t.wanderHz >= wanderLimit) continue;
                 if (spread >= cfg.maxLevelSpreadDb) continue;
-                if (t.levelDbfs > familyTopDb + cfg.memberMaxAboveDb) continue;
+                if (t.levelDbfs > familyTopDb + maxAboveDb) continue;
             }
             t.freqHz = fh;
             t.steadiness = st;
@@ -276,12 +423,56 @@ HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig&
             t.presence = (k >= 1 && k < bins) ? near[k] / nl : 0.0;
             t.quietPresence = (k >= 1 && k < bins) ? nearQuiet[k] / nq : 0.0;
             out.tones.push_back(t);
+            ++added;
         }
-        for (auto& t : out.tones) {
-            const double m = std::round(t.freqHz / out.familyF0);
-            if (m >= 1.0 && m <= cfg.maxHarmonic && std::fabs(t.freqHz - m * out.familyF0) < cfg.harmonicTolHz) t.harmonic = static_cast<int>(m);
+        return added;
+    };
+    auto inFamily = [&](const Tone& t, double f0) {
+        const double m = std::round(t.freqHz / f0);
+        return m >= 1.0 && m <= cfg.maxHarmonic && std::fabs(t.freqHz - m * f0) < cfg.harmonicTolHz;
+    };
+    if (best >= 2) {
+        // refine f0 from the members (least squares through the origin)
+        double num = 0.0, den = 0.0;
+        for (const auto& t : out.tones)
+            if (inFamily(t, bestF0)) {
+                const double m = std::round(t.freqHz / bestF0);
+                num += m * t.freqHz;
+                den += m * m;
+            }
+        out.familyF0 = num / den;
+        double familyTopDb = -300.0;
+        for (const auto& t : out.tones)
+            if (inFamily(t, out.familyF0)) familyTopDb = std::max(familyTopDb, t.levelDbfs);
+        // two or more strict lines on exact mains harmonics prove the family: a remaining member under loud music (the
+        // fundamental under a bass line) keeps a disturbed but still clearly steady phase
+        const bool mainsFamily = std::fabs(out.familyF0 - 50.0) < cfg.mainsSeedTolHz || std::fabs(out.familyF0 - 60.0) < cfg.mainsSeedTolHz;
+        addMembers(out.familyF0, familyTopDb, mainsFamily ? cfg.mainsMemberMaxAboveDb : cfg.memberMaxAboveDb, mainsFamily ? cfg.provenMemberSteadiness : cfg.memberSteadiness);
+    } else {
+        // Mains seed: one strict tone exactly on a harmonic of 50 or 60 Hz (mains holds its frequency to a few
+        // hundredths of a hertz) is enough to test that mains family, which then needs at least one more member that
+        // passes the member tests. Under a loud bass or kick the other hum lines are often only visible that way.
+        for (const auto& seed : std::vector<Tone>(out.tones)) {
+            double f0 = 0.0;
+            for (const double mains : {50.0, 60.0}) {
+                const double m = std::round(seed.freqHz / mains);
+                if (m >= 1.0 && m <= cfg.maxHarmonic && std::fabs(seed.freqHz - m * mains) < cfg.mainsSeedTolHz) f0 = seed.freqHz / m;
+            }
+            if (f0 <= 0.0) continue;
+            const std::size_t before = out.tones.size();
+            if (addMembers(f0, seed.levelDbfs, cfg.mainsMemberMaxAboveDb, cfg.memberSteadiness) >= 1) {
+                // the family is now proven: give the rest of its members the proven-family test
+                const double top = std::max(seed.levelDbfs, out.tones.back().levelDbfs);
+                addMembers(f0, top, cfg.mainsMemberMaxAboveDb, cfg.provenMemberSteadiness);
+                out.familyF0 = f0;
+                break;
+            }
+            out.tones.resize(before);
         }
     }
+    if (out.familyF0 > 0.0)
+        for (auto& t : out.tones)
+            if (inFamily(t, out.familyF0)) t.harmonic = static_cast<int>(std::round(t.freqHz / out.familyF0));
     std::sort(out.tones.begin(), out.tones.end(), [](const Tone& a, const Tone& b) { return a.freqHz < b.freqHz; });
     return out;
 }
@@ -435,10 +626,79 @@ std::string HumEngine::serialize() const { return params_.serialize(); }
 std::expected<void, std::string> HumEngine::deserialize(const std::string& s) { return params_.deserialize(s); }
 HumConfig HumEngine::config() const { return configForRate(sampleRate_); }
 
-DetectionResult HumEngine::detect(const AudioBuffer& in) const {
+namespace {
+// v1.3.1: length in samples of a sample-exact repetition of the whole song (a DAW loop copied bar for bar), or 0.
+// Such a song holds every partial of the loop as a perfectly steady line on a grid of 1/period Hz, which no
+// steadiness test can tell from hum; only lines on the mains grid may then be called hum.
+std::size_t exactLoopPeriod(const AudioBuffer& in) {
+    const std::size_t N = in.frames();
+    const double fs = in.sampleRate();
+    if (N < static_cast<std::size_t>(2.0 * fs) || in.channels() < 1) return 0;
+    std::vector<double> m(N, 0.0);
+    for (int c = 0; c < in.channels(); ++c)
+        for (std::size_t i = 0; i < N; ++i) m[i] += in.channel(c)[i] / static_cast<double>(in.channels());
+    constexpr std::size_t D = 8;
+    const std::size_t M = N / D;
+    std::size_t n = 4;
+    while (n < 2 * M) n *= 2;
+    std::vector<std::complex<double>> y(n, 0.0);
+    for (std::size_t i = 0; i < M; ++i) {
+        double a = 0.0;
+        for (std::size_t k = 0; k < D; ++k) a += m[i * D + k];
+        y[i] = a / static_cast<double>(D);
+    }
+    const stft::FftPlan plan(n);
+    plan.forward(y);
+    for (auto& v : y) v = std::norm(v);
+    plan.inverse(y);
+    const double r0 = y[0].real();
+    if (!(r0 > 0.0)) return 0;
+    const auto lmin = static_cast<std::size_t>(0.25 * fs / static_cast<double>(D));
+    const std::size_t lmax = M / 2;
+    if (lmax <= lmin + 2) return 0;
+    // up to three strongest local peaks of the (overlap-normalised) autocorrelation
+    std::vector<std::pair<double, std::size_t>> pk;
+    for (std::size_t L = lmin + 1; L < lmax; ++L) {
+        const double a = y[L].real() / static_cast<double>(M - L), b = y[L - 1].real() / static_cast<double>(M - L + 1),
+                     c2 = y[L + 1].real() / static_cast<double>(M - L - 1);
+        if (a > b && a >= c2 && a > 0.5 * r0 / static_cast<double>(M)) pk.push_back({a, L});
+    }
+    std::sort(pk.begin(), pk.end(), [](const auto& u, const auto& v) { return u.first > v.first; });
+    if (pk.size() > 3) pk.resize(3);
+    double e0 = 0.0;
+    for (double v : m) e0 += v * v;
+    for (const auto& [score, L] : pk) {
+        const std::size_t centre = L * D;
+        for (std::size_t P = centre > D ? centre - D : 1; P <= centre + D && P < N / 2; ++P) {
+            double e = 0.0, ex = 0.0;
+            for (std::size_t i = 0; i + P < N; ++i) {
+                const double d = m[i + P] - m[i];
+                e += d * d;
+                ex += m[i] * m[i];
+            }
+            if (ex > 1e-3 * e0 && e <= 1e-4 * ex) return P;
+        }
+    }
+    return 0;
+}
+
+bool onMainsGrid(double f) {
+    for (double mains : {50.0, 60.0}) {
+        const double k = std::round(f / mains);
+        if (k >= 1.0 && std::fabs(f - k * mains) <= 0.5) return true;
+    }
+    return false;
+}
+} // namespace
+
+DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.hum";
     const auto cfg = config();
+    const std::size_t loopP = exactLoopPeriod(in);
+    r.diagnostics["exact_loop_period_s"] = static_cast<double>(loopP) / in.sampleRate();
     for (int c = 0; c < in.channels(); ++c) {
         const auto a = analyzeHum(in.channel(c), in.sampleRate(), cfg);
         const std::string ch = std::to_string(c);
@@ -450,6 +710,11 @@ DetectionResult HumEngine::detect(const AudioBuffer& in) const {
             ev.start = 0;
             ev.length = in.channel(c).size();
             ev.kind = t.harmonic > 0 ? "hum" : (t.toneToBandDb < cfg.maskedBelowDb ? "steady-tone-masked" : "steady-tone");
+            if (loopP > 0 && !onMainsGrid(t.freqHz)) ev.kind = "loop-line"; // the loop's own partial: reported only
+            // v1.3.1 (QA harness): a 19 + 20 kHz test tone stored as 32-bit float carries perfectly steady rounding
+            // lines at every 1 kHz near -150 dBFS. Fitting them under the loud tones added -104 dB of new content.
+            // A tone that quiet is inaudible on any playback: reported only.
+            if (t.levelDbfs < cfg.minToneDbfs) ev.kind = "steady-tone-masked";
             ev.peakScore = t.freqHz;
             ev.confidence = std::min(t.presence, t.quietPresence);
             r.events.push_back(ev);
@@ -458,8 +723,10 @@ DetectionResult HumEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> HumEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> HumEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                              AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     out = in;
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;

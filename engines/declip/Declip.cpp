@@ -45,14 +45,82 @@ ClipAnalysis analyzeClipping(const std::vector<double>& x, const DeclipConfig& c
             if (a2 >= l2) ++atExtreme;
             else if (a2 >= 0.98 * e2) ++under;
         }
-        const bool pileUp = atExtreme >= 8 && atExtreme >= 2 * under;
+        bool pileUp = atExtreme >= 8 && atExtreme >= 2 * under;
+        if (pileUp && plateaus < cfg.minRuns) {
+            // v1.3.1 (QA harness): an exactly repeating waveform (a 19 + 20 kHz test tone at 48 kHz repeats every 48
+            // samples; a sample-exact loop) repeats its extreme exactly too, and 6000 single peaks were "repaired".
+            // Clipping flattens different music to one level, so the samples around each hit differ. When most hits
+            // are exact copies of the previous hit's surroundings (+-16 samples), it is repetition, not clipping.
+            constexpr std::size_t kCtx = 16;
+            const double tol = 1e-5 * std::fabs(extreme); // float rounding of a computed tone may differ by an ulp
+            std::size_t prev = x.size(), hits = 0, copies = 0;
+            for (std::size_t i = kCtx; i + kCtx < x.size(); ++i) {
+                if (!at(i)) continue;
+                if (prev < x.size() && i > prev + kCtx) {
+                    ++hits;
+                    bool same = true;
+                    for (std::size_t d = 0; d <= 2 * kCtx && same; ++d) same = std::fabs(x[prev - kCtx + d] - x[i - kCtx + d]) <= tol;
+                    copies += same ? 1 : 0;
+                }
+                prev = i;
+            }
+            if (hits > 0 && 2 * copies >= hits) pileUp = false;
+        }
         if (plateaus < cfg.minRuns && !pileUp) return 0.0;
         for (std::size_t i = 0; i < x.size(); ++i)
             if (at(i)) a.mask[i] = sign;
         return level;
     };
+    // Fallback (v1.3.1, QA harness): a click or two louder than the clip level hides it from the rules above, which
+    // only look at the extreme (10 clicks hid all 575 clipped samples of a test song). Only when they find nothing:
+    // the most frequent exact plateau value (runs of >= 3 identical samples) at >= half the extreme is the clip level
+    // when it has >= minRuns runs and what lies beyond it is a few short excursions (clicks: at most max(2, runs/4)
+    // excursions, none longer than 8 samples, fewer samples than the plateaus). Music has no repeated exact value with
+    // only spikes above it, so the path songs took before is unchanged.
+    auto hiddenPolarity = [&](double extreme, signed char sign) -> double {
+        if (sign > 0 ? !(extreme > 0.0) : !(extreme < 0.0)) return 0.0;
+        const double ext = std::fabs(extreme);
+        std::vector<std::pair<double, std::size_t>> runsAt; // (level, run length)
+        for (std::size_t i = 0; i < x.size();) {
+            const double v = x[i];
+            std::size_t j = i + 1;
+            while (j < x.size() && std::fabs(x[j] - v) <= 1e-9 * std::fabs(v)) ++j;
+            if (j - i >= kMinPlateau && sign * v >= 0.5 * ext) runsAt.emplace_back(v, j - i);
+            i = j;
+        }
+        if (runsAt.empty()) return 0.0;
+        std::sort(runsAt.begin(), runsAt.end());
+        double bestLevel = 0.0;
+        std::size_t bestRuns = 0, bestSamples = 0;
+        for (std::size_t i = 0; i < runsAt.size();) {
+            std::size_t j = i, n = 0;
+            while (j < runsAt.size() && std::fabs(runsAt[j].first - runsAt[i].first) <= 1e-9 * std::fabs(runsAt[i].first)) n += runsAt[j++].second;
+            if (j - i > bestRuns) { bestRuns = j - i; bestSamples = n; bestLevel = runsAt[i].first; }
+            i = j;
+        }
+        if (bestRuns < cfg.minRuns) return 0.0;
+        const double level = bestLevel * (1.0 - 1e-6);
+        const double over = bestLevel * (1.0 + 1e-6);
+        auto beyond = [&](std::size_t i) { return sign > 0 ? x[i] > over : x[i] < over; };
+        std::size_t excursions = 0, longest = 0, beyondSamples = 0;
+        for (std::size_t i = 0; i < x.size();) {
+            if (!beyond(i)) { ++i; continue; }
+            std::size_t j = i;
+            while (j < x.size() && beyond(j)) ++j;
+            ++excursions;
+            longest = std::max(longest, j - i);
+            beyondSamples += j - i;
+            i = j;
+        }
+        if (excursions > std::max<std::size_t>(2, bestRuns / 4) || longest > 8 || beyondSamples >= bestSamples) return 0.0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+            if ((sign > 0 ? x[i] >= level : x[i] <= level) && !beyond(i)) a.mask[i] = sign;
+        return level;
+    };
     a.posLevel = polarity(hi, 1);
     a.negLevel = polarity(lo, -1);
+    if (a.posLevel == 0.0) a.posLevel = hiddenPolarity(hi, 1);
+    if (a.negLevel == 0.0) a.negLevel = hiddenPolarity(lo, -1);
     for (std::size_t i = 0; i < x.size();) {
         if (!a.mask[i]) { ++i; continue; }
         std::size_t j = i;
@@ -225,7 +293,9 @@ DeclipConfig DeclipEngine::config() const {
     return c;
 }
 
-DetectionResult DeclipEngine::detect(const AudioBuffer& in) const {
+DetectionResult DeclipEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.declip";
     const auto cfg = config();
@@ -255,8 +325,10 @@ DetectionResult DeclipEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> DeclipEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> DeclipEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                                 AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     out = in;
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;
