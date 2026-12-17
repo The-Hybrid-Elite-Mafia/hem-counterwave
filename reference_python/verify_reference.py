@@ -5,6 +5,9 @@ Runs cw_refdump, then recomputes every quantity with NumPy / SciPy using separat
 written code (no shared implementation with the C++), and compares.
 
 Usage: verify_reference.py <path-to-cw_refdump> <work-dir>
+       verify_reference.py --qa-dump <counterwave_qa_harness crosscheck dir>
+The --qa-dump mode recomputes, in float64 NumPy/SciPy, every metric the QA harness wrote into manifest.json for its
+dumped signals (planar float32 .f32 files) and compares.
 Exit code 0 only if every check passes.
 """
 import json
@@ -664,5 +667,178 @@ def main():
     return 1 if FAILURES else 0
 
 
+# ---------------------------------------------------------------- QA harness cross-check (--qa-dump)
+
+def _kweight_sos(fs):
+    """BS.1770-4 K-weighting at any rate: analogue prototype (high shelf + RLB high-pass), bilinear with pre-warping,
+    written from the published prototype parameters (independently of the C++ code)."""
+    from scipy.signal import tf2sos
+    f0, gain_db, q = 1681.974450955533, 3.999843853973347, 0.7071752369554196
+    k = np.tan(np.pi * f0 / fs)
+    vh = 10.0 ** (gain_db / 20.0)
+    vb = vh ** 0.4996667741545416
+    a0 = 1.0 + k / q + k * k
+    shelf_b = np.array([vh + vb * k / q + k * k, 2.0 * (k * k - vh), vh - vb * k / q + k * k]) / a0
+    shelf_a = np.array([a0, 2.0 * (k * k - 1.0), 1.0 - k / q + k * k]) / a0
+    f1, q1 = 38.13547087602444, 0.5003270373238773
+    k1 = np.tan(np.pi * f1 / fs)
+    a1 = 1.0 + k1 / q1 + k1 * k1
+    hp_b = np.array([1.0, -2.0, 1.0])
+    hp_a = np.array([a1, 2.0 * (k1 * k1 - 1.0), 1.0 - k1 / q1 + k1 * k1]) / a1
+    return np.vstack([tf2sos(shelf_b, shelf_a), tf2sos(hp_b, hp_a)])
+
+
+def _lufs(chans, fs):
+    from scipy.signal import sosfilt
+    sos = _kweight_sos(fs)
+    y = [sosfilt(sos, c) for c in chans]
+    block, hop = int(round(0.4 * fs)), int(round(0.1 * fs))
+    n = len(chans[0])
+    if n < block:
+        return -np.inf
+    starts = np.arange(0, n - block + 1, hop)
+    z = np.zeros(len(starts))
+    for c in y:
+        cs = np.concatenate([[0.0], np.cumsum(c * c)])
+        z += (cs[starts + block] - cs[starts]) / block
+    loud = -0.691 + 10.0 * np.log10(np.maximum(z, 1e-300))
+    g = loud > -70.0
+    if not g.any():
+        return -np.inf
+    rel = -0.691 + 10.0 * np.log10(np.mean(z[g])) - 10.0
+    g2 = g & (loud > rel)
+    return -0.691 + 10.0 * np.log10(np.mean(z[g2])) if g2.any() else -np.inf
+
+
+def _true_peak(chans):
+    from scipy.signal import resample_poly
+    return 20.0 * np.log10(max(np.max(np.abs(resample_poly(c, 4, 1))) for c in chans) + 1e-300)
+
+
+def _bark_power(chans, fs):
+    edges = np.array([20, 100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150, 3700,
+                      4400, 5300, 6400, 7700, 9500, 12000, 15500], dtype=float)
+    n = 1 << int(np.ceil(np.log2(0.085 * fs)))
+    hop = n // 2
+    w = 0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(n) / n)
+    psd = np.zeros(n // 2 + 1)
+    N = len(chans[0])
+    for c in chans:
+        s = 0
+        while True:
+            seg = np.zeros(n)
+            m = max(0, min(n, N - s))
+            seg[:m] = c[s:s + m]
+            psd += np.abs(np.fft.rfft(seg * w)) ** 2
+            if s + n >= N:
+                break
+            s += hop
+    f = np.arange(n // 2 + 1) * fs / n
+    band = np.zeros(len(edges) - 1)
+    idx = np.searchsorted(edges, f, side="right") - 1
+    ok = (idx >= 0) & (idx < len(band))
+    np.add.at(band, idx[ok], psd[ok])
+    return edges, band
+
+
+def _bark_error(ref, test, fs):
+    edges, a = _bark_power(ref, fs)
+    _, b = _bark_power(test, fs)
+    total = a.sum()
+    errs = []
+    for i in range(len(a)):
+        if edges[i + 1] > fs / 2.0 or a[i] <= total * 1e-9:
+            continue
+        errs.append(abs(10.0 * np.log10(max(b[i], 1e-300) / a[i])))
+    return (max(errs), float(np.mean(errs))) if errs else (0.0, 0.0)
+
+
+def _thdn(chans, fs, f0):
+    fund = resid = 0.0
+    for c in chans:
+        N = len(c)
+        t = np.arange(N // 10, N - N // 10, dtype=float)
+        x = c[N // 10:N - N // 10]
+        A = np.column_stack([np.sin(2 * np.pi * f0 / fs * t), np.cos(2 * np.pi * f0 / fs * t), np.ones_like(t)])
+        coef, *_ = np.linalg.lstsq(A, x, rcond=None)
+        f = A[:, :2] @ coef[:2]
+        fund += np.sum(f * f)
+        resid += np.sum((x - f - coef[2]) ** 2)
+    return 10.0 * np.log10(resid / fund)
+
+
+def _db(v):
+    return 10.0 * np.log10(v) if v > 0 else -400.0
+
+
+def qa_dump_main(d):
+    d = Path(d)
+    man = json.loads((d / "manifest.json").read_text())
+    sigs = {}
+    for e in man["signals"]:
+        raw = np.fromfile(d / e["file"], dtype="<f4").astype(np.float64)
+        sigs[e["name"]] = raw.reshape(e["channels"], e["frames"])
+    check("qa_manifest_has_signals", len(sigs) >= 3, f"{len(sigs)} dumped signals")
+    worst = {}
+
+    def cmp(key, py, cpp, tol, rel=False):
+        err = abs(py - cpp) / max(abs(cpp), 1e-30) if rel else abs(py - cpp)
+        worst[key + "#"] = max(worst.get(key + "#", 0.0), err)
+        return err <= tol
+
+    bad = []
+    for e in man["signals"]:
+        x, fs, m = sigs[e["name"]], float(e["sample_rate"]), e["cpp"]
+        name = e["name"]
+        finite = bool(np.all(np.isfinite(x)))
+        if finite == m["has_nan_or_inf"]:
+            bad.append(f"{name}: has_nan_or_inf")
+        if not finite:
+            continue
+        energy = float(np.sum(x * x))
+        checks = [
+            ("rms_db", _db(energy / x.size), m["rms_db"], 1e-6),
+            ("peak_dbfs", 20 * np.log10(np.max(np.abs(x)) + 1e-300), m["peak_dbfs"], 1e-6),
+            ("lufs", _lufs(list(x), fs), m["lufs"], 1e-6),
+            ("dc", float(np.max(np.abs(np.mean(x, axis=1)))), m["dc"], 1e-9),
+        ]
+        if x.shape[0] >= 2:
+            L, R = x[0] - x[0].mean(), x[1] - x[1].mean()
+            den = np.sqrt(np.sum(L * L) * np.sum(R * R))
+            checks.append(("correlation", float(np.sum(L * R) / den) if den > 0 else 1.0, m["correlation"], 1e-6))
+        if "thdn_db" in m:
+            checks.append(("thdn_db", _thdn(list(x), fs, m["thdn_hz"]), m["thdn_db"], 1e-4))
+        if "ref" in m:
+            r = sigs[m["ref"]]
+            de = float(np.sum((r - x) ** 2))
+            er = float(np.sum(r * r))
+            checks.append(("sdr_db", _db(er / de) if de > 0 else 400.0, m["sdr_db"], 1e-6))
+            checks.append(("null_db", _db(de / er), m["null_db"], 1e-6))
+            bmax, bmean = _bark_error(list(r), list(x), fs)
+            checks.append(("bark_max_db", bmax, m["bark_max_db"], 1e-6))
+            checks.append(("bark_mean_db", bmean, m["bark_mean_db"], 1e-6))
+        for key, py, cpp, tol in checks:
+            if not (np.isfinite(py) and np.isfinite(cpp)):
+                if not (np.isinf(py) and np.isinf(cpp)):
+                    bad.append(f"{name}.{key}: python {py} vs C++ {cpp}")
+                continue
+            if not cmp(key, py, cpp, tol):
+                bad.append(f"{name}.{key}: python {py:.9g} vs C++ {cpp:.9g}")
+        # true peak: different interpolation filters (SciPy polyphase vs the harness's Kaiser sinc): 0.1 dB, and never
+        # under the sample peak
+        tp = _true_peak(list(x))
+        if not (abs(tp - m["true_peak_dbtp"]) <= 0.1 and m["true_peak_dbtp"] >= m["peak_dbfs"] - 1e-9):
+            bad.append(f"{name}.true_peak_dbtp: SciPy {tp:.4f} vs C++ {m['true_peak_dbtp']:.4f}")
+        worst["true_peak_dbtp#"] = max(worst.get("true_peak_dbtp#", 0.0), abs(tp - m["true_peak_dbtp"]))
+    summary = ", ".join(f"{k[:-1]} {v:.1e}" for k, v in sorted(worst.items()) if k.endswith("#"))
+    check("qa_harness_metrics_match_float64_numpy_scipy", not bad,
+          (f"{len(man['signals'])} signals; largest differences: {summary}") if not bad else "; ".join(bad[:12]))
+    (d / "python_qa_crosscheck.json").write_text(json.dumps({"numpy": np.__version__, "results": RESULTS, "mismatches": bad}, indent=2))
+    print(f"\n{len(RESULTS) - len(FAILURES)}/{len(RESULTS)} QA harness cross-checks passed")
+    return 1 if FAILURES else 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--qa-dump":
+        sys.exit(qa_dump_main(sys.argv[2]))
     sys.exit(main())

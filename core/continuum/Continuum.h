@@ -62,6 +62,7 @@ struct Settings {
     dna::Settings dna;                // Musical DNA profile and user overrides
     budget::Level budget = budget::Level::Normal; // Phase R correction budget (cumulative damage prevention); Off = DNA only
     std::optional<budget::Limits> budgetLimits;   // custom limits (default: Limits::forLevel(budget))
+    double footprintSlack = 4.0; // a repair credited inside its footprint must still keep its FULL change under 4x the DNA limits
 };
 
 struct Action {
@@ -110,6 +111,7 @@ struct StageOutcome {
     bool judged = false;
     budget::StageReport budget;     // cumulative correction budget after this stage (when the budget is on)
     bool budgetJudged = false;
+    double footprintShare = 0.0;    // share of the kept change inside the defect the engine found (credited, see Result)
 };
 
 struct Result {
@@ -124,6 +126,9 @@ struct Result {
     // Stages the guards rejected at every strength, as "<id>: <reason>". A rejected stage is skipped: the song stays
     // as it was before that stage and every later approved stage still runs and is judged on its own.
     std::vector<std::string> rejected;
+    // Energy of the repairs' footprint changes, credited to the defects they found (dB re song). The final DNA verdict
+    // and budget judge the restored song with these taken out, i.e. only the collateral changes.
+    double explainedDbReSong = -400.0;
 };
 
 // Runs the approved actions. Fails if nothing is approved or the plan was made for different audio.
