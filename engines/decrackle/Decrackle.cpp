@@ -331,7 +331,9 @@ CrackleConfig DecrackleEngine::config() const {
     return c;
 }
 
-DetectionResult DecrackleEngine::detect(const AudioBuffer& in) const {
+DetectionResult DecrackleEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.decrackle";
     const auto cfg = config();
@@ -408,8 +410,10 @@ DetectionResult DecrackleEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> DecrackleEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> DecrackleEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                                    AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     out = in;
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;

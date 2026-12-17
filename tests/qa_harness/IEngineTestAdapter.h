@@ -90,6 +90,9 @@ public:
     // Return false when the engine is not meant to be changed while it runs (the gate then checks that separate
     // instances can run on separate threads at the same time instead).
     virtual bool mutateFromOtherThread(int /*iteration*/) { return false; }
+
+    // Optional one-line account of the last run (events found / approved, stages, back-off), shown in the report.
+    virtual std::string lastRunNote() const { return {}; }
 };
 
 } // namespace qa

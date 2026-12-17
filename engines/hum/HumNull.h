@@ -46,6 +46,12 @@ struct HumConfig {
     double isolationHz = 6.0;       // no other lines within +-6 Hz (median over windows)...
     double maxNeighbourLines = 1.0; // ... beyond this many (loops and repeated notes make combs)
     double neighbourLineDb = 12.0;  // ... counting only clear lines (random spectral peaks reach 6 dB often)
+    double combStandDb = 10.0;      // evenly spaced steady teeth within +-isolationHz, less than 10 dB under the line =
+                                    // a repeating part's comb (looped kick/808/bar), not hum
+    double memberCombStandDb = 3.0; // a family member on a comb must stand 3 dB clear of the teeth either side
+    double mainsSeedTolHz = 0.05;   // one strict tone within 0.05 Hz of k x 50/60 Hz may seed a mains family test
+    double provenMemberSteadiness = 0.8; // members of a mains family proven by 2 lines on exact mains harmonics ...
+    double mainsMemberMaxAboveDb = 20.0; // ... may stand up to 20 dB over the family's lines (hum falls about 1/h)
     double steadySec = 4.0;         // phase steadiness: fixed-frequency phasors per 4 s window, hop 2 s
     std::size_t steadyGroup = 5;    // ... phase steps averaged over 5 neighbouring windows
     double minSteadiness = 0.6;     // ... music ~0.4-0.5, a steady tone up to 1 (less under loud music)
@@ -86,6 +92,9 @@ HumAnalysis analyzeHum(const std::vector<double>& x, double sampleRate, const Hu
 // Mean over groups of neighbouring windows of |mean unit phase step| of the fixed-frequency phasor at f: a steady
 // tone advances by a nearly constant angle from window to window (about 1); music does not (about 0.4).
 double phaseSteadiness(const std::vector<double>& x, double sampleRate, double f, const HumConfig& cfg);
+// true when f is one tooth of a repeating part's comb (a looped kick, 808 or bar): steady teeth within +-isolationHz
+// of f, evenly spaced around it (at -s and +s, or at s and 2s on one side), less than standDb below it
+bool steadyCombNeighbour(const std::vector<double>& x, double sampleRate, double f, const HumConfig& cfg, double standDb);
 // Subtracts harmonics h x f1. Per 8 s window (hop 4 s, Hann overlap-add) the fundamental is re-found within
 // +-searchHz (golden section on the summed magnitudes of the lowest three members), then each harmonic's amplitude
 // and phase are fitted by weighted least squares at exactly h x that frequency.

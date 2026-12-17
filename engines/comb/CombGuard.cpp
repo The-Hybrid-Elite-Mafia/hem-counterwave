@@ -226,7 +226,9 @@ CombConfig CombEngine::config() const {
     return c;
 }
 
-DetectionResult CombEngine::detect(const AudioBuffer& in) const {
+DetectionResult CombEngine::detect(const AudioBuffer& inRaw) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.comb";
     const auto cfg = configForRate(in.sampleRate());
@@ -255,8 +257,10 @@ DetectionResult CombEngine::detect(const AudioBuffer& in) const {
     return r;
 }
 
-std::expected<ProcessReport, std::string> CombEngine::process(const AudioBuffer& in, const DetectionResult& approved,
+std::expected<ProcessReport, std::string> CombEngine::process(const AudioBuffer& inRaw, const DetectionResult& approved,
                                                               AudioBuffer& out) const {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     out = in;
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;

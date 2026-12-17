@@ -121,8 +121,9 @@ struct Result {
     budget::Report finalBudget;               // whole chain against the untouched original (when the budget is on)
     bool budgetOn = false;
     std::vector<budget::OverlapFinding> overlaps; // stages that re-worked the same time-frequency information
-    bool stopped = false;
-    std::string stopReason;
+    // Stages the guards rejected at every strength, as "<id>: <reason>". A rejected stage is skipped: the song stays
+    // as it was before that stage and every later approved stage still runs and is judged on its own.
+    std::vector<std::string> rejected;
 };
 
 // Runs the approved actions. Fails if nothing is approved or the plan was made for different audio.

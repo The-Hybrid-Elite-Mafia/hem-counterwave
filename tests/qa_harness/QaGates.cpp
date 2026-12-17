@@ -199,7 +199,9 @@ void gate2RealWork(const AdapterFactory& make, Report& r, const GateOptions& o) 
         }
         finite = finite && !hasNanOrInf(*y);
         shape = shape && y->sameShape(x);
-        change.push_back(diffEnergy(x, *y));
+        // a finish (compressor + loudness match + peak ceiling) moves the overall level by design; its amount of change
+        // is the change in shape, so it is measured on the output matched back to the input's loudness
+        change.push_back(inf.changesCleanByDesign && s > 0.0f ? diffEnergy(x, withGainDb(*y, loudnessMatchGainDb(x, *y))) : diffEnergy(x, *y));
         ys.push_back(std::move(*y));
     }
     if (!ran) return;
@@ -207,13 +209,14 @@ void gate2RealWork(const AdapterFactory& make, Report& r, const GateOptions& o) 
     bool mono = true;
     for (std::size_t i = 1; i < change.size(); ++i) mono = mono && change[i] >= change[i - 1] * (1.0 - 1e-9);
     const double ex = energy(x);
-    check(r, G, S, "amount of change never shrinks as strength rises", mono, NAN, NAN, {}, [&] {
+    check(r, G, S, std::string("amount of change never shrinks as strength rises") + (inf.changesCleanByDesign ? " (loudness-matched)" : ""), mono, NAN, NAN, {}, [&] {
         std::string s;
         for (double v : change) s += (s.empty() ? "" : " / ") + fmtNum(v > 0 ? 10.0 * std::log10(v / ex) : -400.0, 1);
         return s + " dB re input";
     }());
     r.row(S).monotonic = mono;
     const Signal& full = ys.back();
+    if (const std::string n = a->lastRunNote(); !n.empty()) info(r, G, S, "what the engine found and did at 100 %", NAN, "", n);
     if (inf.repairs) check(r, G, S, "does real work at 100 % (output differs from the input)", change.back() > 0.0, change.back() > 0 ? 10.0 * std::log10(change.back() / ex) : -400.0, NAN, "dB re input");
     if (!inf.strengthOnOff && ys.size() == 5) {
         // dry/wet phase cancellation: at 50 % no Bark band may fall more than 1 dB under both the dry and the 100 % output
@@ -255,11 +258,14 @@ void gate2RealWork(const AdapterFactory& make, Report& r, const GateOptions& o) 
         check(r, G, S, "loudness-matched defect reduction at 100 % (" + c.name + ")", red.deltaDb() >= inf.minReductionDb, red.deltaDb(), inf.minReductionDb, "dB",
               "before " + fmtNum(red.beforeDb) + ", after " + fmtNum(red.afterDb) + " " + c.defectUnit + "; output matched by " + fmtNum(red.matchGainDb) + " dB");
         // no credit for dulling the top end: above 4 kHz the output must be no further from the clean original than the input was
+        // (finishes change the balance on purpose: their clean-bed tonal-balance check below applies instead)
+        if (!inf.changesCleanByDesign) {
         const Signal mo = withGainDb(full, red.matchGainDb), mi = withGainDb(x, loudnessMatchGainDb(c.clean, x));
         const BarkError hfOut = barkErrorDb(c.clean, mo, 4000.0), hfIn = barkErrorDb(c.clean, mi, 4000.0);
         check(r, G, S, "top end (Bark bands above 4 kHz) no further from the clean original than the input was", hfOut.meanDb <= std::max(hfIn.meanDb, 0.5) + 1.0, hfOut.meanDb,
               std::max(hfIn.meanDb, 0.5) + 1.0, "dB mean", "input " + fmtNum(hfIn.meanDb) + " dB");
-        const long lag = bestLag(c.clean, full, 4096);
+        }
+        const long lag = bestLag(x, full, 4096);
         check(r, G, S, "output time-aligned with the input (cross-correlation lag)", lag == 0, static_cast<double>(lag), 0.0, "samples");
     }
     const double tpIn = truePeakDbtp(x), tpClean = truePeakDbtp(c.clean), tpOut = truePeakDbtp(full);
@@ -502,6 +508,22 @@ void gate4RealtimeSafety(const AdapterFactory& make, Report& r, const GateOption
         const bool ok = y && !hasNanOrInf(*y) && y->sameShape(bad);
         check(r, G, S, std::string(gen::faultName(f)) + " in: output finite (enabled, 100 %)", ok, NAN, NAN, {}, y ? "" : y.error());
         clean = clean && ok;
+        if (ok && f == gen::Fault::Loud100dB && fresh) {
+            // the burst must stay a local event: away from it (more than 1 s either side) the song keeps the level it has
+            // without the burst (a loudness match or a gain computer hijacked by one spike would move all of it)
+            const std::size_t b0 = bad.frames() / 2, guard = static_cast<std::size_t>(bad.sampleRate);
+            double eF = 0.0, eY = 0.0;
+            for (int ch = 0; ch < bad.channels(); ++ch)
+                for (std::size_t i = 0; i < bad.frames(); ++i) {
+                    if (i + guard > b0 && i < b0 + static_cast<std::size_t>(0.05 * bad.sampleRate) + guard) continue;
+                    eF += static_cast<double>((*fresh)[ch][i]) * (*fresh)[ch][i];
+                    eY += static_cast<double>((*y)[ch][i]) * (*y)[ch][i];
+                }
+            const double d = eF > 0.0 && eY > 0.0 ? 10.0 * std::log10(eY / eF) : 0.0;
+            const bool local = std::fabs(d) <= 3.0;
+            check(r, G, S, "+100 dBFS burst stays local (level of the rest of the song vs a run without it)", local, d, 3.0, "dB");
+            clean = clean && local;
+        }
         // recovery: the next run of normal audio (no reset in between) gives the normal answer
         Signal after;
         a->setStrength(1.0f);

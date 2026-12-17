@@ -107,9 +107,16 @@ public:
         auto r = e_->process(x, approved, y);
         if (!r) return std::unexpected(r.error());
         out = toSignal(y);
+        std::map<std::string, int> kinds;
+        for (const auto& ev : det.events) ++kinds[ev.kind];
+        note_ = std::to_string(det.events.size()) + " event(s) detected";
+        for (const auto& [k, n] : kinds) note_ += (kinds.begin()->first == k ? ": " : ", ") + std::to_string(n) + " " + k;
+        note_ += "; " + std::to_string(approved.events.size()) + " approved; " + std::to_string(r->eventsRepaired) + " repaired, " +
+                 std::to_string(r->samplesModified) + " samples changed";
         return {};
     }
     ArtifactCase generateArtifactInput(double fs, std::uint64_t seed) const override { return case_(fs, seed); }
+    std::string lastRunNote() const override { return note_; }
 
 private:
     AdapterInfo info_;
@@ -121,6 +128,7 @@ private:
     std::unique_ptr<::cw::IEngine> e_;
     float strength_ = 0.0f;
     bool bypass_ = true;
+    std::string note_;
 };
 
 // ------------------------------------------------------------------ cases (all from qa::gen)
@@ -159,14 +167,22 @@ ArtifactCase noiseCase(double fs, std::uint64_t seed) {
     return voiceCase(fs, 10.0, seed, "broadband white noise at -30 dB re the music", [&](Signal& s) { gen::addNoise(s, -30.0, seed + 103); });
 }
 ArtifactCase fizzCase(double fs, std::uint64_t seed) {
-    auto c = bedCase(fs, 8.0, seed, "7-11 kHz fizz bursts (25 ms, every 0.25 s, -12 dB re the music)",
-                     [&](Signal& s) { gen::addSibilance(s, 7000.0, 11000.0, -12.0, 0.25, 25.0, seed + 104); });
+    auto c = bedCase(fs, 8.0, seed, "AI fizz: the band above 5 kHz flickers at random (4 dB, 8 ms steps)",
+                     [&](Signal& s) { gen::addFizz(s, 5000.0, 4.0, seed + 104); });
     c.defectDb = bandError(c.clean, 4000.0, 20000.0);
     c.defectUnit = "dB error 4-20 kHz";
     return c;
 }
 ArtifactCase humCase(double fs, std::uint64_t seed) {
-    return bedCase(fs, 10.0, seed, "60 Hz hum + 2 harmonics at -25 dB re the music", [](Signal& s) { gen::addHum(s, 60.0, -25.0, 3); });
+    // 132 BPM: a kick on every beat puts steady comb teeth every 2.2 Hz, between the hum lines. (At 120 BPM the teeth
+    // fall every 2 Hz, exactly ON 60/120/180 Hz: hum and kick share those frequencies and no single-file method can
+    // split them; that is a documented limit, not something this case measures.)
+    ArtifactCase c;
+    c.name = "60 Hz hum + 2 harmonics at -15 dB re the music, 30 s at 132 BPM (bass and kick in the same band)";
+    c.clean = gen::musicBed(fs, 30.0, seed, false, 132.0).mix;
+    c.dirty = c.clean;
+    gen::addHum(c.dirty, 60.0, -15.0, 3);
+    return c;
 }
 ArtifactCase combCase(double fs, std::uint64_t seed) {
     return bedCase(fs, 10.0, seed, "comb filter, 2.3 ms echo at 0.25", [](Signal& s) { gen::combFilter(s, 2.3, 0.25); });
@@ -201,9 +217,9 @@ ArtifactCase smearCase(double fs, std::uint64_t seed) {
 }
 ArtifactCase warbleCase(double fs, std::uint64_t seed) {
     ArtifactCase c;
-    c.name = "independent 20-cent FM wobble on every harmonic of a held voice";
+    c.name = "warble: independent 10-cent random FM (20 Hz bandwidth) + 1 dB AM on every harmonic of a held voice";
     c.clean = gen::harmonicTone(fs, 10.0, 196.0, 0.0, seed);
-    c.dirty = gen::harmonicTone(fs, 10.0, 196.0, 20.0, seed);
+    c.dirty = gen::harmonicTone(fs, 10.0, 196.0, 10.0, seed);
     c.defectDb = [](const Signal& y) {
         const auto cfg = ::cw::warble::configForRate(y.sampleRate);
         double sum = 0.0;
@@ -258,10 +274,10 @@ ArtifactCase sibilanceCase(double fs, std::uint64_t seed) {
 }
 ArtifactCase glueCase(double fs, std::uint64_t seed) {
     ArtifactCase c;
-    c.name = "uneven dynamics: the music bed with its second half 9 dB louder";
+    c.name = "uneven dynamics: the music bed with its first half 9 dB quieter (loud half peaks at -1 dBFS)";
     c.clean = gen::musicBed(fs, 12.0, seed).mix;
     for (auto& ch : c.clean.ch)
-        for (std::size_t i = ch.size() / 2; i < ch.size(); ++i) ch[i] *= 2.818f;
+        for (std::size_t i = 0; i < ch.size() / 2; ++i) ch[i] *= 0.3548f;
     c.dirty = c.clean;
     // a bus compressor's job: hold the level steadier. Defect = spread of 3 s loudness (max - min), lower is glued
     c.defectDb = [](const Signal& y) {
@@ -385,27 +401,29 @@ private:
 // The learned networks are not shipped (model pack delivered separately, licence-restricted), so this adapter runs
 // everything CounterWave's own C++ does around them (resampling to the model rate, packed torch-compatible STFT,
 // 10 s chunks with 1 s crossfades, inverse STFT, resampling back, the quieter-than-input safety catch) with a
-// deterministic stand-in core: a spectral noise gate with a fixed floor estimate per bin (the 10th percentile of the
+// deterministic stand-in core: spectral subtraction with a fixed floor estimate per bin (the 10th percentile of the
 // chunk's frames). It proves the pipeline is transparent and carries a spectral repair through intact; it says
 // nothing about the networks' own quality.
 class GateModel final : public ::cw::neural::ISpectralModel {
 public:
-    explicit GateModel(double depth) : depth_(depth) {}
+    explicit GateModel(double amount) : amount_(amount) {}
+    // Spectral subtraction with a per-bin floor = the 10th percentile of that bin's magnitude over the chunk (a
+    // stationary-noise estimate); gain sqrt(max(0, 1 - floor^2 / |X|^2)), applied by `amount` (0 = identity).
     std::expected<void, std::string> run(const std::vector<float>& spec, std::size_t frames, std::vector<float>& out) override {
         out = spec;
-        if (depth_ <= 0.0 || frames == 0) return {};
-        std::vector<double> mag(frames);
+        if (amount_ <= 0.0 || frames == 0) return {};
+        std::vector<double> mag(frames), sorted(frames);
         for (int row = 0; row < ::cw::neural::kRows; ++row) {
             const std::size_t base = static_cast<std::size_t>(row) * frames * 2;
-            for (std::size_t f = 0; f < frames; ++f) mag[f] = std::hypot(spec[base + 2 * f], spec[base + 2 * f + 1]);
-            std::vector<double> sorted = mag;
+            for (std::size_t f = 0; f < frames; ++f) mag[f] = std::hypot(static_cast<double>(spec[base + 2 * f]), static_cast<double>(spec[base + 2 * f + 1]));
+            sorted = mag;
             const auto q = sorted.begin() + static_cast<long>(sorted.size() / 10);
             std::nth_element(sorted.begin(), q, sorted.end());
-            const double floor = *q * 1.6;
+            const double floor2 = *q * *q;
             for (std::size_t f = 0; f < frames; ++f) {
-                const double m = mag[f];
-                const double g = m > 0.0 ? std::max(0.0, 1.0 - depth_ * floor * floor / (m * m)) : 0.0;
-                const double gg = std::max(g, 1.0 - depth_);
+                const double m2 = mag[f] * mag[f];
+                const double g = m2 > 0.0 ? std::sqrt(std::max(0.0, 1.0 - floor2 / m2)) : 0.0;
+                const double gg = 1.0 - amount_ * (1.0 - g);
                 out[base + 2 * f] = static_cast<float>(spec[base + 2 * f] * gg);
                 out[base + 2 * f + 1] = static_cast<float>(spec[base + 2 * f + 1] * gg);
             }
@@ -414,7 +432,7 @@ public:
     }
 
 private:
-    double depth_;
+    double amount_;
 };
 
 class NeuralAdapter final : public IEngineTestAdapter {
@@ -462,7 +480,9 @@ public:
         out = toSignal(y);
         return {};
     }
-    ArtifactCase generateArtifactInput(double fs, std::uint64_t seed) const override { return noiseCase(fs, seed); }
+    ArtifactCase generateArtifactInput(double fs, std::uint64_t seed) const override {
+        return bedCase(fs, 8.0, seed, "broadband white noise at -30 dB re the music", [&](Signal& s) { gen::addNoise(s, -30.0, seed + 111); });
+    }
 
 private:
     AdapterInfo info_;
@@ -623,7 +643,7 @@ std::vector<Registered> build() {
     add(engineInfo("comb", "engines/comb", "COMB GUARD: a fixed short echo inside a channel, undone exactly", 10.0), [] { return std::make_unique<e::comb::CombEngine>(); },
         {"comb-filter"}, combCase);
     {
-        auto i = engineInfo("glue", "engines/glue", "GLUE BUS: bus compressor + 2-band dynamic EQ, loudness matched (a finish, opt-in)", 0.5, true);
+        auto i = engineInfo("glue", "engines/glue", "GLUE BUS: bus compressor + 2-band dynamic EQ, loudness matched (a finish, opt-in)", 0.5);
         i.changesCleanByDesign = true;
         add(i, [] { return std::make_unique<e::glue::GlueEngine>(); }, {"glue-bus"}, glueCase);
     }

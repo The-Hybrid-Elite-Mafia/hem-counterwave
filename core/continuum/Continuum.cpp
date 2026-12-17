@@ -371,7 +371,9 @@ double slotStrengthOf(const Settings& s, const std::string& id) {
 }
 } // namespace
 
-std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s) {
+std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings& s) {
+    const FiniteInput finite(xRaw); // NaN / Inf read as silence (the fingerprint is of the cleaned samples, as in execute)
+    const AudioBuffer& x = finite.get();
     if (x.channels() < 1 || x.frames() == 0) return std::unexpected("Continuum: empty audio");
     for (const auto& id : s.skip)
         if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, comb, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue)"));
@@ -519,7 +521,9 @@ std::expected<void, std::string> approve(Plan& p, const std::string& which) {
     return {};
 }
 
-std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& plan, const Settings& s) {
+std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& plan, const Settings& s) {
+    const FiniteInput finite(xRaw);
+    const AudioBuffer& x = finite.get();
     if (sampleFingerprint(x) != plan.sourceFingerprint) return std::unexpected("Continuum: the plan was made for different audio");
     std::size_t approved = 0;
     for (const auto& a : plan.actions) approved += a.approved;
@@ -557,11 +561,6 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         st.name = a.name;
         if (!a.approved) {
             st.status = a.proposed ? "skipped: not approved" : "not proposed (" + a.abstainReason + ")";
-            R.stages.push_back(std::move(st));
-            continue;
-        }
-        if (R.stopped) {
-            st.status = "not run: Continuum stopped earlier (" + R.stopReason + ")";
             R.stages.push_back(std::move(st));
             continue;
         }
@@ -644,10 +643,9 @@ std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& pla
         st.budget = br;
         if (!ok) {
             const bool dnaFail = !v.pass;
-            st.status = dnaFail ? "rejected: it damaged the music at every strength (" + std::string(v.worstId) + ")"
-                                : "rejected: it went over the correction budget at every strength (" + br.report.worstId + ")";
-            R.stopped = true;
-            R.stopReason = a.id + (dnaFail ? " failed the Musical DNA check" : " went over the correction budget");
+            st.status = dnaFail ? "rejected and skipped: it damaged the music at every strength (" + std::string(v.worstId) + ")"
+                                : "rejected and skipped: it went over the correction budget at every strength (" + br.report.worstId + ")";
+            R.rejected.push_back(a.id + (dnaFail ? ": failed the Musical DNA check" : ": went over the correction budget"));
             R.stages.push_back(std::move(st));
             continue;
         }
@@ -748,7 +746,11 @@ std::string toPlainText(const Result& r) {
         }
         o << "\n";
     }
-    if (r.stopped) o << "Stopped: " << r.stopReason << ". Later stages were not run.\n";
+    if (!r.rejected.empty()) {
+        o << "Skipped (rejected by the guards; the song was left as it was before each of them, later stages still ran):";
+        for (std::size_t i = 0; i < r.rejected.size(); ++i) o << (i ? "; " : " ") << r.rejected[i];
+        o << "\n";
+    }
     o << "Final check against the original: " << r.finalVerdict.text << "\n";
     o << "Residual check: " << r.verification.text << "\n";
     if (r.budgetOn) o << "Correction budget against the untouched original: " << budget::toPlainText(r.finalBudget);
@@ -758,7 +760,9 @@ std::string toPlainText(const Result& r) {
 
 std::string toJson(const Result& r) {
     std::ostringstream o;
-    o << "{\"stopped\":" << (r.stopped ? "true" : "false") << ",\"stages\":[";
+    o << "{\"rejected\":[";
+    for (std::size_t i = 0; i < r.rejected.size(); ++i) o << (i ? "," : "") << "\"" << r.rejected[i] << "\"";
+    o << "],\"stages\":[";
     for (std::size_t i = 0; i < r.stages.size(); ++i) {
         const auto& s = r.stages[i];
         if (i) o << ",";

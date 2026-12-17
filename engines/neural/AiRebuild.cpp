@@ -365,8 +365,10 @@ std::expected<void, std::string> runChunked(ISpectralModel& model, int hop, int 
 }
 
 // ---------------------------------------------------------------- the chain
-std::expected<RebuildReport, std::string> rebuildStem(const AudioBuffer& in, const Recipe& recipe, const ModelLoader& loader, AudioBuffer& out,
+std::expected<RebuildReport, std::string> rebuildStem(const AudioBuffer& inRaw, const Recipe& recipe, const ModelLoader& loader, AudioBuffer& out,
                                                       const RebuildProgress& progress) {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     const auto t0 = std::chrono::steady_clock::now();
     const int ch = in.channels();
     if (ch < 1 || ch > 2) return std::unexpected("AI Rebuild takes a mono or stereo stem");

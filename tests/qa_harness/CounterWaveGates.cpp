@@ -108,7 +108,7 @@ struct SlotRun {
     std::string status;
     double keptShare = 0.0;
     std::size_t eventsAtRun = 0;
-    bool dnaPass = false, budgetPass = true, stopped = false;
+    bool dnaPass = false, budgetPass = true, anyRejected = false;
     AudioBuffer restored;
     std::string error;
 };
@@ -147,7 +147,7 @@ SlotRun runSlot(const std::string& slot, const AudioBuffer& x, cwc::Settings st)
         }
     s.dnaPass = res->finalVerdict.pass;
     s.budgetPass = !res->budgetOn || res->finalBudget.pass;
-    s.stopped = res->stopped;
+    s.anyRejected = !res->rejected.empty();
     s.restored = std::move(res->restored);
     return s;
 }

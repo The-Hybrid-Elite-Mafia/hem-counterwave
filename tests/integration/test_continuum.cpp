@@ -137,7 +137,7 @@ TEST(continuum_full_restore_improves_and_keeps_dna) {
     INFO("SNR before %.2f dB after %.2f dB", before, after);
     for (const auto& st : r->stages) INFO("%-10s %s (%zu events, change %.1f dB)", st.id.c_str(), st.status.c_str(), st.eventsAtRun, st.changeDbReSong);
     CHECK(after > before + 0.5);
-    CHECK(!r->stopped);
+    CHECK(r->rejected.empty());
     CHECK(r->finalVerdict.pass);
     CHECK(r->ledger.has_value());
     CHECK(r->verification.pass);
@@ -196,7 +196,7 @@ TEST(continuum_weights_change_smoothly) {
     CHECK(maxSlope <= bound);
 }
 
-TEST(continuum_stops_when_a_stage_breaks_the_dna) {
+TEST(continuum_skips_a_stage_that_breaks_the_dna_and_runs_the_rest) {
     const auto& c = damagedCase();
     continuum::Settings s;
     // an impossible timbre limit: any audible spectral change fails, even after masking and back-off
@@ -211,18 +211,23 @@ TEST(continuum_stops_when_a_stage_breaks_the_dna) {
     CHECK(r.has_value());
     if (!r) return;
     for (const auto& st : r->stages) INFO("%-10s %s", st.id.c_str(), st.status.c_str());
-    INFO("stopped=%d reason: %s", r->stopped ? 1 : 0, r->stopReason.c_str());
-    CHECK(r->stopped);
-    bool rejected = false, notRunAfter = false;
+    INFO("rejected and skipped: %zu", r->rejected.size());
+    CHECK(!r->rejected.empty());
+    // a rejected stage no longer stops the chain: every approved stage after it is still run and judged
+    bool rejected = false, judgedAfter = false, notRun = false;
     for (const auto& st : r->stages) {
-        if (st.status.rfind("rejected", 0) == 0) rejected = true;
-        else if (rejected && st.status.rfind("not run", 0) == 0) notRunAfter = true;
+        if (st.status.rfind("rejected and skipped", 0) == 0) {
+            if (rejected) judgedAfter = true;
+            rejected = true;
+        } else if (rejected && st.judged) judgedAfter = true;
+        if (st.status.rfind("not run", 0) == 0) notRun = true;
     }
     CHECK(rejected);
+    CHECK(judgedAfter);
+    CHECK(!notRun);
     // the rejected stage left no trace: the result is what the ledger says and the ledger verifies
     CHECK(r->ledger.has_value() && r->verification.pass);
     CHECK(r->ledger->current().channel(0) == r->restored.channel(0));
-    CHECK(notRunAfter);
     // skipped slots are never proposed
     const auto* dk = actionFor(*p, "decrackle");
     CHECK(dk && !dk->proposed);
@@ -274,7 +279,7 @@ TEST(continuum_correction_budget_backs_off_or_rejects) {
     INFO("spectral with an impossible top-end budget: %s", sp->status.c_str());
     CHECK(sp->status.find("correction budget") != std::string::npos);
     CHECK(sp->budgetJudged && !sp->budget.report.pass);
-    CHECK(r->stopped);
+    CHECK(!r->rejected.empty());
     CHECK(r->budgetOn && r->finalBudget.pass); // nothing was kept, so nothing was spent
     // budget off: the same plan runs on the Musical DNA alone
     continuum::Settings off = s;

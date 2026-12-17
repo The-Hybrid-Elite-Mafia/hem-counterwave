@@ -80,7 +80,7 @@ AI Rebuild live there too.
   song and a restoration plan is written with full-song corruption, protection and confidence maps; nothing changes
   until actions are approved. Approved engines then run one at a time on the current audio, correct only where their
   defects are (smooth strength curve), and the result is checked against the original's Musical DNA after every
-  stage (restored where it hurts, backed off, or rejected, and then Continuum stops). See `reports/phase_Q_continuum.md`.
+  stage (restored where it hurts, backed off, or rejected and skipped while the later stages still run). See `reports/phase_Q_continuum.md`.
 - **Correction budget** (`counterwave_cli budget original.wav processed.wav`, on by default in `continuum`): measures how
   much of each kind of change a processed song has spent against the untouched original (largely replaced samples,
   longest repair, every 1/3-octave band, every 4 s phrase, top end, low/mid/high balance, harmonic and non-harmonic

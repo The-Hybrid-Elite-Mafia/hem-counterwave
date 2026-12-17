@@ -414,8 +414,10 @@ PreservationResult checkDifference(const AudioBuffer& in, const AudioBuffer& out
     return DifferenceProbe(in).check(out, vocalLimitDb, transientLimitDb);
 }
 
-std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out,
+std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& inRaw, const ChainSettings& s, AudioBuffer& out,
                                                      residual::CorrectionLedger* ledger) {
+    const FiniteInput finite(inRaw);
+    const AudioBuffer& in = finite.get();
     if (in.channels() < 1 || in.frames() < 4096) return std::unexpected("audio too short for the auto-chain (needs at least 4096 frames)");
     if (!(in.sampleRate() >= 22050.0)) return std::unexpected("sample rate below 22.05 kHz is not supported by the auto-chain");
     if (s.strength <= 0.0) { // exact bypass
@@ -431,9 +433,10 @@ std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& in, cons
     return runStages2to5(in, s, out, false, ledger);
 }
 
-ChainReport runCleanupStages(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
+ChainReport runCleanupStages(const AudioBuffer& inRaw, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
                              residual::CorrectionLedger* ledger) {
-    return runStages2to5(in, s, out, stemsLoaded, ledger);
+    const FiniteInput finite(inRaw);
+    return runStages2to5(finite.get(), s, out, stemsLoaded, ledger);
 }
 
 std::expected<std::vector<std::vector<double>>, std::string> applyStemBleed(std::vector<AudioBuffer>& stems, const std::vector<bool>& use,

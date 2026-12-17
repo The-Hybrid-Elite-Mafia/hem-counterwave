@@ -142,14 +142,23 @@ struct MusicBed {
     std::vector<std::size_t> hits;      // frames of every drum hit (kick and hats)
 };
 
-// 120 BPM. Bass: plucked harmonic notes on every beat. Keys: three-voice chords (harmonics 1..8), changing every two
+// 120 BPM by default. Bass: plucked harmonic notes on every beat. Keys: three-voice chords (harmonics 1..8), changing every two
 // beats, voices panned apart. Lead: a sung-like harmonic voice (formant-shaped, normal 5.5 Hz +-15 cent vibrato,
 // phrases with gaps). Drums: kick (120 -> 50 Hz sweep) on the beat, bright hats on eighths, panned right.
-inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1) {
+// Played, not pasted: by default every note and hit gets its own small timing (sd 4 ms), level (sd 1 dB) and tuning
+// (sd 3 cents) variation, and the voice drifts slowly in pitch, the way a performance or an AI render does. With
+// `exactLoop` every bar is a sample-exact copy (a DAW loop): such a song has its energy only on a comb of lines every
+// 1/(loop length) Hz, which no single-file detector can tell from a steady tone sitting on one of those lines.
+inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1, bool exactLoop = false, double bpm = 120.0) {
     MusicBed b;
     const std::size_t N = framesFor(fs, seconds);
     Rng rng(seed);
-    const double beat = 0.5;
+    Rng feel(seed ^ 0x5eedfee1u);
+    const double feelOn = exactLoop ? 0.0 : 1.0;
+    auto late = [&](double sdMs) { return feelOn * std::clamp(feel.gauss() * sdMs, -3.0 * sdMs, 3.0 * sdMs) / 1000.0; };
+    auto lvl = [&](double sdDb) { return std::pow(10.0, feelOn * feel.gauss() * sdDb / 20.0); };
+    auto cents = [&](double sd) { return std::pow(2.0, feelOn * feel.gauss() * sd / 1200.0); };
+    const double beat = 60.0 / bpm;
     b.stemNames = {"Bass", "Keys", "Lead Vocal", "Drums"};
     for (int k = 0; k < 4; ++k) b.stems.emplace_back(2, N, fs);
     std::vector<double> L(N), R(N);
@@ -164,14 +173,15 @@ inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1) {
         const double notes[] = {55.0, 55.0, 73.42, 82.41, 49.0, 55.0, 61.74, 73.42};
         std::fill(L.begin(), L.end(), 0.0);
         for (std::size_t n = 0; static_cast<double>(n) * beat < seconds; ++n) {
-            const double f = notes[n % 8];
-            const std::size_t t0 = framesFor(fs, static_cast<double>(n) * beat);
+            const double f = notes[n % 8] * cents(3.0);
+            const double g = lvl(1.0);
+            const std::size_t t0 = framesFor(fs, std::max(0.0, static_cast<double>(n) * beat + late(4.0)));
             for (std::size_t i = 0; t0 + i < N && static_cast<double>(i) < beat * fs; ++i) {
                 const double t = static_cast<double>(i) / fs;
                 const double env = (1.0 - std::exp(-t / 0.004)) * std::exp(-t / 0.35);
                 double v = 0.0;
                 for (int h = 1; h <= 6; ++h) v += std::sin(2.0 * kPi * f * h * t) / h;
-                L[t0 + i] += 0.16 * env * v;
+                L[t0 + i] += 0.16 * g * env * v;
             }
         }
         R = L;
@@ -184,17 +194,18 @@ inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1) {
         std::fill(R.begin(), R.end(), 0.0);
         const double span = 2.0 * beat;
         for (std::size_t n = 0; static_cast<double>(n) * span < seconds; ++n) {
-            const std::size_t t0 = framesFor(fs, static_cast<double>(n) * span);
+            const std::size_t t0 = framesFor(fs, std::max(0.0, static_cast<double>(n) * span + late(4.0)));
             for (int v = 0; v < 3; ++v) {
-                const double f = chords[n % 4][v], pan = 0.25 + 0.25 * v; // 0.25, 0.5, 0.75 (left .. right)
+                const double f = chords[n % 4][v] * cents(3.0), pan = 0.25 + 0.25 * v; // 0.25, 0.5, 0.75 (left .. right)
+                const double g = lvl(1.0);
                 const double ph = rng.uniform(0.0, 2.0 * kPi);
                 for (std::size_t i = 0; t0 + i < N && static_cast<double>(i) < span * fs; ++i) {
                     const double t = static_cast<double>(i) / fs;
                     const double env = (1.0 - std::exp(-t / 0.03)) * std::exp(-t / 1.6) * std::min(1.0, (span - t) / 0.02);
                     double s = 0.0, a = 1.0;
                     for (int h = 1; h <= 8; ++h, a *= 0.6) s += a * std::sin(2.0 * kPi * f * h * t + ph * h);
-                    L[t0 + i] += 0.035 * env * s * std::cos(0.5 * kPi * pan);
-                    R[t0 + i] += 0.035 * env * s * std::sin(0.5 * kPi * pan);
+                    L[t0 + i] += 0.035 * g * env * s * std::cos(0.5 * kPi * pan);
+                    R[t0 + i] += 0.035 * g * env * s * std::sin(0.5 * kPi * pan);
                 }
             }
         }
@@ -205,12 +216,14 @@ inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1) {
         std::fill(L.begin(), L.end(), 0.0);
         const double notes[] = {196.0, 220.0, 246.94, 293.66, 261.63, 220.0};
         const double formants[3][2] = {{700.0, 130.0}, {1220.0, 140.0}, {2600.0, 220.0}};
-        double phase = 0.0;
+        double phase = 0.0, drift = 0.0;
+        const double driftA = std::exp(-1.0 / (0.5 * fs)), driftG = std::sqrt(1.0 - driftA * driftA);
         for (std::size_t i = 0; i < N; ++i) {
             const double t = static_cast<double>(i) / fs;
             const double phrase = std::fmod(t, 2.0); // 1.6 s sung, 0.4 s breath
             const std::size_t note = static_cast<std::size_t>(t / 1.0) % 6;
-            const double f0 = notes[note] * std::pow(2.0, 15.0 / 1200.0 * std::sin(2.0 * kPi * 5.5 * t)); // normal vibrato
+            drift = driftA * drift + driftG * feelOn * feel.gauss() * 6.0; // slow pitch drift, sd 6 cents, ~0.5 s
+            const double f0 = notes[note] * std::pow(2.0, (drift + 15.0 * std::sin(2.0 * kPi * 5.5 * t)) / 1200.0); // normal vibrato
             phase += 2.0 * kPi * f0 / fs;
             if (phrase > 1.6) continue;
             const double env = std::min({1.0, phrase / 0.06, (1.6 - phrase) / 0.08});
@@ -232,9 +245,10 @@ inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1) {
         std::fill(R.begin(), R.end(), 0.0);
         const double eighth = beat / 2.0;
         for (std::size_t n = 1; static_cast<double>(n + 1) * eighth < seconds; ++n) {
-            const std::size_t t0 = framesFor(fs, static_cast<double>(n) * eighth);
+            const std::size_t t0 = framesFor(fs, std::max(0.0, static_cast<double>(n) * eighth + late(3.0)));
             b.hits.push_back(t0);
             const bool kick = n % 2 == 0;
+            const double g = lvl(1.0);
             std::vector<double> hat(framesFor(fs, 0.08));
             for (auto& v : hat) v = rng.gauss();
             highpass(hat, fs, 7000.0);
@@ -243,8 +257,8 @@ inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1) {
                 double v = 0.0, w = 0.0;
                 if (kick) v += 0.45 * std::sin(2.0 * kPi * (50.0 * t + 70.0 * 0.03 * (1.0 - std::exp(-t / 0.03)))) * std::exp(-t / 0.15);
                 if (i < hat.size()) w = 0.22 * hat[i] * std::exp(-t / 0.02);
-                L[t0 + i] += v + 0.6 * w;
-                R[t0 + i] += v + 1.0 * w;
+                L[t0 + i] += g * (v + 0.6 * w);
+                R[t0 + i] += g * (v + 1.0 * w);
             }
         }
         put(3, 1.0, 1.0);
@@ -253,20 +267,27 @@ inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1) {
     for (const auto& s : b.stems)
         for (int c = 0; c < 2; ++c)
             for (std::size_t i = 0; i < N; ++i) b.mix[c][i] += s[c][i];
+    // a mastered bed peaks at -1 dBFS (sample peak), never over full scale; the stems keep summing to the mix
+    const double pk = peakLinear(b.mix);
+    if (pk > 0.0) {
+        const auto g = static_cast<float>(std::pow(10.0, -1.0 / 20.0) / pk);
+        for (auto& c : b.mix.ch) for (auto& v : c) v *= g;
+        for (auto& st : b.stems) for (auto& c : st.ch) for (auto& v : c) v *= g;
+    }
     return b;
 }
 
-// A sustained harmonic tone (a held sung note) with normal vibrato. With `jitterCents` > 0 every harmonic also
-// wanders on its own (independent slow FM per harmonic: the AI "warble" defect, which vibrato does not cause).
+// A sustained harmonic tone (a held sung note) with normal vibrato (common to every harmonic, so the harmonics stay
+// locked together). With `jitterCents` > 0 every harmonic also wanders on its own: independent random FM (and 1 dB of
+// random AM) with about 20 Hz of modulation bandwidth per harmonic. That is the AI "warble" defect: vibrato moves all
+// harmonics together, warble pulls them apart.
 inline Signal harmonicTone(double fs, double seconds, double f0, double jitterCents, std::uint64_t seed, double vibratoCents = 12.0) {
     Signal s(2, framesFor(fs, seconds), fs);
     Rng rng(seed);
     const int H = std::max(1, static_cast<int>(6000.0 / f0));
-    std::vector<double> phase(static_cast<std::size_t>(H) + 1, 0.0), jr(phase.size()), jp(phase.size());
-    for (int h = 1; h <= H; ++h) {
-        jr[static_cast<std::size_t>(h)] = rng.uniform(3.0, 8.0); // each harmonic's own wobble rate, Hz
-        jp[static_cast<std::size_t>(h)] = rng.uniform(0.0, 2.0 * kPi);
-    }
+    const std::size_t Hs = static_cast<std::size_t>(H) + 1;
+    std::vector<double> phase(Hs, 0.0), fm(Hs, 0.0), am(Hs, 0.0);
+    const double a = std::exp(-2.0 * kPi * 20.0 / fs), g = std::sqrt(1.0 - a * a);
     for (std::size_t i = 0; i < s.frames(); ++i) {
         const double t = static_cast<double>(i) / fs;
         const double vib = std::pow(2.0, vibratoCents / 1200.0 * std::sin(2.0 * kPi * 5.2 * t));
@@ -274,9 +295,15 @@ inline Signal harmonicTone(double fs, double seconds, double f0, double jitterCe
         double v = 0.0;
         for (int h = 1; h <= H; ++h) {
             const auto hs = static_cast<std::size_t>(h);
-            const double jit = jitterCents > 0.0 ? std::pow(2.0, jitterCents / 1200.0 * std::sin(2.0 * kPi * jr[hs] * t + jp[hs])) : 1.0;
+            double jit = 1.0, amp = 1.0;
+            if (jitterCents > 0.0) {
+                fm[hs] = a * fm[hs] + g * rng.gauss();
+                am[hs] = a * am[hs] + g * rng.gauss();
+                jit = std::pow(2.0, jitterCents * fm[hs] / 1200.0);
+                amp = std::pow(10.0, 1.0 * am[hs] / 20.0);
+            }
             phase[hs] += 2.0 * kPi * f0 * h * vib * jit / fs;
-            v += std::sin(phase[hs]) / std::pow(static_cast<double>(h), 0.9);
+            v += amp * std::sin(phase[hs]) / std::pow(static_cast<double>(h), 0.9);
         }
         s[0][i] = static_cast<float>(0.12 * env * v);
         s[1][i] = static_cast<float>(0.11 * env * v);
@@ -358,6 +385,28 @@ inline std::vector<std::size_t> addSibilance(Signal& x, double lo, double hi, do
             }
     }
     return at;
+}
+
+// AI fizz: the band above `loHz` flickers in level at random (a new Gaussian gain of `depthDb` standard deviation
+// every 8 ms, 1 ms linear ramps between steps), the rest of the spectrum untouched.
+inline void addFizz(Signal& x, double loHz, double depthDb, std::uint64_t seed) {
+    Rng rng(seed);
+    const double fs = x.sampleRate;
+    const std::size_t step = framesFor(fs, 0.008), ramp = std::max<std::size_t>(1, framesFor(fs, 0.001));
+    std::vector<double> gain(x.frames(), 1.0);
+    double prev = 1.0;
+    for (std::size_t s0 = 0; s0 < x.frames(); s0 += step) {
+        const double g = std::pow(10.0, depthDb * rng.gauss() / 20.0);
+        for (std::size_t i = 0; i < step && s0 + i < x.frames(); ++i)
+            gain[s0 + i] = i < ramp ? prev + (g - prev) * static_cast<double>(i) / static_cast<double>(ramp) : g;
+        prev = g;
+    }
+    for (auto& c : x.ch) {
+        auto hi = toDouble(c);
+        highpass(hi, fs, loHz);
+        highpass(hi, fs, loHz);
+        for (std::size_t i = 0; i < c.size(); ++i) c[i] = static_cast<float>(c[i] + (gain[i] - 1.0) * hi[i]);
+    }
 }
 
 // Stationary broadband (white) noise at levelDb relative to the signal's RMS, independent per channel.

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <expected>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -89,6 +90,22 @@ public:
     virtual void reset() = 0;
     virtual std::string serialize() const = 0;
     virtual std::expected<void, std::string> deserialize(const std::string& state) = 0;
+};
+
+// Non-finite samples (NaN, +-Inf) never reach an engine's DSP: they read as silence (0.0). The constructor scans the
+// buffer once and makes a cleaned copy only when it finds one, so every finite buffer passes through untouched (no
+// copy, bypass and 0 % stay bit-identical). The file loaders already replace non-finite samples on import; this keeps
+// the engine API itself safe (one bad sample used to spread through whole songs in some engines).
+class FiniteInput {
+public:
+    explicit FiniteInput(const AudioBuffer& in);
+    const AudioBuffer& get() const noexcept { return copy_ ? *copy_ : in_; }
+    std::size_t replaced() const noexcept { return replaced_; }
+
+private:
+    const AudioBuffer& in_;
+    std::optional<AudioBuffer> copy_;
+    std::size_t replaced_ = 0;
 };
 
 // Shared helper: validated parameter store.

@@ -577,7 +577,7 @@ TEST(engine_matrix_covers_every_engine_slot) {
 namespace {
 struct GuardRun {
     std::string status;
-    bool stopped = false, dnaPass = false;
+    bool anyRejected = false, dnaPass = false;
     double keptShare = 0.0;
     double before = 0.0, after = 0.0;
 };
@@ -599,7 +599,7 @@ GuardRun throughContinuum(const char* slot, const Scene& sc) {
             g.status = o.status;
             g.keptShare = o.keptShare;
         }
-    g.stopped = r->stopped;
+    g.anyRejected = !r->rejected.empty();
     g.dnaPass = r->finalVerdict.pass;
     g.before = defect(sc.dirty);
     g.after = defect(r->restored);
@@ -618,7 +618,7 @@ TEST(engine_matrix_guards_keep_valid_repairs) {
     for (const auto& [slot, sc] : cases) {
         const auto g = throughContinuum(slot, sc);
         CHECK(keptOrBackedOff(g.status));
-        CHECK(!g.stopped && g.dnaPass);
+        CHECK(!g.anyRejected && g.dnaPass);
         CHECK(g.before - g.after >= 1.0);
         CHECK(g.keptShare > 0.1);
     }
