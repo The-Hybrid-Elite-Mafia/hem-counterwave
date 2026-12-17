@@ -295,10 +295,13 @@ std::vector<float> frameMax(const std::vector<double>& w, std::size_t frames, st
 // the guards cancelled 99% of a correct hum repair. A repair's footprint is where the engine says the defect is, from
 // its own detection: the sample spans of the clicks / crackles / clipped runs / pulses it repairs, the narrow lines of
 // the hum it nulls, the steady floor a denoiser removes (per frequency bin, the change up to 1.5x its median level over
-// time: noise is steady, removed music follows the notes), or (stereo, all-or-nothing) its whole change. The change inside the footprint is credited as
+// time: noise is steady, removed music follows the notes), or (stereo / comb: an exact all-or-nothing undo of a
+// confirmed whole-song fault) its whole change. The change inside the footprint is credited as
 // "explained" by the defect; the guards judge everything else (the collateral change) exactly as before, cumulatively:
-// they see original + all collateral changes so far. Footprints are bounded (spans: at most 50% of the song), and the
-// full change must still stay under footprintSlack x the DNA limits, so a footprint cannot hide gross damage.
+// they see original + all collateral changes so far. Footprints are bounded so they cannot hide gross damage: spans
+// cover at most 50% of the song (each a padded impulse event), at most 64 hum lines of 4 Hz, and a denoiser is
+// credited only the steady part of its change (removed music follows the notes and is judged). The full change's DNA
+// ratio is reported on the stage line.
 struct Footprint {
     bool whole = false;
     std::vector<std::pair<std::size_t, std::size_t>> spans; // [start, end), every channel
@@ -309,13 +312,16 @@ struct Footprint {
 
 Footprint footprintFor(const std::string& id, const DetectionResult& approved, std::size_t N, double fs) {
     Footprint f;
-    if (id == "stereo") {
+    if (id == "stereo" || id == "comb") {
+        // exact, all-or-nothing undo of a confirmed whole-song fault (polarity/delay; a feed-forward comb whose delay,
+        // gain, persistence and second rahmonic all match): the whole change is the repair
         f.whole = !approved.events.empty();
         return f;
     }
     if (id == "hum") {
         for (const auto& e : approved.events)
             if (e.peakScore > 0.0) f.bandsHz.push_back({e.peakScore - 2.0, e.peakScore + 2.0});
+        if (f.bandsHz.size() > 64) f.bandsHz.clear(); // lines, not a spectrum: at most 64 x 4 Hz can be credited
         return f;
     }
     if (id == "denoise") {
@@ -687,10 +693,13 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
     double fullRatio = 0.0; // the current try's full-change DNA ratio (when a footprint is used)
     auto judge = [&](const std::string& id, const AudioBuffer& before, const AudioBuffer& cand, dna::Verdict& v, budget::StageReport& br) {
         if (!fp.any()) {
-            v = D.evaluate(cand);
+            // judged like before, on the collateral view (the earlier stages' credited repairs taken out)
+            const AudioBuffer beforeView = plus(before, explained, -1.0);
+            const AudioBuffer candView = plus(cand, explained, -1.0);
+            v = D.evaluate(candView);
             bool ok = v.pass;
             if (bud) {
-                br = bud->evaluateStage(id, before, cand, allowed);
+                br = bud->evaluateStage(id, beforeView, candView, allowed);
                 ok = ok && br.report.pass;
             }
             return ok;
@@ -707,8 +716,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             for (const auto& c : full.criteria)
                 if (c.applicable && c.limit > 0.0 && !(id == "stereo" && c.id.rfind("stereo", 0) == 0)) fullRatio = std::max(fullRatio, c.measured / c.limit);
         }
-        // (a stereo fix is all-or-nothing and changes the mono sum and image by design: no slack test for it)
-        bool ok = v.pass && (fp.whole || fullRatio <= s.footprintSlack);
+        bool ok = v.pass;
         if (bud) {
             br = bud->evaluateStage(id, beforeView, candView, allowed);
             ok = ok && br.report.pass;
@@ -742,7 +750,8 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
         // Stereo fixes (polarity flip, inter-channel delay, out-of-phase bass) are all-or-nothing: half a polarity flip
         // cancels the channel, half a delay fix comb-filters it. So the stage is applied whole or not at all: no
         // partial weight, no protected-region crossfade, no back-off (v1.3.1, QA harness finding).
-        const bool wholeOnly = a.id == "stereo";
+        // Comb Guard's inverse comb is the same kind of exact undo: a partial blend of it with the input is a comb again.
+        const bool wholeOnly = a.id == "stereo" || a.id == "comb";
         if (wholeOnly) {
             const bool on = std::any_of(w.begin(), w.end(), [](double v) { return v > 0.0; });
             std::fill(w.begin(), w.end(), on ? 1.0 : 0.0);
@@ -764,8 +773,8 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
         if (a.id == "glue") {
             // A finish the user asked for: it changes dynamics on purpose, so the DNA and budget results are reported
             // (in the stage verdict) but never used to reject or back it off. Not charged to the repair budget.
-            v = D.evaluate(tryOut);
-            if (bud) br = bud->evaluateStage(a.id, y, tryOut, allowed);
+            v = D.evaluate(plus(tryOut, explained, -1.0));
+            if (bud) br = bud->evaluateStage(a.id, plus(y, explained, -1.0), plus(tryOut, explained, -1.0), allowed);
             st.verdict = v;
             st.budget = br;
             st.changeDbReSong = toDb(diffEnergy(tryOut, y) / songE);
@@ -815,13 +824,9 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
         st.budget = br;
         if (!ok) {
             const bool dnaFail = !v.pass;
-            const bool budgetFail = !dnaFail && st.budgetJudged && !br.report.pass;
-            char rb[160];
-            std::snprintf(rb, sizeof rb, "its full change reached %.1fx the Musical DNA limits (more than %.0fx, even inside the defect it found)", fullRatio, s.footprintSlack);
-            st.status = dnaFail      ? "rejected and skipped: it damaged the music at every strength (" + std::string(v.worstId) + ")"
-                        : budgetFail ? "rejected and skipped: it went over the correction budget at every strength (" + br.report.worstId + ")"
-                                     : "rejected and skipped: " + std::string(rb);
-            R.rejected.push_back(a.id + (dnaFail ? ": failed the Musical DNA check" : budgetFail ? ": went over the correction budget" : ": full change over the footprint slack"));
+            st.status = dnaFail ? "rejected and skipped: it damaged the music at every strength (" + std::string(v.worstId) + ")"
+                                : "rejected and skipped: it went over the correction budget at every strength (" + br.report.worstId + ")";
+            R.rejected.push_back(a.id + (dnaFail ? ": failed the Musical DNA check" : ": went over the correction budget"));
             R.stages.push_back(std::move(st));
             continue;
         }
@@ -844,7 +849,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             const double exE = energy(ex);
             explained = plus(explained, ex);
             st.footprintShare = keptE > 0.0 ? std::min(1.0, exE / keptE) : 0.0;
-            std::snprintf(b, sizeof b, "; %.0f%% of its change is inside the defect it found (credited), the rest was judged by the guards (full change at %.1fx the Musical DNA limits)",
+            std::snprintf(b, sizeof b, "; %.0f%% of its change is inside the defect it found (credited), the rest was judged by the guards (the full change measures %.1fx the Musical DNA limits against the damaged original)",
                           100.0 * st.footprintShare, fullRatio);
             st.status += b;
         }

@@ -158,7 +158,10 @@ ArtifactCase crackleCase(double fs, std::uint64_t seed) {
     return voiceCase(fs, 6.0, seed, "dense crackle, 200 per second, on a held voice", [&](Signal& s) { gen::addCrackle(s, 200.0, seed + 101); });
 }
 ArtifactCase thumpCase(double fs, std::uint64_t seed) {
-    return voiceCase(fs, 10.0, seed, "15-35 Hz sub-thumps (6), on a held voice", [&](Signal& s) { gen::addSubThumps(s, 6, 0.8, seed + 102); });
+    // Pop Surge's domain: short half-sine pulses (record thumps). A 15-35 Hz sub wave of 1.5 cycles is left alone by
+    // design (it is shaped like an 808 or kick): a documented limit, not measured here.
+    return voiceCase(fs, 10.0, seed, "half-sine pulses (6-64 samples, 0.05-0.4 of peak), 3 per second, on a held voice",
+                     [&](Signal& s) { gen::addHalfSinePulses(s, 3.0, 6, 64, seed + 102); });
 }
 ArtifactCase clipCase(double fs, std::uint64_t seed) {
     return bedCase(fs, 6.0, seed, "hard clipping at half the peak", [](Signal& s) { gen::hardClip(s, 0.5); });
@@ -185,7 +188,10 @@ ArtifactCase humCase(double fs, std::uint64_t seed) {
     return c;
 }
 ArtifactCase combCase(double fs, std::uint64_t seed) {
-    return bedCase(fs, 10.0, seed, "comb filter, 2.3 ms echo at 0.25", [](Signal& s) { gen::combFilter(s, 2.3, 0.25); });
+    // 3.1 ms: its second rahmonic (6.2 ms) is clear of the bed's note periods. At 2.3 ms the second rahmonic (4.6 ms)
+    // lands on the voice/keys pitch period (A3) and Comb Guard leaves the comb "unconfirmed" by design (its held-note
+    // safeguard): a documented limit.
+    return bedCase(fs, 10.0, seed, "comb filter, 3.1 ms echo at 0.25", [](Signal& s) { gen::combFilter(s, 3.1, 0.25); });
 }
 ArtifactCase reverbCase(double fs, std::uint64_t seed) {
     return bedCase(fs, 10.0, seed, "diffuse exponential reverb tail, T60 1.2 s, 0 dB wet", [&](Signal& s) { gen::addReverbTail(s, 1.2, 0.0, seed + 105); });

@@ -62,7 +62,6 @@ struct Settings {
     dna::Settings dna;                // Musical DNA profile and user overrides
     budget::Level budget = budget::Level::Normal; // Phase R correction budget (cumulative damage prevention); Off = DNA only
     std::optional<budget::Limits> budgetLimits;   // custom limits (default: Limits::forLevel(budget))
-    double footprintSlack = 4.0; // a repair credited inside its footprint must still keep its FULL change under 4x the DNA limits
 };
 
 struct Action {

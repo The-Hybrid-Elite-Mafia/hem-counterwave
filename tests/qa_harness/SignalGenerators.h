@@ -472,6 +472,31 @@ inline std::vector<std::size_t> addSubThumps(Signal& x, int count, double fracti
     return at;
 }
 
+// Record-style pulses ("thumps"): smooth half-sine bumps, `minLen`..`maxLen` samples, amplitude 0.05..0.4 of the
+// peak with random sign, `perSecond` of them at least 50 ms apart, the same on every channel. Returns the starts.
+inline std::vector<std::size_t> addHalfSinePulses(Signal& x, double perSecond, std::size_t minLen, std::size_t maxLen, std::uint64_t seed) {
+    Rng rng(seed);
+    const double pk = peakLinear(x);
+    const auto gap = framesFor(x.sampleRate, 0.05);
+    const auto count = static_cast<std::size_t>(perSecond * static_cast<double>(x.frames()) / x.sampleRate);
+    std::vector<std::size_t> at;
+    std::size_t next = gap;
+    for (std::size_t k = 0; k < count; ++k) {
+        const auto len = minLen + static_cast<std::size_t>(rng.uniform(0.0, static_cast<double>(maxLen - minLen + 1)));
+        const auto span = x.frames() / count;
+        const auto t0 = std::max(next, k * span + static_cast<std::size_t>(rng.uniform(0.0, static_cast<double>(span / 2))));
+        if (t0 + len + gap >= x.frames()) break;
+        const double amp = pk * rng.uniform(0.05, 0.4) * (rng.uniform() < 0.5 ? -1.0 : 1.0);
+        for (std::size_t i = 0; i < len; ++i) {
+            const double v = amp * std::sin(kPi * (static_cast<double>(i) + 0.5) / static_cast<double>(len));
+            for (auto& c : x.ch) c[t0 + i] = static_cast<float>(c[t0 + i] + v);
+        }
+        at.push_back(t0);
+        next = t0 + len + gap;
+    }
+    return at;
+}
+
 // Stereo faults: right channel polarity inverted and/or a level imbalance (right channel scaled by imbalanceDb).
 inline void stereoFault(Signal& x, bool invertRight, double imbalanceDb = 0.0) {
     if (x.channels() < 2) return;

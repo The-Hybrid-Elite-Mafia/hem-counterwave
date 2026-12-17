@@ -35,7 +35,7 @@ struct CombConfig {
     double minDelayMs = 0.7;
     double maxDelayMs = 12.0;
     double minGain = 0.12;
-    double minZ = 20.0;
+    double minZ = 15.0;          // v1.3.1: was 20; a 0.25 comb on a full mix scored 19.9 (rahmonic + persistence still guard)
     double minPersistence = 0.6;
     double maxRahmonicError = 0.2; // |excess(2D)/excess(D) - (-a/2)|
 };

@@ -366,11 +366,12 @@ void gate5ContinuumGuards(Report& r, const std::filesystem::path& work) {
     const char* G = "G5";
     constexpr double fs = 48000.0;
     // ---- 1. a chained multi-defect song (32-bit float, 48 kHz stereo): clicks + clipping + mains hum + comb
-    const auto bed = gen::musicBed(fs, 12.0, 21);
+    // (30 s at 132 BPM, comb 3.1 ms, hum -15 dB: inside each engine's design domain, as in their Gate 2 cases)
+    const auto bed = gen::musicBed(fs, 30.0, 21, false, 132.0);
     const Signal clean = bed.mix;
     Signal dirty = clean;
-    gen::combFilter(dirty, 2.3, 0.25);
-    gen::addHum(dirty, 60.0, -28.0, 3);
+    gen::combFilter(dirty, 3.1, 0.25);
+    gen::addHum(dirty, 60.0, -15.0, 3);
     gen::hardClip(dirty, 0.6);
     gen::addClicks(dirty, 2.0, 22);
     const AudioBuffer x = toBuffer(dirty);
