@@ -90,7 +90,13 @@ int main(int argc, char** argv) {
     {
         const std::time_t now = std::time(nullptr);
         char stamp[64];
-        std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S UTC", std::gmtime(&now));
+        std::tm utc{};
+#ifdef _WIN32
+        gmtime_s(&utc, &now);
+#else
+        gmtime_r(&now, &utc);
+#endif
+        std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S UTC", &utc);
         report.setMeta("program", "counterwave_qa_harness (HEM CounterWave " CW_VERSION ")");
         report.setMeta("build", std::string(buildKind()) + ", " + compilerName());
         report.setMeta("run at", stamp);
