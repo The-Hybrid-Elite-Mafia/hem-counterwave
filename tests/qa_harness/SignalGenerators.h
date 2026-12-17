@@ -281,10 +281,12 @@ inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1, bool
 // locked together). With `jitterCents` > 0 every harmonic also wanders on its own: independent random FM (and 1 dB of
 // random AM) with about 20 Hz of modulation bandwidth per harmonic. That is the AI "warble" defect: vibrato moves all
 // harmonics together, warble pulls them apart.
-inline Signal harmonicTone(double fs, double seconds, double f0, double jitterCents, std::uint64_t seed, double vibratoCents = 12.0) {
+// `topHz` sets the highest harmonic (6 kHz by default; a bright voice or bowed string reaches 16 kHz and more).
+inline Signal harmonicTone(double fs, double seconds, double f0, double jitterCents, std::uint64_t seed, double vibratoCents = 12.0,
+                           double topHz = 6000.0) {
     Signal s(2, framesFor(fs, seconds), fs);
     Rng rng(seed);
-    const int H = std::max(1, static_cast<int>(6000.0 / f0));
+    const int H = std::max(1, static_cast<int>(std::min(topHz, 0.45 * fs) / f0));
     const std::size_t Hs = static_cast<std::size_t>(H) + 1;
     std::vector<double> phase(Hs, 0.0), fm(Hs, 0.0), am(Hs, 0.0);
     const double a = std::exp(-2.0 * kPi * 20.0 / fs), g = std::sqrt(1.0 - a * a);
@@ -387,25 +389,43 @@ inline std::vector<std::size_t> addSibilance(Signal& x, double lo, double hi, do
     return at;
 }
 
-// AI fizz: the band above `loHz` flickers in level at random (a new Gaussian gain of `depthDb` standard deviation
-// every 8 ms, 1 ms linear ramps between steps), the rest of the spectrum untouched.
+// AI fizz: every 1/3-octave band above `loHz` flickers in level at random, each band on its own (a new Gaussian gain
+// of `depthDb` standard deviation every 8 ms, 1 ms linear ramps between steps); the rest of the spectrum untouched.
+// The bands are split by complementary high-passes (band b = hp(f_b) - hp(f_b+1)), so at unity gain they sum back
+// to the input exactly. Independent per band is the defect's signature: a cymbal, hi-hat or consonant lifts all the
+// high bands together, and a flicker of the whole top end at once cannot be told apart from those by any detector.
 inline void addFizz(Signal& x, double loHz, double depthDb, std::uint64_t seed) {
     Rng rng(seed);
     const double fs = x.sampleRate;
     const std::size_t step = framesFor(fs, 0.008), ramp = std::max<std::size_t>(1, framesFor(fs, 0.001));
-    std::vector<double> gain(x.frames(), 1.0);
-    double prev = 1.0;
-    for (std::size_t s0 = 0; s0 < x.frames(); s0 += step) {
-        const double g = std::pow(10.0, depthDb * rng.gauss() / 20.0);
-        for (std::size_t i = 0; i < step && s0 + i < x.frames(); ++i)
-            gain[s0 + i] = i < ramp ? prev + (g - prev) * static_cast<double>(i) / static_cast<double>(ramp) : g;
-        prev = g;
+    std::vector<double> edges;
+    for (double f = loHz; f < 0.95 * fs / 2.0 && f < 20000.0; f *= std::pow(2.0, 1.0 / 3.0)) edges.push_back(f);
+    std::vector<std::vector<double>> gains(edges.size(), std::vector<double>(x.frames(), 1.0));
+    for (auto& gain : gains) {
+        double prev = 1.0;
+        for (std::size_t s0 = 0; s0 < x.frames(); s0 += step) {
+            const double g = std::pow(10.0, depthDb * rng.gauss() / 20.0);
+            for (std::size_t i = 0; i < step && s0 + i < x.frames(); ++i)
+                gain[s0 + i] = i < ramp ? prev + (g - prev) * static_cast<double>(i) / static_cast<double>(ramp) : g;
+            prev = g;
+        }
     }
     for (auto& c : x.ch) {
-        auto hi = toDouble(c);
-        highpass(hi, fs, loHz);
-        highpass(hi, fs, loHz);
-        for (std::size_t i = 0; i < c.size(); ++i) c[i] = static_cast<float>(c[i] + (gain[i] - 1.0) * hi[i]);
+        const auto dry = toDouble(c);
+        std::vector<std::vector<double>> hp(edges.size());
+        for (std::size_t b = 0; b < edges.size(); ++b) {
+            hp[b] = dry;
+            highpass(hp[b], fs, edges[b]);
+            highpass(hp[b], fs, edges[b]);
+        }
+        for (std::size_t i = 0; i < c.size(); ++i) {
+            double add = 0.0;
+            for (std::size_t b = 0; b < edges.size(); ++b) {
+                const double band = hp[b][i] - (b + 1 < edges.size() ? hp[b + 1][i] : 0.0);
+                add += (gains[b][i] - 1.0) * band;
+            }
+            c[i] = static_cast<float>(c[i] + add);
+        }
     }
 }
 

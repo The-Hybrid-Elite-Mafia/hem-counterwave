@@ -290,7 +290,9 @@ void PlaybackEngine::render(float* out, std::uint32_t frames, int outChannels) n
             cur = get(current_);
             if (fadingFrom_ >= 0) old = get(fadingFrom_);
             const float v = fadingFrom_ >= 0 ? a * cur + (1.0f - a) * old : cur;
-            frameOut[c] = (g == 1.0f) ? v : v * g;
+            const float w = (g == 1.0f) ? v : v * g;
+            // v1.3.1: a NaN / Inf sample in a published track never reaches the device (silence for that sample)
+            frameOut[c] = std::isfinite(w) ? w : 0.f;
         }
         for (int c = 0; c < 2; ++c) {
             const float v = o->sample(f, std::min(c, tc - 1)) * ig;

@@ -30,6 +30,7 @@ struct TemplateFit {
     bool ok = false;
     std::size_t offset = 0, length = 0;
     double amplitude = 0.0;
+    double originalPower = 0.0;   // whitened power per sample over the pulse window as it is
     double residualPower = 0.0;   // whitened residual power per sample over the pulse window after subtraction
     double innovationPower = 0.0; // AR prediction-error power of the clean context
 };
@@ -85,6 +86,7 @@ TemplateFit fitPulseTemplate(const std::vector<double>& x, const std::vector<uns
     }
     if (r.length == 0) return r;
     const double nW = static_cast<double>(e.size() - p);
+    r.originalPower = eTot / nW;
     r.residualPower = std::max(0.0, eTot - bestRed) / nW;
     r.innovationPower = model.predictionErrorPower;
     r.ok = std::isfinite(r.amplitude) && std::isfinite(r.residualPower);
@@ -426,7 +428,10 @@ std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuff
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;
     if (bypassed_ || w == 0.0) { rep.notes.push_back("bypassed: output is bit-identical to input"); return rep; }
-    const std::size_t p = static_cast<std::size_t>(params_.at("ar_order"));
+    // v1.3.1: the AR order is set for 44.1/48 kHz; at higher rates the same musical span (a pitch period) holds
+    // proportionally more samples, so the repair model scales with the rate (32 at 48 kHz -> 64 at 96 kHz). With
+    // a fixed order, LSAR fills at 88.2/96 kHz made the pulses worse (harness Gate 3).
+    const std::size_t p = static_cast<std::size_t>(std::lround(params_.at("ar_order") * std::max(1.0, sampleRate_ / 48000.0)));
     const std::size_t ctx = std::max<std::size_t>(4 * p, toSamples(Milliseconds{params_.at("context_ms")}, Hertz{sampleRate_}));
     constexpr double cfg_templateFitK = 3.0; // residual power allowed over the context innovation power
     std::uint64_t templateRepairs = 0;
@@ -451,11 +456,32 @@ std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuff
             std::vector<double> fill;
             bool usedTemplate = false;
             const TemplateFit tf = fitPulseTemplate(x, mask, e.start, e.length, p, ctx);
-            if (tf.ok && tf.residualPower <= cfg_templateFitK * tf.innovationPower) {
-                fill.assign(x.begin() + static_cast<std::ptrdiff_t>(e.start), x.begin() + static_cast<std::ptrdiff_t>(e.start + e.length));
+            if (tf.ok && tf.originalPower <= cfg_templateFitK * tf.innovationPower) {
+                // the span is as predictable as the music around it: there is no pulse here to remove
+                ++rep.eventsSkipped;
+                rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": no energy above the music's own prediction error");
+                continue;
+            }
+            std::vector<double> tmpl;
+            if (tf.ok) {
+                tmpl.assign(x.begin() + static_cast<std::ptrdiff_t>(e.start), x.begin() + static_cast<std::ptrdiff_t>(e.start + e.length));
                 const auto d = halfSine(tf.length);
-                for (std::size_t j = 0; j < tf.length; ++j) fill[tf.offset + j] -= tf.amplitude * d[j];
+                for (std::size_t j = 0; j < tf.length; ++j) tmpl[tf.offset + j] -= tf.amplitude * d[j];
+            }
+            // The subtraction only ever removes the fitted bump, so it is preferred whenever the bump explains most
+            // of the pulse (whitened residual at least 3 dB under the span's whitened energy, or down at the music's
+            // innovation level). LSAR invents the whole span; it is used only when the pulse is not bump-shaped.
+            // (Whitened energy cannot rank LSAR against the subtraction: on very tonal music the AR whitening hides
+            // a wrong fill made of the song's own partials, which is how LSAR made some pulses far worse.)
+            if (tf.ok && (tf.residualPower <= cfg_templateFitK * tf.innovationPower || tf.residualPower <= 0.5 * tf.originalPower)) {
+                fill = std::move(tmpl);
                 usedTemplate = true;
+            } else if (tf.ok && tf.originalPower < 100.0 * tf.innovationPower) {
+                // not bump-shaped AND only weakly above the music's own prediction error (< 20 dB): too little
+                // evidence to let LSAR invent the whole span; left alone
+                ++rep.eventsSkipped;
+                rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": weak and not pulse-shaped");
+                continue;
             } else {
                 auto g = declick::reconstructGap(x, mask, req, declick::Method::Lsar);
                 if (!g.ok) { ++rep.eventsSkipped; rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": " + g.failureReason); continue; }

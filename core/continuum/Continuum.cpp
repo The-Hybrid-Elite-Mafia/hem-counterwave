@@ -307,7 +307,9 @@ struct Footprint {
     std::vector<std::pair<std::size_t, std::size_t>> spans; // [start, end), every channel
     std::vector<std::pair<double, double>> bandsHz;         // narrow lines, all of the song
     bool stationary = false; // a steady noise floor: the steady part of the change in each frequency bin
-    bool any() const { return whole || stationary || !spans.empty() || !bandsHz.empty(); }
+    bool diffuse = false;    // reverb: the change in time-frequency cells where left and right were decorrelated
+    double diffuseLoHz = 0.0;
+    bool any() const { return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty(); }
 };
 
 Footprint footprintFor(const std::string& id, const DetectionResult& approved, std::size_t N, double fs) {
@@ -327,6 +329,14 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
     if (id == "denoise") {
         // the denoiser only acts on a confirmed steady hiss floor; what it removes should be that floor
         f.stationary = !approved.events.empty();
+        return f;
+    }
+    if (id == "dereverb") {
+        // Space Reclaim (opt-in) turns down sound that is decorrelated between left and right above its low cut. The
+        // credited part of its change is weighted per time-frequency cell by how diffuse the input was there
+        // (1 - L/R coherence); change on coherent (dry, centred) sound is left for the guards to judge.
+        f.diffuse = !approved.events.empty();
+        if (const auto* info = infoFor("dereverb")) f.diffuseLoHz = info->loHz;
         return f;
     }
     if (id != "declick" && id != "decrackle" && id != "declip" && id != "dethump") return f;
@@ -398,6 +408,70 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
                 }
             });
         }
+        return r;
+    }
+    if (f.diffuse && r.channels() == 2) {
+        const std::size_t n = 2048, hop = 512, bins = n / 2 + 1;
+        const std::size_t frames = stft::frameCount(N, n, hop);
+        const auto win = stft::hannPeriodic(n);
+        const stft::FftPlan plan(n);
+        // pass 1: per-cell L/R coherence of the input from cross- and auto-spectra summed over +-4 frames (about
+        // +-43 ms at 48 kHz; a ring of 9 frames keeps memory small), quantised to 8 bits for the credit map
+        const std::size_t W = 4, ringN = 2 * W + 1;
+        const auto kLo = static_cast<std::size_t>(std::ceil(f.diffuseLoHz * static_cast<double>(n) / fs));
+        std::vector<std::complex<double>> ringXY(ringN * bins), sumXY(bins), L(n), R(n);
+        std::vector<double> ringXX(ringN * bins, 0.0), ringYY(ringN * bins, 0.0), sumXX(bins, 0.0), sumYY(bins, 0.0);
+        std::vector<unsigned char> credit(frames * bins, 0);
+        auto analyse = [&](std::size_t fr, std::size_t slot) {
+            const std::ptrdiff_t st = static_cast<std::ptrdiff_t>(fr * hop) - static_cast<std::ptrdiff_t>(n - hop);
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::ptrdiff_t j = st + static_cast<std::ptrdiff_t>(i);
+                const bool in = j >= 0 && j < static_cast<std::ptrdiff_t>(N);
+                L[i] = in ? before.channel(0)[static_cast<std::size_t>(j)] * win[i] : 0.0;
+                R[i] = in ? before.channel(1)[static_cast<std::size_t>(j)] * win[i] : 0.0;
+            }
+            plan.forward(L);
+            plan.forward(R);
+            for (std::size_t k = 0; k < bins; ++k) {
+                const std::size_t q = slot * bins + k;
+                sumXY[k] -= ringXY[q];
+                sumXX[k] -= ringXX[q];
+                sumYY[k] -= ringYY[q];
+                ringXY[q] = L[k] * std::conj(R[k]);
+                ringXX[q] = std::norm(L[k]);
+                ringYY[q] = std::norm(R[k]);
+                sumXY[k] += ringXY[q];
+                sumXX[k] += ringXX[q];
+                sumYY[k] += ringYY[q];
+            }
+        };
+        auto clearSlot = [&](std::size_t slot) {
+            for (std::size_t k = 0; k < bins; ++k) {
+                const std::size_t q = slot * bins + k;
+                sumXY[k] -= ringXY[q];
+                sumXX[k] -= ringXX[q];
+                sumYY[k] -= ringYY[q];
+                ringXY[q] = 0.0;
+                ringXX[q] = 0.0;
+                ringYY[q] = 0.0;
+            }
+        };
+        for (std::size_t fr = 0; fr < frames + W; ++fr) {
+            if (fr < frames) analyse(fr, fr % ringN);
+            else clearSlot(fr % ringN);
+            if (fr < W) continue;
+            const std::size_t t = fr - W; // the ring now holds frames t-W .. t+W
+            for (std::size_t k = kLo; k < bins; ++k) {
+                const double den = std::sqrt(std::max(0.0, sumXX[k]) * std::max(0.0, sumYY[k]));
+                const double coh = den > 0.0 ? std::min(1.0, std::abs(sumXY[k]) / den) : 1.0;
+                credit[t * bins + k] = static_cast<unsigned char>(std::lround(255.0 * (1.0 - coh)));
+            }
+        }
+        // pass 2: keep the change in each cell in proportion to how diffuse the input was there
+        for (int c = 0; c < 2; ++c)
+            r.channel(c) = stft::transform(r.channel(c), n, hop, [&](std::size_t fr, std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k < bins; ++k) X[k] *= fr < frames ? static_cast<double>(credit[fr * bins + k]) / 255.0 : 0.0;
+            });
         return r;
     }
     if (!f.bandsHz.empty()) {

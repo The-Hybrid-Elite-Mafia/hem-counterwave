@@ -418,7 +418,19 @@ std::expected<ChainReport, std::string> runAutoChain(const AudioBuffer& inRaw, c
                                                      residual::CorrectionLedger* ledger) {
     const FiniteInput finite(inRaw);
     const AudioBuffer& in = finite.get();
-    if (in.channels() < 1 || in.frames() < 4096) return std::unexpected("audio too short for the auto-chain (needs at least 4096 frames)");
+    if (in.channels() < 1) return std::unexpected("audio has no channels");
+    if (in.frames() < 4096) {
+        // v1.3.1: too short to analyse (under ~0.1 s): returned unchanged instead of failing, so a short file or
+        // a short region never stops a batch (harness Gate 3). Nothing is guessed.
+        out = in;
+        ChainReport r;
+        r.preset = s.presetName;
+        for (int k = 1; k <= 5; ++k) r.stages.push_back({k, kStageNames[k], "skipped: audio too short to analyse (under 4096 frames)", {}});
+        r.notes.push_back("Audio under 4096 frames: too short to analyse, output is bit-identical to the input.");
+        for (int k = 0; k < 5; ++k)
+            ledgerAdd(ledger, r, k, k < 3 ? residual::Provenance::Deterministic : residual::Provenance::Statistical, {}, in, in);
+        return r;
+    }
     if (!(in.sampleRate() >= 22050.0)) return std::unexpected("sample rate below 22.05 kHz is not supported by the auto-chain");
     if (s.strength <= 0.0) { // exact bypass
         out = in;

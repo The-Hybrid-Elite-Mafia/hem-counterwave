@@ -237,7 +237,8 @@ std::vector<double> smoothRegion(const std::vector<double>& x, double sr, std::s
         double energy = 0.0;
     };
     std::deque<Frame> ring; // frames t-R .. t+R
-    std::vector<double> acc(len, 0.0), wsum(len, 0.0), outPhase(bins, 0.0), prevPhase(bins, 0.0);
+    std::vector<double> acc(len, 0.0), wsum(len, 0.0), outPhase(bins, 0.0), prevPhase(bins, 0.0), drift(bins, 0.0);
+    const double leak = std::exp(-static_cast<double>(hop) / (0.05 * sr)); // 50 ms phase-drift leak per hop
     std::vector<double> magS(bins), instS(bins), dbS(bins), scratch;
     std::vector<std::size_t> peaks;
     std::vector<std::complex<double>> buf(n);
@@ -287,26 +288,32 @@ std::vector<double> smoothRegion(const std::vector<double>& x, double sr, std::s
         }
         if (firstOut) {
             for (std::size_t k = 0; k < bins; ++k) outPhase[k] = cur.phase[k];
+            std::fill(drift.begin(), drift.end(), 0.0);
             firstOut = false;
         } else {
-            // peaks advance by their (smoothed) instantaneous frequency; other bins keep their phase offset to the
-            // nearest peak (identity phase locking)
+            // v1.3.1: the output phase is the ORIGINAL phase plus a drift that integrates the frequency correction
+            // (instS - inst) and leaks back to zero with a 50 ms time constant. A free-running accumulation (as before)
+            // let the phase random-walk away from the input during a long segment: the output slid off the original
+            // by whole samples and the change measured as decorrelation, not repair. The leak only re-admits phase
+            // motion slower than ~3 Hz, which the warble measure detrends anyway; the fast jitter is still removed.
+            // Peaks carry their own drift; other bins keep their phase offset to the nearest peak (identity locking).
             WarbleConfig pc = cfg;
             pc.peakProminenceDb = 0.0;
             pc.peakFloorDb = -400.0;
             findPeaks(dbS, pc, peaks, scratch);
-            std::vector<double> np(bins);
-            for (std::size_t k = 0; k < bins; ++k) np[k] = outPhase[k] + instS[k];
+            std::vector<double> nd(bins);
+            for (std::size_t k = 0; k < bins; ++k) nd[k] = leak * drift[k] + (instS[k] - cur.inst[k]);
             if (!peaks.empty()) {
                 std::size_t p = 0;
                 for (std::size_t k = 0; k < bins; ++k) {
                     auto dist = [k](std::size_t q) { return q > k ? q - k : k - q; };
                     while (p + 1 < peaks.size() && dist(peaks[p + 1]) <= dist(peaks[p])) ++p;
                     const std::size_t pk = peaks[p];
-                    if (k != pk) np[k] = outPhase[pk] + instS[pk] + (cur.phase[k] - cur.phase[pk]);
+                    if (k != pk) nd[k] = leak * drift[pk] + (instS[pk] - cur.inst[pk]);
                 }
             }
-            outPhase = std::move(np);
+            drift = std::move(nd);
+            for (std::size_t k = 0; k < bins; ++k) outPhase[k] = cur.phase[k] + drift[k];
         }
         for (std::size_t k = 0; k < bins; ++k) buf[k] = std::polar(magS[k], outPhase[k]);
         buf[0] = {buf[0].real(), 0.0};

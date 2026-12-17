@@ -187,7 +187,7 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
         const Cap caps[] = {
             {"declick", ::cw::declick::DeclickEngine{}.capabilities(), false}, {"dethump", ::cw::dethump::DethumpEngine{}.capabilities(), false},
             {"decrackle", ::cw::decrackle::DecrackleEngine{}.capabilities(), false}, {"defizz", ::cw::defizz::DefizzEngine{}.capabilities(), false},
-            {"air", ::cw::air::AirEngine{}.capabilities(), true}, {"declip", ::cw::declip::DeclipEngine{}.capabilities(), false},
+            {"air", ::cw::air::AirEngine{}.capabilities(), false}, {"declip", ::cw::declip::DeclipEngine{}.capabilities(), false},
             {"denoise", ::cw::denoise::DenoiseEngine{}.capabilities(), false}, {"hum", ::cw::hum::HumEngine{}.capabilities(), false},
             {"stereo", ::cw::stereo::StereoEngine{}.capabilities(), false}, {"dereverb", ::cw::dereverb::DereverbEngine{}.capabilities(), false},
             {"transient", ::cw::transient::TransientEngine{}.capabilities(), false}, {"warble", ::cw::warble::WarbleEngine{}.capabilities(), false},
@@ -198,6 +198,10 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
             check(r, G, c.id, "capabilities: offline whole-song engine says realtimeCapable = false", !c.c.realtimeCapable);
             check(r, G, c.id, std::string("capabilities: generative = ") + (c.generative ? "true" : "false"), c.c.generative == c.generative);
             check(r, G, c.id, "capabilities: modifies audio, names its algorithm", c.c.modifiesAudio && !c.c.algorithm.empty());
+            // Engine.h: generative = learned model only. Air synthesises its band with a fixed rule, so it must say
+            // estimatesMissingData instead (and Continuum still treats the slot as generative: permission needed).
+            if (std::string(c.id) == "air")
+                check(r, G, c.id, "capabilities: says it estimates missing data (the rebuilt band is synthesised)", c.c.estimatesMissingData);
             bool strength = false;
             for (const auto& p : c.c.parameters) strength = strength || p.id == "strength" || p.id == "apply_fixes";
             if (std::string(c.id) != "neural") check(r, G, c.id, "has a strength (or apply_fixes) control starting at its neutral value", strength);

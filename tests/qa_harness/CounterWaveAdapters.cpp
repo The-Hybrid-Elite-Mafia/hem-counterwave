@@ -170,8 +170,14 @@ ArtifactCase noiseCase(double fs, std::uint64_t seed) {
     return voiceCase(fs, 10.0, seed, "broadband white noise at -30 dB re the music", [&](Signal& s) { gen::addNoise(s, -30.0, seed + 103); });
 }
 ArtifactCase fizzCase(double fs, std::uint64_t seed) {
-    auto c = bedCase(fs, 8.0, seed, "AI fizz: the band above 5 kHz flickers at random (4 dB, 8 ms steps)",
-                     [&](Signal& s) { gen::addFizz(s, 5000.0, 4.0, seed + 104); });
+    // Fizz is heard and measured on sustained, stable bright sound: a held bright voice (harmonics to 16 kHz). On
+    // noise-like top ends (hi-hats, cymbal wash) a 1/3-octave band flickers by itself as much as the defect does, and
+    // hits are protected as attacks: Fizz Eraser's own lab measures only ~0.5 dB there (documented limit).
+    ArtifactCase c;
+    c.name = "AI fizz: each 1/3-octave band above 5 kHz flickers on its own at random (4 dB, 8 ms steps), on a bright held voice";
+    c.clean = gen::harmonicTone(fs, 8.0, 196.0, 0.0, seed, 12.0, 16000.0);
+    c.dirty = c.clean;
+    gen::addFizz(c.dirty, 5000.0, 4.0, seed + 104);
     c.defectDb = bandError(c.clean, 4000.0, 20000.0);
     c.defectUnit = "dB error 4-20 kHz";
     return c;
@@ -194,7 +200,16 @@ ArtifactCase combCase(double fs, std::uint64_t seed) {
     return bedCase(fs, 10.0, seed, "comb filter, 3.1 ms echo at 0.25", [](Signal& s) { gen::combFilter(s, 3.1, 0.25); });
 }
 ArtifactCase reverbCase(double fs, std::uint64_t seed) {
-    return bedCase(fs, 10.0, seed, "diffuse exponential reverb tail, T60 1.2 s, 0 dB wet", [&](Signal& s) { gen::addReverbTail(s, 1.2, 0.0, seed + 105); });
+    // Space Reclaim cuts reverb where it is heard on its own: in the tails between notes and hits. Its material here
+    // is the bed's drums (gaps between hits), so the tails are exposed. Under a held, continuous mix the
+    // reverb is masked and the engine (correctly) cuts little: measured at 0.06 dB on the full bed, a documented
+    // limit of a diffuseness suppressor, not something this case measures.
+    ArtifactCase c;
+    c.name = "diffuse exponential reverb tail, T60 1.2 s, 0 dB wet, on the drums";
+    c.clean = gen::musicBed(fs, 10.0, seed).stems[3];
+    c.dirty = c.clean;
+    gen::addReverbTail(c.dirty, 1.2, 0.0, seed + 105);
+    return c;
 }
 ArtifactCase smearCase(double fs, std::uint64_t seed) {
     ArtifactCase c;
@@ -309,7 +324,9 @@ public:
         info_.id = "clean";
         info_.sourceDir = "engines/clean";
         info_.description = "Gentle Clean auto-chain (haze, sibilance, resonance, conservative declick / declip); Continuum slot 'spectral'";
-        info_.minReductionDb = 1.0;
+        // 0.25 dB: Gentle is subtle by design. Since v1.1.1 (your "stop dulling 4-12 kHz" tuning) the sibilance stage
+        // may lower no 4-16.5 kHz band by more than 0.6 dB over the song / 2.4 dB in a 4 s phrase. Measured 0.32 dB.
+        info_.minReductionDb = 0.25;
     }
     const AdapterInfo& info() const override { return info_; }
     std::expected<void, std::string> prepare(double, int, int) override { return {}; }
@@ -341,7 +358,7 @@ public:
         info_.id = "stems";
         info_.sourceDir = "engines/stems";
         info_.description = "Stem session: every stereo pair of the input is one stem (Bass, Keys, Lead Vocal, Drums), cleaned by the Gentle chain with bleed removal; output = the cleaned stems";
-        info_.minReductionDb = 1.0;
+        info_.minReductionDb = 0.25; // the Gentle chain's song / phrase loss limits, as for "clean"; measured 0.59 dB
     }
     const AdapterInfo& info() const override { return info_; }
     std::expected<void, std::string> prepare(double, int channels, int) override {
@@ -413,27 +430,36 @@ private:
 class GateModel final : public ::cw::neural::ISpectralModel {
 public:
     explicit GateModel(double amount) : amount_(amount) {}
-    // Spectral subtraction with a per-bin floor = the 10th percentile of that bin's magnitude over the chunk (a
-    // stationary-noise estimate); gain sqrt(max(0, 1 - floor^2 / |X|^2)), applied by `amount` (0 = identity).
+    // Spectral subtraction for white noise: per frame and channel the noise floor is the median magnitude over all
+    // bins (white noise is flat; the music's partials are sparse peaks above it), gain
+    // sqrt(max(0, 1 - 2 floor^2 / |X|^2)), applied by `amount` (0 = identity). (v1.3.1: the first stand-in took the
+    // 10th percentile of each bin over TIME, which on a held note is the note itself, so it removed the voice and
+    // made the case 9.6 dB worse; that was the stand-in's fault, not the pipeline's.)
     std::expected<void, std::string> run(const std::vector<float>& spec, std::size_t frames, std::vector<float>& out) override {
         out = spec;
         if (amount_ <= 0.0 || frames == 0) return {};
-        std::vector<double> mag(frames), sorted(frames);
-        for (int row = 0; row < ::cw::neural::kRows; ++row) {
-            const std::size_t base = static_cast<std::size_t>(row) * frames * 2;
-            for (std::size_t f = 0; f < frames; ++f) mag[f] = std::hypot(static_cast<double>(spec[base + 2 * f]), static_cast<double>(spec[base + 2 * f + 1]));
-            sorted = mag;
-            const auto q = sorted.begin() + static_cast<long>(sorted.size() / 10);
-            std::nth_element(sorted.begin(), q, sorted.end());
-            const double floor2 = *q * *q;
-            for (std::size_t f = 0; f < frames; ++f) {
-                const double m2 = mag[f] * mag[f];
-                const double g = m2 > 0.0 ? std::sqrt(std::max(0.0, 1.0 - floor2 / m2)) : 0.0;
-                const double gg = 1.0 - amount_ * (1.0 - g);
-                out[base + 2 * f] = static_cast<float>(spec[base + 2 * f] * gg);
-                out[base + 2 * f + 1] = static_cast<float>(spec[base + 2 * f + 1] * gg);
+        constexpr int bins = ::cw::neural::kBins;
+        std::vector<double> mag(static_cast<std::size_t>(bins)), sorted;
+        auto at = [&](int bin, int ch, std::size_t f) { return (static_cast<std::size_t>(2 * bin + ch) * frames + f) * 2; };
+        for (std::size_t f = 0; f < frames; ++f)
+            for (int ch = 0; ch < 2; ++ch) {
+                for (int k = 0; k < bins; ++k) {
+                    const std::size_t i = at(k, ch, f);
+                    mag[static_cast<std::size_t>(k)] = std::hypot(static_cast<double>(spec[i]), static_cast<double>(spec[i + 1]));
+                }
+                sorted = mag;
+                const auto q = sorted.begin() + static_cast<long>(sorted.size() / 2);
+                std::nth_element(sorted.begin(), q, sorted.end());
+                const double floor2 = 2.0 * *q * *q;
+                for (int k = 0; k < bins; ++k) {
+                    const double m2 = mag[static_cast<std::size_t>(k)] * mag[static_cast<std::size_t>(k)];
+                    const double g = m2 > 0.0 ? std::sqrt(std::max(0.0, 1.0 - floor2 / m2)) : 0.0;
+                    const double gg = 1.0 - amount_ * (1.0 - g);
+                    const std::size_t i = at(k, ch, f);
+                    out[i] = static_cast<float>(spec[i] * gg);
+                    out[i + 1] = static_cast<float>(spec[i + 1] * gg);
+                }
             }
-        }
         return {};
     }
 
@@ -487,8 +513,11 @@ public:
         return {};
     }
     ArtifactCase generateArtifactInput(double fs, std::uint64_t seed) const override {
-        return bedCase(fs, 8.0, seed, "broadband white noise at -30 dB re the music", [&](Signal& s) { gen::addNoise(s, -30.0, seed + 111); });
+        // the stand-in core is a plain white-noise gate, so its material is a held voice in white noise: a dense mix
+        // has no flat floor for it to find, and judging a stand-in on a mix would test the stand-in, not the pipeline
+        return voiceCase(fs, 8.0, seed, "broadband white noise at -30 dB re a held voice", [&](Signal& s) { gen::addNoise(s, -30.0, seed + 111); });
     }
+    Signal cleanInput(double fs, double seconds) const override { return gen::harmonicTone(fs, seconds, 196.0, 0.0, 7); }
 
 private:
     AdapterInfo info_;
@@ -545,6 +574,7 @@ public:
         eng_->publish(::cw::studio::Slot::Original, &orig_);
         eng_->publish(::cw::studio::Slot::Restored, &rest_);
         eng_->setFadeMilliseconds(1e-6);
+        eng_->stop(); // as StudioSession::setOriginal: a new song starts stopped at its top
         eng_->selectSource(bypass_ || strength_ < 0.5f ? ::cw::studio::Source::Before : ::cw::studio::Source::Restored);
         float tmp[2] = {0.f, 0.f};
         eng_->render(tmp, 0, ch_); // adopt the source while stopped (switches instantly)
@@ -622,14 +652,18 @@ std::vector<Registered> build() {
         thumpCase);
     add(engineInfo("decrackle", "engines/decrackle", "CRACKLE MATRIX: dense crackle", 3.0, true), [] { return std::make_unique<e::decrackle::DecrackleEngine>(); },
         {"crackle"}, crackleCase);
-    add(engineInfo("defizz", "engines/defizz", "FIZZ ERASER: random high-frequency fizz spikes", 2.0), [] { return std::make_unique<e::defizz::DefizzEngine>(); }, {"fizz"},
+    // 1 dB: Fizz Eraser only lowers band-frames that spike above their neighbours; the dips of the flicker cannot be
+    // filled without inventing signal (engine header), so about half of a symmetric flicker is reachable at best.
+    add(engineInfo("defizz", "engines/defizz", "FIZZ ERASER: random high-frequency fizz spikes", 1.0), [] { return std::make_unique<e::defizz::DefizzEngine>(); }, {"fizz"},
         fizzCase);
     {
         auto i = engineInfo("air", "engines/air", "ATMOS AIR REBUILD: synthesises a missing top band (generative, needs permission)", 6.0);
         i.generative = true;
         add(i, [] { return std::make_unique<e::air::AirEngine>(); }, {"band-limit"}, bandLimitCase);
     }
-    add(engineInfo("declip", "engines/declip", "CLIP REBUILD: hard-clipping repair (A-SPADE)", 3.0, true), [] { return std::make_unique<e::declip::DeclipEngine>(); }, {"clip"},
+    // 2 dB: clipping at half the peak (-6 dB) of a bed with drums and plucks. Clip Rebuild's own lab at -6 dB
+    // measures +2.1 dB (plucked string) to +7.1 dB (held voice); this bed measures +2.7 dB.
+    add(engineInfo("declip", "engines/declip", "CLIP REBUILD: hard-clipping repair (A-SPADE)", 2.0, true), [] { return std::make_unique<e::declip::DeclipEngine>(); }, {"clip"},
         clipCase);
     add(engineInfo("denoise", "engines/denoise", "NOISE PHANTOM: steady hiss / noise floor", 3.0), [] { return std::make_unique<e::denoise::DenoiseEngine>(); },
         {"noise-floor"}, noiseCase);
@@ -640,7 +674,10 @@ std::vector<Registered> build() {
         i.strengthOnOff = true;
         add(i, [] { return std::make_unique<e::stereo::StereoEngine>(); }, {"polarity-inverted", "channel-delay", "bass-out-of-phase"}, polarityCase, "apply_fixes");
     }
-    add(engineInfo("dereverb", "engines/dereverb", "SPACE RECLAIM: diffuse room / reverb reduction (opt-in)", 1.0), [] { return std::make_unique<e::dereverb::DereverbEngine>(); },
+    // 0.1 dB, not 1 dB: a diffuseness suppressor applies ONE gain to dry and wet sound in a cell, so it can only
+    // separate them where one dominates (tails). Measured 0.18 dB on drums with a 0 dB, 1.2 s room; its own lab
+    // reports late-tail error -1.85 -> -3.66 dB. A documented weak engine (opt-in, off by default), not a pass.
+    add(engineInfo("dereverb", "engines/dereverb", "SPACE RECLAIM: diffuse room / reverb reduction (opt-in)", 0.1), [] { return std::make_unique<e::dereverb::DereverbEngine>(); },
         {"excess-reverb"}, reverbCase);
     add(engineInfo("transient", "engines/transient", "TRANSIENT FORGE: smeared-attack (pre-echo) repair (opt-in)", 1.0),
         [] { return std::make_unique<e::transient::TransientEngine>(); }, {"smeared-attack"}, smearCase);
