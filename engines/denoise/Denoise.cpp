@@ -292,10 +292,25 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
             }
         }
     }
+    // v1.3.1 (QA harness): a held, steady tone is stationary and steady too, so its harmonics were confirmed as
+    // "noise" and a held sung note lost 12 dB. A noise floor is smooth across frequency; a bin whose floor stands more
+    // than 3 dB over the lower quartile of the floor in the third of an octave around it (at least +-8 bins) is a tone.
+    std::vector<unsigned char> peaky(bins, 0);
+    {
+        const double r = std::pow(2.0, 1.0 / 6.0);
+        std::vector<double> nb;
+        for (std::size_t k = 0; k < bins; ++k) {
+            const double kd = static_cast<double>(k);
+            const auto lo = static_cast<std::size_t>(std::max(0.0, std::min(kd - 8.0, std::floor(kd / r))));
+            const auto hi = std::min(bins - 1, static_cast<std::size_t>(std::max(kd + 8.0, std::ceil(kd * r))));
+            nb.assign(p.medianPsd.begin() + static_cast<std::ptrdiff_t>(lo), p.medianPsd.begin() + static_cast<std::ptrdiff_t>(hi) + 1);
+            peaky[k] = p.medianPsd[k] > cfg.toneOverFloor * quantile(nb, 0.25) ? 1 : 0;
+        }
+    }
     p.confirmed.assign(bins, 0);
     std::size_t nConfirmed = 0;
     for (std::size_t k = 0; k < bins; ++k)
-        if (considered[k] && stationary[k] && steadyDb[k] < cfg.steadyRatioDb && p.exposure[k] >= cfg.minExposure) {
+        if (considered[k] && stationary[k] && !peaky[k] && steadyDb[k] < cfg.steadyRatioDb && p.exposure[k] >= cfg.minExposure) {
             p.confirmed[k] = 1;
             ++nConfirmed;
         }
@@ -356,6 +371,46 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
             col.clear();
             for (auto bb : live) col.push_back(p.lambda[bb * bins + k]);
             p.medianPsd[k] = quantile(col, 0.5);
+        }
+    }
+
+    // v1.3.1 (QA harness): colour limit. A hiss floor's level changes by at most 3 dB per octave (pink noise); where
+    // music covers a band all the time (a held voice), minimum statistics there measure the music, not the noise, and
+    // a held sung note lost up to 4.5 dB. Each octave's floor (10th percentile of its confirmed bins) bounds every
+    // other bin's floor at that level plus 3 dB per octave of distance (x2 headroom for the noise's own spread).
+    if (nConfirmed >= 8) {
+        const double binHz = sr / static_cast<double>(cfg.fftSize);
+        std::vector<std::pair<double, double>> anchors; // (centre Hz, floor)
+        std::vector<double> col;
+        for (double lo = 200.0; lo < sr / 2.0; lo *= 2.0) {
+            col.clear();
+            for (std::size_t k = 0; k < bins; ++k) {
+                const double hz = static_cast<double>(k) * binHz;
+                if (hz >= lo && hz < 2.0 * lo && p.confirmed[k] && p.medianPsd[k] > 0.0) col.push_back(p.medianPsd[k]);
+            }
+            if (col.size() >= 4) anchors.push_back({lo * std::sqrt(2.0), quantile(col, 0.1)});
+        }
+        if (!anchors.empty()) {
+            std::vector<double> lim(bins, 0.0);
+            for (std::size_t k = 0; k < bins; ++k) {
+                const double hz = std::max(static_cast<double>(k), 1.0) * binHz;
+                double best = std::numeric_limits<double>::infinity();
+                for (const auto& [fc, v] : anchors) best = std::min(best, cfg.floorSpread * v * std::pow(10.0, cfg.colourDbPerOctave * std::fabs(std::log2(hz / fc)) / 10.0));
+                lim[k] = best;
+            }
+            std::vector<double> ratios;
+            for (std::size_t b = 0; b < B; ++b) {
+                ratios.clear();
+                for (std::size_t k = 0; k < bins; ++k)
+                    if (p.confirmed[k] && p.medianPsd[k] > 0.0) ratios.push_back(p.lambda[b * bins + k] / p.medianPsd[k]);
+                const double drift = ratios.empty() ? 1.0 : quantile(ratios, 0.5);
+                for (std::size_t k = 0; k < bins; ++k) p.lambda[b * bins + k] = static_cast<float>(std::min<double>(p.lambda[b * bins + k], lim[k] * drift));
+            }
+            for (std::size_t k = 0; k < bins; ++k) {
+                col.clear();
+                for (auto bb : live) col.push_back(p.lambda[bb * bins + k]);
+                p.medianPsd[k] = quantile(col, 0.5);
+            }
         }
     }
 

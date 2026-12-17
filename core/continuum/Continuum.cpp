@@ -294,15 +294,17 @@ std::vector<float> frameMax(const std::vector<double>& w, std::size_t frames, st
 // defect, so a perfect repair moves the song away from it: removing 60 Hz hum changed "intelligibility"/"formant", and
 // the guards cancelled 99% of a correct hum repair. A repair's footprint is where the engine says the defect is, from
 // its own detection: the sample spans of the clicks / crackles / clipped runs / pulses it repairs, the narrow lines of
-// the hum it nulls, or (stereo, all-or-nothing) its whole change. The change inside the footprint is credited as
+// the hum it nulls, the steady floor a denoiser removes (per frequency bin, the change up to 1.5x its median level over
+// time: noise is steady, removed music follows the notes), or (stereo, all-or-nothing) its whole change. The change inside the footprint is credited as
 // "explained" by the defect; the guards judge everything else (the collateral change) exactly as before, cumulatively:
-// they see original + all collateral changes so far. Footprints are bounded (spans: at most 30% of the song), and the
+// they see original + all collateral changes so far. Footprints are bounded (spans: at most 50% of the song), and the
 // full change must still stay under footprintSlack x the DNA limits, so a footprint cannot hide gross damage.
 struct Footprint {
     bool whole = false;
     std::vector<std::pair<std::size_t, std::size_t>> spans; // [start, end), every channel
     std::vector<std::pair<double, double>> bandsHz;         // narrow lines, all of the song
-    bool any() const { return whole || !spans.empty() || !bandsHz.empty(); }
+    bool stationary = false; // a steady noise floor: the steady part of the change in each frequency bin
+    bool any() const { return whole || stationary || !spans.empty() || !bandsHz.empty(); }
 };
 
 Footprint footprintFor(const std::string& id, const DetectionResult& approved, std::size_t N, double fs) {
@@ -316,8 +318,13 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
             if (e.peakScore > 0.0) f.bandsHz.push_back({e.peakScore - 2.0, e.peakScore + 2.0});
         return f;
     }
+    if (id == "denoise") {
+        // the denoiser only acts on a confirmed steady hiss floor; what it removes should be that floor
+        f.stationary = !approved.events.empty();
+        return f;
+    }
     if (id != "declick" && id != "decrackle" && id != "declip" && id != "dethump") return f;
-    const auto pad = static_cast<std::size_t>(std::ceil(0.001 * fs));
+    const auto pad = static_cast<std::size_t>(std::ceil(0.00025 * fs)); // 0.25 ms: the repairs stay inside their events
     std::vector<std::pair<std::size_t, std::size_t>> raw;
     for (const auto& e : approved.events) {
         if (e.kind == "protected-transient" || e.kind == "zc-tick" || e.length == 0) continue;
@@ -330,7 +337,7 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
         else f.spans.push_back(r);
     }
     for (const auto& r : f.spans) total += r.second - r.first;
-    if (static_cast<double>(total) > 0.3 * static_cast<double>(N)) f.spans.clear(); // too much of the song to credit
+    if (static_cast<double>(total) > 0.5 * static_cast<double>(N)) f.spans.clear(); // too much of the song to credit
     return f;
 }
 
@@ -345,9 +352,9 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
     if (f.whole) return r;
     const std::size_t N = r.frames();
     if (!f.spans.empty()) {
-        // span weight 1 inside, 1 ms raised-cosine edges outside
+        // span weight 1 inside, 0.25 ms raised-cosine edges outside
         std::vector<double> m(N, 0.0);
-        const auto ramp = std::max<std::size_t>(1, static_cast<std::size_t>(std::ceil(0.001 * fs)));
+        const auto ramp = std::max<std::size_t>(1, static_cast<std::size_t>(std::ceil(0.00025 * fs)));
         for (const auto& [a, b] : f.spans) {
             for (std::size_t i = a; i < b; ++i) m[i] = 1.0;
             for (std::size_t k = 1; k <= ramp; ++k) {
@@ -359,6 +366,31 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
         for (int c = 0; c < r.channels(); ++c) {
             auto& rc = r.channel(c);
             for (std::size_t i = 0; i < N; ++i) rc[i] *= m[i];
+        }
+        return r;
+    }
+    if (f.stationary) {
+        const std::size_t n = 2048, hop = 512;
+        for (int c = 0; c < r.channels(); ++c) {
+            // pass 1: per-bin median magnitude of the change over time
+            std::vector<std::vector<float>> mags(n / 2 + 1);
+            stft::forEachFrame(r.channel(c), n, hop, [&](std::size_t, const std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k <= n / 2; ++k) mags[k].push_back(static_cast<float>(std::abs(X[k])));
+            });
+            std::vector<double> cap(n / 2 + 1, 0.0);
+            for (std::size_t k = 0; k <= n / 2; ++k) {
+                auto& m = mags[k];
+                if (m.empty()) continue;
+                std::nth_element(m.begin(), m.begin() + static_cast<std::ptrdiff_t>(m.size() / 2), m.end());
+                cap[k] = 1.5 * m[m.size() / 2];
+            }
+            // pass 2: keep the steady part (magnitude capped at 1.5x the median, phase kept)
+            r.channel(c) = stft::transform(r.channel(c), n, hop, [&](std::size_t, std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k <= n / 2; ++k) {
+                    const double a = std::abs(X[k]);
+                    if (a > cap[k]) X[k] *= cap[k] / a;
+                }
+            });
         }
         return r;
     }
@@ -675,7 +707,8 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             for (const auto& c : full.criteria)
                 if (c.applicable && c.limit > 0.0 && !(id == "stereo" && c.id.rfind("stereo", 0) == 0)) fullRatio = std::max(fullRatio, c.measured / c.limit);
         }
-        bool ok = v.pass && fullRatio <= s.footprintSlack;
+        // (a stereo fix is all-or-nothing and changes the mono sum and image by design: no slack test for it)
+        bool ok = v.pass && (fp.whole || fullRatio <= s.footprintSlack);
         if (bud) {
             br = bud->evaluateStage(id, beforeView, candView, allowed);
             ok = ok && br.report.pass;
@@ -782,9 +815,13 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
         st.budget = br;
         if (!ok) {
             const bool dnaFail = !v.pass;
-            st.status = dnaFail ? "rejected and skipped: it damaged the music at every strength (" + std::string(v.worstId) + ")"
-                                : "rejected and skipped: it went over the correction budget at every strength (" + br.report.worstId + ")";
-            R.rejected.push_back(a.id + (dnaFail ? ": failed the Musical DNA check" : ": went over the correction budget"));
+            const bool budgetFail = !dnaFail && st.budgetJudged && !br.report.pass;
+            char rb[160];
+            std::snprintf(rb, sizeof rb, "its full change reached %.1fx the Musical DNA limits (more than %.0fx, even inside the defect it found)", fullRatio, s.footprintSlack);
+            st.status = dnaFail      ? "rejected and skipped: it damaged the music at every strength (" + std::string(v.worstId) + ")"
+                        : budgetFail ? "rejected and skipped: it went over the correction budget at every strength (" + br.report.worstId + ")"
+                                     : "rejected and skipped: " + std::string(rb);
+            R.rejected.push_back(a.id + (dnaFail ? ": failed the Musical DNA check" : budgetFail ? ": went over the correction budget" : ": full change over the footprint slack"));
             R.stages.push_back(std::move(st));
             continue;
         }
