@@ -45,10 +45,8 @@ cwc::Settings factoryFor(const std::string& slot) {
     return st;
 }
 
-struct Guarded {
-    Signal out; // the input itself when nothing ran
-    std::string status;
-};
+} // namespace
+
 Guarded runGuarded(const std::string& slot, const Signal& x) {
     Guarded g{x, {}};
     const auto st = factoryFor(slot);
@@ -89,6 +87,7 @@ Signal runAlone(const std::string& slot, const Signal& x) {
     return x;
 }
 
+namespace {
 double bandDb(const Signal& x, double lo, double hi) {
     double e = 0.0;
     for (int c = 0; c < x.channels(); ++c) {

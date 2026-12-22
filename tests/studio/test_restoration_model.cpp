@@ -214,7 +214,7 @@ TEST(restoration_auto_restore_one_press) {
         if (f.find("_RESTORED.wav") != std::string::npos) restoredWritten = true;
     }
     CHECK(restoredWritten);
-    CHECK(m.autoText().find("Done. ") == 0 && m.autoText().find("repairs kept") != std::string::npos);
+    CHECK(m.autoText().find("Done. Restored: Click repair") == 0); // names what was repaired, not just a count
 
     // stop: requested during the scan, the run ends after it with nothing restored or exported
     StudioSession s2(eng);

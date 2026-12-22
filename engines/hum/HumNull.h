@@ -23,6 +23,12 @@
 // "steady-tone", or "steady-tone-masked" (report only) when they sit more than 30 dB under the music in their
 // 1/3 octave in the quieter windows.
 //
+// Held notes: mains hum never stops. A bass note held on 50, 60, 100 or 120 Hz is just as steady while it sounds, but it
+// starts, stops and is struck again. What the removal would subtract is compared with what is there, moment by moment
+// (+-40 ms): when all members of a family vanish together (under 25% of the fitted power for 60 ms; a lone tone 120 ms)
+// it is "held-note", reported and never removed. Limit: a note that sounds from the first sample of the file to the last
+// without one break is the same signal as hum; no detector can tell them apart from the sound alone.
+//
 // Removal: per 8 s window (hop 4 s, Hann overlap-add) a hum family's fundamental is re-found within +-0.1 Hz (golden
 // section on the summed magnitudes of its lowest three members) and every member's amplitude and phase are fitted by
 // weighted least squares at exactly h x that frequency; lone tones are fitted at their measured frequency. Only the
@@ -68,6 +74,9 @@ struct HumConfig {
     double memberSteadiness = 0.9;  // family members without a line of their own need a steadier phase
     double minToneDbfs = -120.0;    // quieter tones (rounding lines of synthetic signals) are reported only
     double maskedBelowDb = -30.0;   // lone steady tones this far under the music in their 1/3 octave: report only
+    double absentShare = 0.25;      // held-note test: the tones count as absent while their power is under this share of the fit
+    double absentFamilySec = 0.06;  // ... all members together for this long = a note that starts and stops, not hum
+    double absentLoneSec = 0.12;    // ... a lone tone has no second line to confirm it, so it must be gone for longer
     double searchHz = 0.1;          // removal: per-window fundamental search range
     double fitSec = 8.0;            // amplitude/phase fit window (hop 1/2, Hann overlap-add)
 };
@@ -98,6 +107,9 @@ double phaseSteadiness(const std::vector<double>& x, double sampleRate, double f
 // true when f is one tooth of a repeating part's comb (a looped kick, 808 or bar): steady teeth within +-isolationHz
 // of f, evenly spaced around it (at -s and +s, or at s and 2s on one side), less than standDb below it
 bool steadyCombNeighbour(const std::vector<double>& x, double sampleRate, double f, const HumConfig& cfg, double standDb);
+// Longest stretch (seconds) in which every one of the tones (f1 x harmonics) is gone at the same moment although the
+// removal would still subtract it there. 0 for real hum; a played note leaves gaps.
+double longestAbsenceSec(const std::vector<double>& x, double sampleRate, double f1, const std::vector<int>& harmonics, const HumConfig& cfg);
 // Subtracts harmonics h x f1. Per 8 s window (hop 4 s, Hann overlap-add) the fundamental is re-found within
 // +-searchHz (golden section on the summed magnitudes of the lowest three members), then each harmonic's amplitude
 // and phase are fitted by weighted least squares at exactly h x that frequency.

@@ -28,11 +28,13 @@
 #include "tests/qa_harness/SignalMetrics.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
+#include <thread>
 
 namespace qa::cw {
 namespace {
@@ -568,58 +570,92 @@ void gate5ContinuumGuards(Report& r, const std::filesystem::path& work) {
 
 // ================================================================== G8
 
-void gate8Labels(Report& r, const std::filesystem::path& work) {
+// The largest change in any 50 ms, dB re the song's own level. A handful of repaired clicks is a tiny share of a whole
+// song's energy but plain to hear where it happens, so "nothing changed" is judged where the change is largest.
+static double largestChangeDb(const Signal& x, const Signal& y) {
+    const std::size_t w = gen::framesFor(x.sampleRate, 0.05);
+    double worst = 0.0;
+    for (std::size_t a = 0; a < x.frames(); a += w) {
+        double e = 0.0;
+        for (int c = 0; c < x.channels(); ++c)
+            for (std::size_t i = a; i < std::min(x.frames(), a + w); ++i) e += std::pow(static_cast<double>(y[c][i]) - x[c][i], 2.0);
+        worst = std::max(worst, e / static_cast<double>(w * static_cast<std::size_t>(x.channels())));
+    }
+    const double level = std::pow(gen::rmsLinear(x), 2.0);
+    return worst > 0.0 && level > 0.0 ? 10.0 * std::log10(worst / level) : -400.0;
+}
+
+void gate8Labels(Report& r, const std::filesystem::path& work, const std::vector<std::string>& only, std::uint64_t seed, int workers) {
     const char* G = "G8";
-    // "Really repaired" = the song changed by more than the mark a clean song may change by (-60 dB).
+    // "Nothing was repaired" = no 50 ms of the song changed by more than the mark a clean song may change by (-60 dB).
     constexpr double nothing = -60.0;
-    struct Song {
-        const char* name;
-        const char* slot;
-        Signal x;
-        bool expectRepair;
-    };
-    std::vector<Song> songs;
-    songs.push_back({"clicks", "declick", caseFor("declick", 48000.0, 11).dirty, true}); // a real repair must still say so
-    // Gate 7's heavy whistle: found, then thrown out by the safety checks at every strength in v1.3.1
-    for (const auto& d : damageSpecs(48000.0, kDamageSeed))
-        if (d.module.find("whistle") != std::string::npos && d.level == "heavy") songs.push_back({"loud whistle", "spectral", d.make().c.dirty, false});
-    int nothingSeen = 0;
-    for (const auto& sg : songs) {
+    // Every repair in the damage table, light and heavy: some of them find nothing, some are thrown out by the safety checks.
+    std::vector<DamageSpec> specs;
+    for (auto& d : damageSpecs(48000.0, seed))
+        if (d.slot != "bleed" && d.level != "medium" &&
+            (only.empty() || std::any_of(only.begin(), only.end(), [&](const std::string& o) { return d.slot == o || d.module.rfind(o, 0) == 0; }))) specs.push_back(std::move(d));
+    std::vector<std::vector<Check>> out(specs.size());
+    std::atomic<std::size_t> next{0};
+    std::atomic<int> nothingSeen{0}, repairSeen{0};
+    auto one = [&](std::size_t k) {
+        const DamageCase d = specs[k].make();
         PlaybackEngine eng;
         StudioSession s(eng);
         RestorationModel m(s, eng);
-        const auto dir = work / "labels";
+        const auto dir = work / ("labels" + std::to_string(k));
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
-        s.openBuffer(toBuffer(sg.x), (dir / "song.wav").string(), "WAV", true);
+        s.openBuffer(toBuffer(d.c.dirty), (dir / "song.wav").string(), "WAV", true);
         m.update();
-        const bool scanned = m.startAnalyze().has_value() && m.waitIdle(600.0);
-        (void)m.setPlanLineApproved(sg.slot, true);
-        (void)m.setPower(27, true);
-        (void)m.setStrength(27, 100.0);
+        // on before ANALYZE: these slots are only scanned when their module is on
+        if (d.slot == "air") m.setAllowGenerative(true);
+        (void)m.setPlanLineApproved(d.slot, true);
+        const std::string subj = "label: " + d.module + ", " + d.material + ", " + d.level;
+        auto put = [&](const std::string& n, bool ok, double v, const std::string& note) { out[k].push_back(Check{G, subj, n, ok, false, v, nothing, "dB in the most changed 50 ms", note}); };
+        const auto a = m.startAnalyze();
+        const bool scanned = a.has_value() && m.waitIdle(1200.0);
         const auto started = m.startRestore();
-        const bool ran = scanned && started.has_value() && m.waitIdle(600.0);
-        const std::string subj = std::string("label: ") + sg.name;
-        const double change = ran && m.result() ? nullResidualDb(sg.x, toSignal(m.result()->restored)) : -400.0;
+        const bool ran = scanned && started.has_value() && m.waitIdle(1200.0);
+        const double change = ran && m.result() ? largestChangeDb(d.c.dirty, toSignal(m.result()->restored)) : -400.0;
         const std::string text = m.statusText(), state = toString(m.state());
-        const bool saysRestored = text.rfind("Restored", 0) == 0 || m.state() == WorkState::Restored;
-        std::string stage;
+        const bool restoredWord = text.rfind("Restored", 0) == 0;
+        const bool says = restoredWord || m.state() == WorkState::Restored;
+        std::string stage = started ? "" : started.error();
         if (m.result())
             for (const auto& o : m.result()->stages)
-                if (o.id == sg.slot) stage = o.status;
-        if (sg.expectRepair) check(r, G, subj, "a real repair says \"Restored\"", ran && change > nothing && saysRestored, change, nothing, "dB re song", text);
+                if (o.id == d.slot) stage = o.status;
+        const std::string note = "it says: " + text + " | state: " + state + " | " + stage;
+        bool wrote = false;
+        if (m.result())
+            if (auto f = m.exportAll())
+                for (const auto& n : *f) wrote = wrote || n.find("_RESTORED") != std::string::npos;
         if (change <= nothing) {
             ++nothingSeen;
-            check(r, G, subj, "nothing was really repaired, so the app must not say \"Restored\"", !saysRestored, change, nothing, "dB re song", "it says: " + text + " | state: " + state + " | stage: " + stage);
-            if (m.result()) {
-                bool wrote = false;
-                if (auto f = m.exportAll())
-                    for (const auto& n : *f) wrote = wrote || n.find("_RESTORED") != std::string::npos;
-                check(r, G, subj, "nothing was really repaired, so no file may be named _RESTORED", !wrote);
-            }
+            put("nothing was repaired, so the app must not say \"Restored\"", !says, change, note);
+            put("nothing was repaired, so no file may be named _RESTORED", !wrote, change, note);
+        } else {
+            ++repairSeen;
+            put("something was changed, so the app says so and writes the song", says && wrote, change, note);
+            double kept = 1.0;
+            for (const auto& o : m.result()->stages)
+                if (o.id == d.slot) kept = o.keptShare;
+            put(kept < 0.7 ? "the safety checks held most of it back, so the words must not start with \"Restored\"" : "the words start with \"Restored\"", restoredWord == (kept >= 0.7), change, note);
         }
+        std::filesystem::remove_all(dir);
+    };
+    std::vector<std::thread> pool;
+    for (int t = 0; t < std::max(1, workers); ++t)
+        pool.emplace_back([&] { for (std::size_t i = next++; i < specs.size(); i = next++) one(i); });
+    for (auto& t : pool) t.join();
+    for (auto& v : out)
+        for (auto& c : v) {
+            std::printf("  G8 %-58s %7.1f dB  %s  %s\n", c.subject.c_str(), c.value, c.pass ? "ok" : "FAIL", c.name.c_str());
+            r.add(std::move(c));
+        }
+    if (only.empty()) {
+        check(r, G, "label", "the test really met songs where nothing was repaired", nothingSeen > 0, nothingSeen, 1.0);
+        check(r, G, "label", "the test really met songs where something was repaired", repairSeen > 0, repairSeen, 1.0);
     }
-    check(r, G, "label", "the test really met a song where nothing was repaired", nothingSeen > 0, nothingSeen, 1.0);
 }
 
 } // namespace qa::cw

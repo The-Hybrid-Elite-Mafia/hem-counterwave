@@ -571,6 +571,30 @@ std::vector<double> subtractLocked(const std::vector<double>& x, double sr, doub
     return res;
 }
 
+double longestAbsenceSec(const std::vector<double>& x, double sr, double f1, const std::vector<int>& harmonics, const HumConfig& cfg) {
+    if (harmonics.empty()) return 0.0;
+    std::vector<double> fitted;
+    (void)subtractLocked(x, sr, f1, harmonics, cfg, &fitted, harmonics.size() > 1);
+    std::vector<double> left; // mean over the members of (power there) / (power the removal would take), each at most 1
+    double rate = 0.0;
+    std::size_t used = 0;
+    for (int h : harmonics) {
+        const Baseband have = toBaseband(x, sr, h * f1), take = toBaseband(fitted, sr, h * f1);
+        if (have.z.empty() || have.z.size() != take.z.size()) continue;
+        rate = have.rate;
+        left.resize(have.z.size(), 0.0);
+        for (std::size_t i = 0; i < left.size(); ++i) left[i] += std::min(1.0, std::norm(have.z[i]) / std::max(std::norm(take.z[i]), 1e-300));
+        ++used;
+    }
+    if (used == 0) return 0.0;
+    std::size_t run = 0, longest = 0;
+    for (double v : left) {
+        run = v < cfg.absentShare * static_cast<double>(used) ? run + 1 : 0;
+        longest = std::max(longest, run);
+    }
+    return static_cast<double>(longest) / rate;
+}
+
 std::vector<double> subtractTones(const std::vector<double>& x, double sr, const std::vector<double>& freqs, const HumConfig& cfg,
                                   std::vector<double>* removedOut) {
     std::vector<double> res = x, removed(x.size(), 0.0);
@@ -704,6 +728,12 @@ DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
         const std::string ch = std::to_string(c);
         r.diagnostics["steady_tones_ch" + ch] = static_cast<double>(a.tones.size());
         r.diagnostics["hum_family_f0_hz_ch" + ch] = a.familyF0;
+        std::vector<int> members;
+        for (const auto& t : a.tones)
+            if (t.harmonic > 0 && t.levelDbfs >= cfg.minToneDbfs) members.push_back(t.harmonic);
+        const double gone = a.familyF0 > 0.0 ? longestAbsenceSec(in.channel(c), in.sampleRate(), a.familyF0, members, cfg) : 0.0;
+        const bool familyIsNote = gone >= (members.size() > 1 ? cfg.absentFamilySec : cfg.absentLoneSec);
+        if (a.familyF0 > 0.0) r.diagnostics["hum_family_longest_gap_s_ch" + ch] = gone;
         for (const auto& t : a.tones) {
             DetectedEvent ev;
             ev.channel = c;
@@ -711,6 +741,10 @@ DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
             ev.length = in.channel(c).size();
             ev.kind = t.harmonic > 0 ? "hum" : (t.toneToBandDb < cfg.maskedBelowDb ? "steady-tone-masked" : "steady-tone");
             if (loopP > 0 && !onMainsGrid(t.freqHz)) ev.kind = "loop-line"; // the loop's own partial: reported only
+            // a note that starts and stops, not hum: reported only (see the header)
+            if (t.harmonic > 0 ? familyIsNote
+                               : ev.kind == "steady-tone" && longestAbsenceSec(in.channel(c), in.sampleRate(), t.freqHz, {1}, cfg) >= cfg.absentLoneSec)
+                ev.kind = "held-note";
             // v1.3.1 (QA harness): a 19 + 20 kHz test tone stored as 32-bit float carries perfectly steady rounding
             // lines at every 1 kHz near -150 dBFS. Fitting them under the loud tones added -104 dB of new content.
             // A tone that quiet is inaudible on any playback: reported only.

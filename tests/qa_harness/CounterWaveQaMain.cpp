@@ -1,6 +1,6 @@
 // counterwave_qa_harness: mastering-grade QA and DSP verification of every CounterWave engine.
 //
-//   counterwave_qa_harness [--report-dir DIR] [--dump DIR] [--gates 0,1,2,3,4,5,6,7,8] [--only id,id] [--no-timing]
+//   counterwave_qa_harness [--report-dir DIR] [--dump DIR] [--gates 0,1,2,3,4,5,6,7,8,9] [--only id,id] [--no-timing]
 //                          [--source-root DIR] [--damage-seed N] [--workers N]
 //
 // Writes qa_report.json and qa_report.md to the report folder. Exit code 0 only when every gated check passes.
@@ -64,7 +64,7 @@ const char* compilerName() {
 
 int main(int argc, char** argv) {
     std::filesystem::path reportDir = ".", sourceRoot = CW_QA_SOURCE_ROOT, dumpDir;
-    std::set<std::string> gates{"0", "1", "2", "3", "4", "5", "6", "7", "8"}, only;
+    std::set<std::string> gates{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}, only;
     qa::GateOptions opt;
     std::uint64_t damageSeed = qa::cw::kDamageSeed;
     int workers = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
@@ -127,7 +127,8 @@ int main(int argc, char** argv) {
         if (gates.count("6")) qa::gate6Threads(a.make, report, opt);
     }
     if (gates.count("5")) qa::cw::gate5ContinuumGuards(report, reportDir / "qa_work");
-    if (gates.count("8")) qa::cw::gate8Labels(report, reportDir / "qa_work");
+    if (gates.count("8")) qa::cw::gate8Labels(report, reportDir / "qa_work", {only.begin(), only.end()}, damageSeed, workers);
+    if (gates.count("9")) qa::cw::gate9Keep(report, {only.begin(), only.end()}, damageSeed, workers);
     if (gates.count("7")) qa::cw::gate7Damage(report, reportDir, {only.begin(), only.end()}, damageSeed, workers);
     if (!dumpDir.empty()) qa::crossCheck().finish();
 

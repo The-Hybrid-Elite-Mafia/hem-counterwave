@@ -59,7 +59,7 @@ inline constexpr int kDnaGroups = 6;
 const char* dnaGroupName(DnaGroup g) noexcept;
 std::vector<std::string> dnaGroupCriteria(DnaGroup g);
 
-enum class WorkState { Idle, Analyzing, Analyzed, Restoring, Restored, Failed };
+enum class WorkState { Idle, Analyzing, Analyzed, Restoring, Restored, Unchanged, Failed }; // Unchanged = a restore ran, but nothing was really repaired
 const char* toString(WorkState s) noexcept;
 
 // One line of the RESTORATION PLAN panel: an engine slot the scan found something for.
@@ -85,8 +85,17 @@ struct RestoreVersion {
     std::array<bool, 27> power{};
     std::array<double, 27> strengthPct{};
     double seconds = 0.0;
+    bool changed = false;           // some 50 ms of the song changed by more than kNothingDb
+    // Module names, for the status line. weak = the safety checks held back over 30% of it ("Fizz smoothing (32% kept)").
+    std::string repaired, weak, didNothing;
+    std::string summary() const;
     std::string label; // "Restore 2: declick, decrackle at 100%"
 };
+// A repair counts as done only where it changed the song: the most changed 50 ms, dB re the song's own level, must be over
+// this. (Not the whole-song share: a few repaired clicks are tiny there and plain to hear.) Same mark as "a clean song
+// stays clean".
+inline constexpr double kNothingDb = -60.0;
+double largestChangeDb(const AudioBuffer& song, const AudioBuffer& change) noexcept;
 inline constexpr int kMaxRestoreVersions = 3; // each version holds a full restored song and its residuals in RAM
 
 struct LoudnessView {
@@ -228,6 +237,7 @@ private:
     bool deep_ = false, generative_ = false;
     double inGainDb_ = 0.0, outGainDb_ = 0.0;
 
+    const RestoreVersion* currentRestore() const { return version(current_); }
     WorkState state_ = WorkState::Idle;
     std::string error_;
     std::shared_ptr<Job> job_;

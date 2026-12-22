@@ -42,4 +42,19 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed);
 // Runs the gate. `only`: module-number or slot filter (empty = all). Writes damage_table.csv / .md next to the report.
 void gate7Damage(Report& r, const std::filesystem::path& outDir, const std::vector<std::string>& only, std::uint64_t seed, int workers);
 
+// How the app runs one slot by itself at factory settings (Musical DNA + the Normal budget), and the engine with neither.
+struct Guarded {
+    Signal out; // the input itself when nothing ran
+    std::string status;
+};
+Guarded runGuarded(const std::string& slot, const Signal& x);
+Signal runAlone(const std::string& slot, const Signal& x);
+
+// Gate 9 (keep): real music that looks like a defect must survive the repair at 100%. Marks, fixed before the first run:
+//   every kept part ends within 1 dB of its own level (measured against the known part, never by the engine), and a song
+//   with nothing wrong changes by no more than -60 dB. Bass notes held at exactly 60, 100 and 120 Hz against Hum Null;
+//   quiet breaths, soft cymbals, reverb tails and air against Noise Phantom, without and with real hiss under them.
+inline constexpr double kKeepMaxDb = 1.0;
+void gate9Keep(Report& r, const std::vector<std::string>& only, std::uint64_t seed, int workers);
+
 } // namespace qa::cw

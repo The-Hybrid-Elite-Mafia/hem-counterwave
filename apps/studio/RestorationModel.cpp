@@ -101,6 +101,7 @@ const char* toString(WorkState s) noexcept {
     case WorkState::Analyzed: return "analyzed";
     case WorkState::Restoring: return "restoring";
     case WorkState::Restored: return "restored";
+    case WorkState::Unchanged: return "nothing repaired";
     case WorkState::Failed: return "failed";
     }
     return "";
@@ -117,6 +118,9 @@ struct RestorationModel::Job {
     std::shared_ptr<const AudioBuffer> restored; // input (validate)
     std::unique_ptr<validation::RealSongReport> report;
     std::string error;
+    bool changed = false;             // output (restore): see RestoreVersion
+    std::string repaired, weak, didNothing; // output (restore)
+    void describe();
     std::atomic<bool> done{false};
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
     double seconds = 0.0;
@@ -230,7 +234,7 @@ bool RestorationModel::update() {
         changed = true;
         if (!j->error.empty()) {
             error_ = j->error;
-            state_ = plan_ ? (result_ ? WorkState::Restored : WorkState::Analyzed) : WorkState::Failed;
+            state_ = plan_ ? (result_ ? (currentRestore() && currentRestore()->changed ? WorkState::Restored : WorkState::Unchanged) : WorkState::Analyzed) : WorkState::Failed;
             if (j->kind != Job::Kind::Validate && !plan_) state_ = WorkState::Failed;
         } else if (j->kind == Job::Kind::Analyze) {
             plan_ = std::move(j->plan);
@@ -251,6 +255,10 @@ bool RestorationModel::update() {
             for (const auto& a : v.plan->actions)
                 if (a.approved) slots += (slots.empty() ? "" : ", ") + a.id;
             v.seconds = j->seconds;
+            v.changed = j->changed;
+            v.repaired = j->repaired;
+            v.weak = j->weak;
+            v.didNothing = j->didNothing;
             v.label = "Restore " + std::to_string(++restoreCounter_) + ": " + slots + " (master " + fmt1(j->mods.back().power ? j->mods.back().strengthPct : 0.0) + "%)";
             // a new restore drops anything that was undone (no redo past a new version), and keeps the newest few
             if (current_ + 1 < static_cast<int>(versions_.size())) versions_.erase(versions_.begin() + (current_ + 1), versions_.end());
@@ -328,16 +336,13 @@ void RestorationModel::advanceAuto() {
         if (!files) return fail("export failed: " + files.error());
         autoFiles_ = std::move(*files);
         auto_ = AutoStep::Done;
-        int kept = 0, total = 0;
-        for (const auto& a : plan_->actions) total += a.approved; // plan_ is the approved copy the restore ran
-        for (const auto& st : result_->stages)
-            if (st.status.rfind("kept", 0) == 0 || st.status.rfind("backed off", 0) == 0) ++kept;
-        if (kept == 0)
-            autoMsg_ = "Done, but the safety checks rejected every repair: the restored song is the same as the original. Report saved next to the song (" +
-                       std::to_string(autoFiles_.size()) + " files).";
+        const auto* v = currentRestore();
+        if (!v || !v->changed)
+            autoMsg_ = "Nothing was repaired: the song is the same as the original, so no new song was saved. Tried: " + (v ? v->didNothing : std::string()) +
+                       ". The report says why (" + std::to_string(autoFiles_.size()) + " files).";
         else
-            autoMsg_ = "Done. " + std::to_string(kept) + " of " + std::to_string(total) + " repairs kept (removed " + fmt1(removedDb_) +
-                       " dB re song). Restored song, DIFFERENCE and reports saved next to the song (" + std::to_string(autoFiles_.size()) + " files).";
+            autoMsg_ = "Done. " + v->summary() + ". Removed " + fmt1(removedDb_) +
+                       " dB re song. Restored song, DIFFERENCE and reports saved next to the song (" + std::to_string(autoFiles_.size()) + " files).";
         return;
     }
     default:
@@ -398,7 +403,7 @@ void RestorationModel::activateVersion(int index) {
         }
         publishRestored();
         measureLoudness(true);
-        state_ = WorkState::Restored;
+        state_ = v.changed ? WorkState::Restored : WorkState::Unchanged;
     }
     ++specSerial_;
 }
@@ -590,8 +595,14 @@ std::string RestorationModel::statusText() const {
     case WorkState::Analyzing: return "Analyzing...";
     case WorkState::Analyzed: return "Analysis done. Review the plan, switch on the modules you approve, then RESTORE.";
     case WorkState::Restoring: return "Restoring...";
-    case WorkState::Restored:
-        return "Restored. Compare A ORIGINAL / B RESTORED / DIFFERENCE, then EXPORT. Removed: " + fmt1(removedDb_) + " dB re the song.";
+    case WorkState::Restored: {
+        const auto* v = currentRestore();
+        return (v ? v->summary() : std::string()) + ". Compare A ORIGINAL / B RESTORED / DIFFERENCE, then EXPORT. Removed: " + fmt1(removedDb_) + " dB re the song.";
+    }
+    case WorkState::Unchanged: {
+        const auto* v = currentRestore();
+        return "Nothing was repaired: the song is the same as the original. Tried: " + (v ? v->didNothing : std::string()) + ". The result report says why.";
+    }
     case WorkState::Failed: return "Failed: " + error_;
     }
     return "";
@@ -635,6 +646,54 @@ std::expected<void, std::string> RestorationModel::startAnalyze() {
         j->done.store(true, std::memory_order_release);
     }).detach();
     return {};
+}
+
+double largestChangeDb(const AudioBuffer& song, const AudioBuffer& change) noexcept {
+    const std::size_t N = std::min(song.frames(), change.frames());
+    const auto w = static_cast<std::size_t>(std::max(1.0, 0.05 * song.sampleRate()));
+    const int C = std::min(song.channels(), change.channels());
+    double level = 0.0, worst = 0.0;
+    for (std::size_t a = 0; a < N; a += w) {
+        double e = 0.0;
+        for (int c = 0; c < C; ++c)
+            for (std::size_t i = a; i < std::min(N, a + w); ++i) {
+                level += song.channel(c)[i] * song.channel(c)[i];
+                e += change.channel(c)[i] * change.channel(c)[i];
+            }
+        worst = std::max(worst, e / static_cast<double>(w));
+    }
+    if (!(worst > 0.0) || !(level > 0.0)) return -400.0;
+    return 10.0 * std::log10(worst / (level / static_cast<double>(N)));
+}
+
+// Which modules really changed the song, and which ran for nothing.
+std::string RestoreVersion::summary() const {
+    std::string s;
+    auto part = [&](const char* what, const std::string& list) {
+        if (!list.empty()) s += (s.empty() ? "" : ". ") + std::string(what) + list;
+    };
+    part("Restored: ", repaired);
+    part("Weak, mostly held back by the safety checks: ", weak);
+    part("Did nothing: ", didNothing);
+    return s;
+}
+
+void RestorationModel::Job::describe() {
+    const auto& R = *result;
+    changed = R.ledger && largestChangeDb(*x, R.ledger->addedCorrection()) > kNothingDb;
+    auto add = [](std::string& list, const std::string& s) { list += (list.empty() ? "" : ", ") + s; };
+    for (const auto& a : plan->actions) {
+        if (!a.approved) continue;
+        double change = -400.0;
+        if (R.ledger)
+            for (const auto& st : R.ledger->stages())
+                if (st.id == a.id) change = largestChangeDb(*x, R.ledger->stageResidual(st.index));
+        std::string name = a.name, note;
+        for (const auto& st : R.stages)
+            if (st.id == a.id && st.keptShare < 0.7) note = " (" + std::to_string(static_cast<int>(std::lround(100.0 * st.keptShare))) + "% kept)";
+        if (change > kNothingDb && changed) add(note.empty() ? repaired : weak, name + note);
+        else add(didNothing, name);
+    }
 }
 
 std::expected<void, std::string> RestorationModel::startRestore() {
@@ -681,6 +740,7 @@ std::expected<void, std::string> RestorationModel::startRestore() {
         auto r = continuum::execute(*j->x, *j->plan, j->settings);
         if (r) {
             j->result = std::make_unique<continuum::Result>(std::move(*r));
+            j->describe();
             j->specRestored = std::make_shared<const SpectrumImage>(computeSpectrum(j->result->restored));
             j->specDiff = std::make_shared<const SpectrumImage>(computeSpectrum(*j->x, &j->result->restored));
         } else {
@@ -829,12 +889,17 @@ std::expected<std::vector<std::string>, std::string> RestorationModel::exportAll
     std::vector<std::string> written;
     EncodeOptions eo;
     eo.format = SampleFormat::Float32;
+    // Nothing repaired = no new song: a file named _RESTORED that is the original again would be a false claim. The
+    // report is still written; it says what was tried and why it was not kept.
+    const bool changed = currentRestore() && currentRestore()->changed;
     const std::string restoredPath = base + "_RESTORED.wav";
     std::error_code eq;
-    if (fs::exists(songPath) && fs::equivalent(songPath, pathFromUtf8(restoredPath), eq)) return std::unexpected("refused: would overwrite the original");
-    if (auto r = writeWavUtf8(restoredPath, result_->restored, eo); !r) return std::unexpected(r.error());
-    written.push_back(restoredPath);
-    if (result_->ledger) {
+    if (changed && fs::exists(songPath) && fs::equivalent(songPath, pathFromUtf8(restoredPath), eq)) return std::unexpected("refused: would overwrite the original");
+    if (changed) {
+        if (auto r = writeWavUtf8(restoredPath, result_->restored, eo); !r) return std::unexpected(r.error());
+        written.push_back(restoredPath);
+    }
+    if (changed && result_->ledger) {
         if (auto r = writeWavUtf8(base + "_DIFFERENCE.wav", result_->ledger->removedDifference(), eo); !r) return std::unexpected(r.error());
         written.push_back(base + "_DIFFERENCE.wav");
     }

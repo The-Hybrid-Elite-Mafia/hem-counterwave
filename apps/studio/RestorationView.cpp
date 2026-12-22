@@ -153,6 +153,7 @@ std::string RestorationView::modeText() const {
         if (r.kind == ModuleKind::Engine && model_.module(r.number).power && model_.module(r.number).strengthPct > 0.0) anyOn = true;
     std::string m;
     if (model_.state() == WorkState::Restored) m = "RESTORED (REVIEW)";
+    else if (model_.state() == WorkState::Unchanged) m = "NOTHING REPAIRED";
     else if (anyOn && model_.masterPct() > 0.0) m = "MANUAL RESTORATION (ARMED)";
     else if (model_.plan()) m = "ANALYSIS ONLY";
     else m = "IDLE (ZERO-STATE)";
@@ -394,7 +395,10 @@ void RestorationView::drawToolbar(float w, float h) {
     if (button("EXPORT", ImVec2(bw, bh), false, model_.result() != nullptr && !busy)) {
         auto r = model_.exportAll();
         if (!r) actions_.status("Export failed: " + r.error(), true);
-        else {
+        else if (model_.state() == WorkState::Unchanged) {
+            actions_.status("Nothing was repaired, so no new song was saved. The report next to the song says why.", true);
+            platform::revealInFolder(r->front());
+        } else {
             actions_.status("Exported " + std::to_string(r->size()) + " files next to the song: " + pathToUtf8(pathFromUtf8(r->front()).filename()) +
                                 " (+ DIFFERENCE and reports). The original is untouched.",
                             false);
