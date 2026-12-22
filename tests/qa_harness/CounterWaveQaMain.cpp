@@ -1,14 +1,16 @@
 // counterwave_qa_harness: mastering-grade QA and DSP verification of every CounterWave engine.
 //
-//   counterwave_qa_harness [--report-dir DIR] [--dump DIR] [--gates 0,1,2,3,4,5,6] [--only id,id] [--no-timing]
-//                          [--source-root DIR]
+//   counterwave_qa_harness [--report-dir DIR] [--dump DIR] [--gates 0,1,2,3,4,5,6,7,8] [--only id,id] [--no-timing]
+//                          [--source-root DIR] [--damage-seed N] [--workers N]
 //
 // Writes qa_report.json and qa_report.md to the report folder. Exit code 0 only when every gated check passes.
 // --dump writes the signals and the C++ measurements for reference_python/verify_reference.py (Gate 6 cross-check).
 #include "tests/qa_harness/CounterWaveAdapters.h"
 #include "tests/qa_harness/CounterWaveGates.h"
+#include "tests/qa_harness/DamageCases.h"
 #include "tests/qa_harness/QaGates.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -16,6 +18,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #ifndef CW_QA_SOURCE_ROOT
 #define CW_QA_SOURCE_ROOT "."
@@ -61,8 +64,10 @@ const char* compilerName() {
 
 int main(int argc, char** argv) {
     std::filesystem::path reportDir = ".", sourceRoot = CW_QA_SOURCE_ROOT, dumpDir;
-    std::set<std::string> gates{"0", "1", "2", "3", "4", "5", "6"}, only;
+    std::set<std::string> gates{"0", "1", "2", "3", "4", "5", "6", "7", "8"}, only;
     qa::GateOptions opt;
+    std::uint64_t damageSeed = qa::cw::kDamageSeed;
+    int workers = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
 #if defined(QA_SANITIZER_BUILD) || defined(QA_TSAN_BUILD)
     opt.timingGates = false;
 #endif
@@ -75,6 +80,8 @@ int main(int argc, char** argv) {
         else if (a == "--only") only = splitCsv(next());
         else if (a == "--no-timing") opt.timingGates = false;
         else if (a == "--source-root") sourceRoot = next();
+        else if (a == "--damage-seed") damageSeed = std::stoull(next());
+        else if (a == "--workers") workers = std::stoi(next());
         else {
             std::fprintf(stderr, "unknown argument %s\n", a.c_str());
             return 2;
@@ -120,6 +127,8 @@ int main(int argc, char** argv) {
         if (gates.count("6")) qa::gate6Threads(a.make, report, opt);
     }
     if (gates.count("5")) qa::cw::gate5ContinuumGuards(report, reportDir / "qa_work");
+    if (gates.count("8")) qa::cw::gate8Labels(report, reportDir / "qa_work");
+    if (gates.count("7")) qa::cw::gate7Damage(report, reportDir, {only.begin(), only.end()}, damageSeed, workers);
     if (!dumpDir.empty()) qa::crossCheck().finish();
 
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -127,7 +136,7 @@ int main(int argc, char** argv) {
     const bool okJ = report.writeJson(reportDir / "qa_report.json");
     const bool okM = report.writeMarkdown(reportDir / "qa_report.md");
     const int fails = report.failures();
-    std::printf("\nqa_report: %s, %s\n%d gated check(s) failed, %.1f s\n", (reportDir / "qa_report.json").string().c_str(), (reportDir / "qa_report.md").string().c_str(), fails,
+    std::printf("\nqa_report: %s, %s\n%d gated check(s) failed, %d NOT BUILT, %.1f s\n", (reportDir / "qa_report.json").string().c_str(), (reportDir / "qa_report.md").string().c_str(), fails, report.notBuilt(),
                 secs);
     return (fails == 0 && okJ && okM) ? 0 : 1;
 }

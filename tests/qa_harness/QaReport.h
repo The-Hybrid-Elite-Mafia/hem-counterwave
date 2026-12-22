@@ -20,6 +20,7 @@ struct Check {
     double limit = NAN;
     std::string unit;
     std::string note;
+    bool notBuilt = false;      // the thing does not exist: shown as NOT BUILT, never counted as a pass or a failure
 };
 
 // One row of the per-engine table (NaN = not measured / not applicable).
@@ -47,6 +48,7 @@ public:
     std::vector<Check> checks() const;
     std::vector<EngineRow> rows() const;
     int failures() const;
+    int notBuilt() const;
     void setMeta(const std::string& k, const std::string& v);
 
     bool writeJson(const std::filesystem::path& file) const;

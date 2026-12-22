@@ -17,6 +17,7 @@ reused for any other HEM app or plugin.
 | `QaReport.h/.cpp` | core | `qa_report.json` + `qa_report.md` |
 | `CounterWaveAdapters.*` | CounterWave | one adapter per engine slot, with its planted-defect case and limits |
 | `CounterWaveGates.*` | CounterWave | Gate 1 (wiring: rack, Continuum slots, validation table, Competition Lab) and Gate 5 (Continuum / AUTO / guards) |
+| `DamageCases.*`, `DamageGate.cpp` | CounterWave | Gate 7: the planted damage, the marks and the scoring |
 | `CounterWaveQaMain.cpp` | CounterWave | the command line |
 
 ## Gates
@@ -26,14 +27,19 @@ reused for any other HEM app or plugin.
 - **G2** real work: bypass and 0 % bit-identical; 0-25-50-75-100 % monotonic and finite; no dry/wet cancellation; loudness-matched defect reduction (no credit for turning it down); no top-end dulling; time-aligned; true peak not raised; clean bed left alone; sweep, THD+N and IMD reported.
 - **G3** sample rates 44.1/48/88.2/96 kHz, odd/prime/tiny lengths and blocks, re-prepare mid-stream, reset() repeatable.
 - **G4** real-time safety: 0 allocations in the callback, denormal input not slower than 1.5x, NaN/Inf/+100 dBFS give finite output and the engine recovers.
-- **G5** chain guards (app-specific): the full chain and one-button restore help a multi-defect song and leave a clean song alone; every repair run alone through the guards is kept (not rejected) and still removes at least 0.5 dB of its defect, or half of what the engine removes without guards when that is under 1 dB. The share of the raw change the guards kept is reported. The guards must still reject a 6 dB top-end cut and flattened drum attacks on clean music.
+- **G5** chain guards (app-specific): the full chain and one-button restore help a multi-defect song and leave a clean song alone; every repair run alone through the guards is kept (not rejected), still removes at least 3 dB of its defect, and keeps at least 70% of what the engine removes without guards. An engine that does nothing fails. The guards must still reject a 6 dB top-end cut, flattened drum attacks, thinner bass, a body cut and a flattened vibrato on clean music.
 - **G6** threads: instances on separate threads agree with one thread; parameter changes from another thread while running. Run under ThreadSanitizer in CI.
+- **G7** damage (app-specific): every repair on light, medium and heavy damage at factory settings with the guards on, scored against the known original. Marks in `DamageCases.h`; writes `damage_table.csv` / `.md`.
+- **G8** labels (app-specific): the app may not say "Restored" or write a _RESTORED file when nothing was repaired.
+
+A rack slot with nothing behind it is reported as NOT BUILT, never as a pass.
 
 ## Running
 
 ```
-counterwave_qa_harness [--gates 0,1,2,3,4,5,6] [--only declick,hum] [--no-timing]
+counterwave_qa_harness [--gates 0,1,2,3,4,5,6,7,8] [--only declick,hum] [--no-timing]
                        [--report-dir qa_report] [--dump qa_report/crosscheck] [--source-root <repo>]
+                       [--damage-seed N] [--workers N]
 python3 reference_python/verify_reference.py --qa-dump qa_report/crosscheck
 ```
 
@@ -53,8 +59,8 @@ CI (`.github/workflows/build.yml`) runs all gates on Windows MSVC and Linux GCC,
 1. Write a class that implements `qa::IEngineTestAdapter`: `info()` (id, source folder, processing model, limits),
    `prepare`, `reset`, `setStrength`, `setBypass`, `process` (offline) or `processBlock` (real-time, must not
    allocate), and `generateArtifactInput()` that plants the engine's defect into a known clean original.
-2. Pick the limits in `AdapterInfo` from the engine's own measured lab results and write in a comment where the
-   number comes from. Never lower a limit to make a failing engine pass without saying so in the report.
+2. Keep the default marks in `AdapterInfo` (3 dB off the defect, -60 dB on clean material) or set stricter ones. Set
+   them before testing. Never lower one to make an engine pass.
 3. Register the adapter in your main and call the core gates:
 
 ```cpp

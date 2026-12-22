@@ -131,6 +131,14 @@ void gate0MeterSelfCheck(Report& r) {
         check(r, G, S, "correlation of a mono signal", std::fabs(correlation(mono) - 1.0) < 1e-6, correlation(mono), 1.0);
         check(r, G, S, "correlation of an inverted channel", std::fabs(correlation(inv) + 1.0) < 1e-6, correlation(inv), -1.0);
         check(r, G, S, "correlation of independent noise", std::fabs(correlation(unc)) < 0.02, correlation(unc), 0.0);
+        // the lock-in pitch meter: silent on a steady note, doubles with the damage, and sees a flattened vibrato
+        const double l0 = lockInCents(gen::harmonicTone(48000.0, 6.0, 196.0, 0.0, 3), 196.0, 12.0);
+        const double l5 = lockInCents(gen::harmonicTone(48000.0, 6.0, 196.0, 5.0, 3), 196.0, 12.0);
+        const double l10 = lockInCents(gen::harmonicTone(48000.0, 6.0, 196.0, 10.0, 3), 196.0, 12.0);
+        const double lf = lockInCents(gen::harmonicTone(48000.0, 6.0, 196.0, 0.0, 3, 0.0), 196.0, 12.0);
+        check(r, G, S, "lock-in pitch error of an undamaged note", l0 < 0.2, l0, 0.2, "cents");
+        check(r, G, S, "lock-in pitch error doubles when the wobble doubles", l10 / l5 > 1.8 && l10 / l5 < 2.2, l10 / l5, 2.0, "x", "5 cents reads " + fmtNum(l5) + ", 10 cents reads " + fmtNum(l10));
+        check(r, G, S, "lock-in pitch error sees a flattened 12-cent vibrato (8.5 cents rms)", lf > 7.0 && lf < 10.0, lf, 8.5, "cents");
         const double clean = thdnDb(gen::sine(48000.0, 2.0, 997.0, -6.0), 997.0);
         check(r, G, S, "THD+N of a pure float sine", clean < -110.0, clean, -110.0, "dB");
         Signal h = gen::sine(48000.0, 2.0, 997.0, -6.0);

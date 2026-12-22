@@ -1,0 +1,360 @@
+#include "tests/qa_harness/DamageCases.h"
+
+#include "core/lab/SpectralDefects.h"
+#include "engines/stems/StemSession.h"
+#include "tests/qa_harness/SignalGenerators.h"
+#include "tests/qa_harness/SignalMetrics.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+
+namespace qa::cw {
+namespace {
+using ::cw::AudioBuffer;
+
+AudioBuffer toBuffer(const Signal& s) {
+    AudioBuffer b(s.channels(), s.frames(), s.sampleRate);
+    for (int c = 0; c < s.channels(); ++c)
+        for (std::size_t i = 0; i < s.frames(); ++i) b.channel(c)[i] = s[c][i];
+    return b;
+}
+void addScaled(Signal& x, const AudioBuffer& d) {
+    for (int c = 0; c < x.channels(); ++c)
+        for (std::size_t i = 0; i < x.frames(); ++i) x[c][i] = static_cast<float>(x[c][i] + d.channel(c)[i]);
+}
+void addSignal(Signal& x, const Signal& d, double g = 1.0) {
+    for (int c = 0; c < x.channels(); ++c)
+        for (std::size_t i = 0; i < x.frames(); ++i) x[c][i] = static_cast<float>(x[c][i] + g * d[c][i]);
+}
+double dbPow(double p) { return 10.0 * std::log10(std::max(p, 1e-300)); }
+
+// Error against the clean original inside one band, dB.
+std::function<double(const Signal&)> bandError(const Signal& clean, double lo, double hi) {
+    return [clean, lo, hi](const Signal& y) {
+        double e = 0.0;
+        const std::size_t n = nextPow2(y.frames());
+        for (int c = 0; c < y.channels(); ++c) {
+            std::vector<std::complex<double>> X(n);
+            for (std::size_t i = 0; i < y.frames(); ++i) X[i] = static_cast<double>(y[c][i]) - clean[c][i];
+            fft(X, false);
+            for (std::size_t k = 1; k < n / 2; ++k) {
+                const double f = static_cast<double>(k) * y.sampleRate / static_cast<double>(n);
+                if (f >= lo && f < hi) e += std::norm(X[k]);
+            }
+        }
+        return dbPow(e);
+    };
+}
+
+struct Material {
+    Signal clean;
+    std::vector<std::size_t> hits;
+};
+
+// ---- a voice with natural S sounds ----
+// The bed's lead vocal plus an S (5-10 kHz noise, 70-130 ms) in the breath before about every other phrase and at
+// phrase ends. A natural S sits 8 dB (+-2 dB) under the vocal's own level: it belongs to the singer and must be kept.
+// The damage is the same S sounds made louder by `excessDb`.
+struct Sung {
+    Signal voice;  // with natural S
+    Signal excess; // what a boost adds (add it to get the harsh version)
+};
+Sung sung(const Signal& lead, double excessDb, std::uint64_t seed) {
+    const double fs = lead.sampleRate;
+    Rng rng(seed ^ 0x5151u);
+    Sung s{lead, Signal(lead.channels(), lead.frames(), fs)};
+    const double base = gen::rmsLinear(lead) * std::pow(10.0, -8.0 / 20.0);
+    const double boost = std::pow(10.0, excessDb / 20.0) - 1.0;
+    for (double t = 0.5; t + 0.5 < lead.seconds(); t += rng.uniform(0.5, 0.9)) {
+        const std::size_t t0 = gen::framesFor(fs, t), len = gen::framesFor(fs, rng.uniform(0.07, 0.13));
+        std::vector<double> n(len + 512);
+        for (auto& v : n) v = rng.gauss();
+        gen::bandpass(n, fs, rng.uniform(4800.0, 5600.0), rng.uniform(8500.0, 10500.0));
+        double e = 0.0;
+        for (std::size_t i = 512; i < n.size(); ++i) e += n[i] * n[i];
+        const double g = base * std::pow(10.0, rng.uniform(-2.0, 2.0) / 20.0) / std::sqrt(std::max(e / static_cast<double>(len), 1e-300));
+        for (std::size_t i = 0; i < len && t0 + i < lead.frames(); ++i) {
+            const double env = std::min({1.0, static_cast<double>(i) / (0.012 * fs), static_cast<double>(len - i) / (0.025 * fs)});
+            for (int c = 0; c < lead.channels(); ++c) {
+                const double v = g * env * n[512 + i] * (c == 0 ? 0.95 : 0.85);
+                s.voice[c][t0 + i] = static_cast<float>(s.voice[c][t0 + i] + v);
+                s.excess[c][t0 + i] = static_cast<float>(boost * v);
+            }
+        }
+    }
+    return s;
+}
+
+// ---- a resonance that rings when the music excites it (two-pole resonator, Q 60) ----
+void addRinging(Signal& x, double hz, double peakDb) {
+    const double fs = x.sampleRate, w = 2.0 * kPi * hz / fs, al = std::sin(w) / (2.0 * 60.0), a0 = 1.0 + al;
+    const double g = std::pow(10.0, peakDb / 20.0) - 1.0;
+    for (auto& c : x.ch) {
+        auto d = gen::toDouble(c);
+        gen::biquadInPlace(d, al / a0, 0.0, -al / a0, -2.0 * std::cos(w) / a0, (1.0 - al) / a0);
+        for (std::size_t i = 0; i < c.size(); ++i) c[i] = static_cast<float>(c[i] + g * d[i]);
+    }
+}
+
+const char* kLevels[3] = {"light", "medium", "heavy"};
+} // namespace
+
+std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
+    std::vector<DamageSpec> v;
+    using Mat = std::function<Material()>;
+    auto mix = [fs](double sec, std::uint64_t sd) -> Mat { return [=] { auto b = gen::musicBed(fs, sec, sd, false, 132.0); return Material{b.mix, b.hits}; }; };
+    auto voice = [fs](double sec, std::uint64_t sd, double top) -> Mat { return [=] { return Material{gen::harmonicTone(fs, sec, 196.0, 0.0, sd, 12.0, top), {}}; }; };
+    auto stem = [fs](double sec, std::uint64_t sd, std::size_t k) -> Mat {
+        return [=] {
+            auto b = gen::musicBed(fs, sec, sd, false, 132.0);
+            return Material{b.stems[k], k == 3 ? b.hits : std::vector<std::size_t>{}};
+        };
+    };
+    // one row = three cases: plant(signal, level 0..2)
+    auto row = [&](const std::string& module, const std::string& slot, const std::string& material, std::function<Material()> mat,
+                   std::array<std::string, 3> names, std::function<void(Signal&, int)> plant,
+                   std::function<void(ArtifactCase&)> score = {}) {
+        for (int l = 0; l < 3; ++l)
+            v.push_back({module, slot, material, kLevels[l], [=] {
+                             DamageCase d{module, slot, material, kLevels[l], {}, {}, {}};
+                             Material m = mat();
+                             d.c.name = names[static_cast<std::size_t>(l)];
+                             d.c.clean = std::move(m.clean);
+                             d.c.dirty = d.c.clean;
+                             plant(d.c.dirty, l);
+                             if (score) score(d.c);
+                             d.hits = std::move(m.hits);
+                             return d;
+                         }});
+    };
+    auto inBand = [](double lo, double hi) {
+        return [=](ArtifactCase& c) {
+            c.defectDb = bandError(c.clean, lo, hi);
+            c.defectUnit = "dB error " + std::to_string(static_cast<int>(lo / 1000.0)) + "-" + std::to_string(static_cast<int>(hi / 1000.0)) + " kHz";
+        };
+    };
+
+    row("01 Impulse Zero", "declick", "full mix", mix(10, seed), {"1 click a second, quiet", "3 clicks a second", "10 clicks a second, loud"}, [=](Signal& x, int l) {
+        const double rate[] = {1.0, 3.0, 10.0}, g[] = {0.4, 1.0, 1.3};
+        Signal d(x.channels(), x.frames(), x.sampleRate), ref = x; // clicks sized from the music's peak, then scaled
+        gen::addClicks(ref, rate[l], seed + 100);
+        for (int c = 0; c < x.channels(); ++c)
+            for (std::size_t i = 0; i < x.frames(); ++i) d[c][i] = ref[c][i] - x[c][i];
+        addSignal(x, d, g[l]);
+    });
+    for (int m = 0; m < 2; ++m) {
+        const std::string mn = m ? "full mix" : "held voice";
+        row("02 Pop Surge", "dethump", mn, m ? mix(12, seed) : voice(12, seed, 6000), {"1 pulse a second, half size", "3 pulses a second", "4 pulses a second, 1.5x size"},
+            [=](Signal& x, int l) {
+                const double rate[] = {1.0, 3.0, 4.0}, g[] = {0.5, 1.0, 1.5};
+                Signal ref = x;
+                gen::addHalfSinePulses(ref, rate[l], 6, 64, seed + 102);
+                addSignal(ref, x, -1.0);
+                addSignal(x, ref, g[l]);
+            });
+        row("03 Crackle Matrix", "decrackle", mn, m ? mix(8, seed) : voice(8, seed, 6000), {"50 crackles a second", "200 a second", "500 a second"},
+            [=](Signal& x, int l) { const double r[] = {50.0, 200.0, 500.0}; gen::addCrackle(x, r[l], seed + 101); });
+        row("04 Fizz Eraser", "defizz", mn, m ? mix(10, seed) : voice(10, seed, 16000), {"2 dB flicker", "4 dB flicker", "8 dB flicker"},
+            [=](Signal& x, int l) { const double d[] = {2.0, 4.0, 8.0}; gen::addFizz(x, 5000.0, d[l], seed + 104); }, inBand(4000, 20000));
+        row("09 Noise Phantom", "denoise", mn, m ? mix(12, seed) : voice(12, seed, 6000), {"hiss at -40 dB", "hiss at -30 dB", "hiss at -20 dB"},
+            [=](Signal& x, int l) { gen::addNoise(x, -40.0 + 10.0 * l, seed + 103); });
+    }
+    row("05 Atmos Air Clean (haze)", "spectral", "full mix", mix(12, seed), {"haze at -36 dB", "haze at -30 dB", "haze at -24 dB"},
+        [=](Signal& x, int l) { addScaled(x, ::cw::lab::makeHaze(toBuffer(x), -36.0 + 6.0 * l, seed + 11)); }, inBand(2000, 18000));
+    row("05 Atmos Air Clean (shimmer)", "spectral", "full mix", mix(12, seed), {"shimmer at -36 dB", "shimmer at -30 dB", "shimmer at -24 dB"},
+        [=](Signal& x, int l) { addScaled(x, ::cw::lab::makeShimmer(toBuffer(x), -36.0 + 6.0 * l, seed + 12)); }, inBand(2000, 18000));
+    {
+        // bright hats / air above 12 kHz so there is a top band to lose
+        auto bright = [=] {
+            Material m = mix(8, seed)();
+            gen::addSibilance(m.clean, 9000.0, 0.45 * fs, -18.0, 0.25, 60.0, seed + 107);
+            return m;
+        };
+        for (int l = 0; l < 3; ++l) {
+            const double cut = l == 0 ? 16000.0 : l == 1 ? 12000.0 : 8000.0;
+            const std::string nm = "nothing above " + std::to_string(static_cast<int>(cut / 1000.0)) + " kHz";
+            v.push_back({"06 Atmos Air Rebuild", "air", "full mix", kLevels[l], [=] {
+                             DamageCase d{"06 Atmos Air Rebuild", "air", "full mix", kLevels[l], {}, {}, {}};
+                             Material m = bright();
+                             d.hits = m.hits;
+                             d.c.name = nm;
+                             d.c.clean = m.clean;
+                             d.c.dirty = m.clean;
+                             const std::size_t n = nextPow2(m.clean.frames());
+                             for (auto& ch : d.c.dirty.ch) {
+                                 std::vector<std::complex<double>> X(n);
+                                 for (std::size_t i = 0; i < ch.size(); ++i) X[i] = ch[i];
+                                 fft(X, false);
+                                 for (std::size_t k = 0; k < n; ++k)
+                                     if (static_cast<double>(std::min(k, n - k)) * fs / static_cast<double>(n) > cut) X[k] = 0.0;
+                                 fft(X, true);
+                                 for (std::size_t i = 0; i < ch.size(); ++i) ch[i] = static_cast<float>(X[i].real());
+                             }
+                             // a synthesised band cannot match the lost samples: judged on its level, in 2 kHz strips
+                             d.c.defectDb = [clean = d.c.clean, cut](const Signal& y) {
+                                 const std::size_t n2 = nextPow2(y.frames());
+                                 std::vector<double> a(32, 0.0), b(32, 0.0);
+                                 for (int c = 0; c < y.channels(); ++c) {
+                                     std::vector<std::complex<double>> P(n2), Q(n2);
+                                     for (std::size_t i = 0; i < y.frames(); ++i) { P[i] = y[c][i]; Q[i] = clean[c][i]; }
+                                     fft(P, false);
+                                     fft(Q, false);
+                                     for (std::size_t k = 1; k < n2 / 2; ++k) {
+                                         const auto s = static_cast<std::size_t>(static_cast<double>(k) * y.sampleRate / static_cast<double>(n2) / 2000.0);
+                                         if (s < 32) { a[s] += std::norm(P[k]); b[s] += std::norm(Q[k]); }
+                                     }
+                                 }
+                                 double sum = 0.0;
+                                 int cnt = 0;
+                                 for (std::size_t s = static_cast<std::size_t>(cut / 2000.0); s < 10; ++s, ++cnt) sum += std::min(60.0, std::fabs(dbPow(a[s] / std::max(b[s], 1e-300))));
+                                 return cnt ? sum / cnt : 0.0;
+                             };
+                             d.c.defectUnit = "dB level error of the missing band (2 kHz strips)";
+                             return d;
+                         }});
+        }
+    }
+    row("07 Clip Rebuild", "declip", "full mix", mix(8, seed), {"clipped at 70% of peak", "clipped at 50%", "clipped at 35%"},
+        [](Signal& x, int l) { const double f[] = {0.7, 0.5, 0.35}; gen::hardClip(x, f[l]); });
+    for (int m = 0; m < 2; ++m)
+        for (int l = 0; l < 3; ++l)
+            v.push_back({"08 Sibilance Zero", "spectral", m ? "full mix" : "vocal stem", kLevels[l], [=] {
+                             DamageCase d{"08 Sibilance Zero", "spectral", m ? "full mix" : "vocal stem", kLevels[l], {}, {}, {}};
+                             const auto b = gen::musicBed(fs, 16.0, seed, false, 132.0);
+                             const Sung s = sung(b.stems[2], 4.0 + 4.0 * l, seed);
+                             d.c.name = "S sounds " + std::to_string(4 + 4 * l) + " dB too loud";
+                             d.c.clean = s.voice;
+                             if (m) {
+                                 for (std::size_t k : {0u, 1u, 3u}) addSignal(d.c.clean, b.stems[k]);
+                                 d.hits = b.hits;
+                             }
+                             d.c.dirty = d.c.clean;
+                             addSignal(d.c.dirty, s.excess);
+                             d.c.defectDb = bandError(d.c.clean, 4000.0, 13000.0);
+                             d.c.defectUnit = "dB error 4-13 kHz";
+                             return d;
+                         }});
+    row("10 Hum Null", "hum", "full mix", mix(30, seed), {"60 Hz hum at -25 dB", "60 Hz hum at -15 dB", "60 Hz hum at -5 dB"},
+        [](Signal& x, int l) { gen::addHum(x, 60.0, -25.0 + 10.0 * l, 3); });
+    {
+        const char* nm[] = {"bass out of phase", "right side 0.5 ms late", "right side upside down"};
+        row("11/21 Phase Architect", "stereo", "full mix", mix(10, seed), {nm[0], nm[1], nm[2]}, [](Signal& x, int l) {
+            if (l == 2) { gen::stereoFault(x, true); return; }
+            if (l == 1) {
+                const std::size_t D = gen::framesFor(x.sampleRate, 0.0005);
+                std::rotate(x[1].begin(), x[1].end() - static_cast<long>(D), x[1].end());
+                std::fill(x[1].begin(), x[1].begin() + static_cast<long>(D), 0.0f);
+                return;
+            }
+            const std::size_t n = nextPow2(x.frames());
+            std::vector<std::complex<double>> X(n);
+            for (std::size_t i = 0; i < x.frames(); ++i) X[i] = x[1][i];
+            fft(X, false);
+            for (std::size_t k = 0; k < n; ++k)
+                if (static_cast<double>(std::min(k, n - k)) * x.sampleRate / static_cast<double>(n) < 150.0) X[k] = -X[k];
+            fft(X, true);
+            for (std::size_t i = 0; i < x.frames(); ++i) x[1][i] = static_cast<float>(X[i].real());
+        });
+    }
+    {
+        const std::array<std::string, 3> nm{"0.8 s room, -10 dB", "1.2 s room, -5 dB", "2 s room, 0 dB"};
+        auto plant = [=](Signal& x, int l) { const double t[] = {0.8, 1.2, 2.0}; gen::addReverbTail(x, t[l], -10.0 + 5.0 * l, seed + 105); };
+        row("14 Space Reclaim", "dereverb", "vocal stem", stem(12, seed, 2), nm, plant);
+        row("14 Space Reclaim", "dereverb", "drum stem", stem(12, seed, 3), nm, plant);
+        row("14 Space Reclaim", "dereverb", "full mix", mix(12, seed), nm, plant);
+    }
+    for (int l = 0; l < 3; ++l)
+        v.push_back({"15 Transient Forge", "transient", "full mix", kLevels[l], [=] {
+                         DamageCase d{"15 Transient Forge", "transient", "full mix", kLevels[l], {}, {}, {}};
+                         const double db = -12.0 + 6.0 * l;
+                         d.c.name = "drum hits smeared 25 ms early, " + std::to_string(static_cast<int>(db)) + " dB";
+                         const auto b = gen::musicBed(fs, 10.0, seed, false, 132.0);
+                         d.c.clean = b.mix;
+                         d.c.dirty = b.mix;
+                         addSignal(d.c.dirty, gen::smearAttacks(b.stems[3], 25.0, db, seed + 106));
+                         addSignal(d.c.dirty, b.stems[3], -1.0);
+                         d.hits = b.hits;
+                         d.c.defectDb = [clean = d.c.clean, hits = b.hits](const Signal& y) {
+                             const std::size_t w = gen::framesFor(clean.sampleRate, 0.03);
+                             double e = 0.0;
+                             for (int ch = 0; ch < clean.channels(); ++ch) {
+                                 std::vector<double> q(clean.frames());
+                                 for (std::size_t i = 0; i < q.size(); ++i) q[i] = static_cast<double>(y[ch][i]) - clean[ch][i];
+                                 gen::highpass(q, clean.sampleRate, 200.0);
+                                 for (auto t : hits)
+                                     for (std::size_t i = t > w ? t - w : 0; i < t; ++i) e += q[i] * q[i];
+                             }
+                             return dbPow(e);
+                         };
+                         d.c.defectUnit = "dB error above 200 Hz in the 30 ms before each hit";
+                         return d;
+                     }});
+    for (int m = 0; m < 2; ++m)
+        for (int l = 0; l < 3; ++l)
+            v.push_back({"17 Harmonic Integrity", "warble", m ? "voice in a band" : "held voice", kLevels[l], [=] {
+                             DamageCase d{"17 Harmonic Integrity", "warble", m ? "voice in a band" : "held voice", kLevels[l], {}, {}, {}};
+                             const double cents = 5.0 * (1 << l);
+                             d.c.name = std::to_string(static_cast<int>(cents)) + " cents of independent wobble";
+                             d.c.clean = gen::harmonicTone(fs, 10.0, 196.0, 0.0, seed);
+                             d.c.dirty = gen::harmonicTone(fs, 10.0, 196.0, cents, seed);
+                             Signal band(2, d.c.clean.frames(), fs);
+                             if (m) {
+                                 const auto b = gen::musicBed(fs, 10.0, seed, false, 132.0);
+                                 const double g = gen::rmsLinear(d.c.clean) * std::pow(10.0, -6.0 / 20.0) / gen::rmsLinear(b.mix); // the band 6 dB under the voice
+                                 for (std::size_t k : {0u, 3u}) addSignal(band, b.stems[k], g); // bass and drums
+                                 d.hits = b.hits;
+                                 addSignal(d.c.clean, band);
+                                 addSignal(d.c.dirty, band);
+                             }
+                             d.c.defectDb = [band](const Signal& y) {
+                                 Signal voiceOnly = y;
+                                 addSignal(voiceOnly, band, -1.0);
+                                 return 20.0 * std::log10(std::max(lockInCents(voiceOnly, 196.0, 12.0), 1e-3));
+                             };
+                             d.c.defectUnit = "dB of the lock-in pitch error (cents rms)";
+                             return d;
+                         }});
+    row("19 Codec Recovery", "comb", "full mix", mix(10, seed), {"3.1 ms echo at 0.15", "3.1 ms echo at 0.3", "3.1 ms echo at 0.6"},
+        [](Signal& x, int l) { const double g[] = {0.15, 0.3, 0.6}; gen::combFilter(x, 3.1, g[l]); });
+    row("23 Resonance Guard (ringing)", "spectral", "full mix", mix(12, seed), {"3150 Hz rings, +12 dB", "3150 Hz rings, +18 dB", "3150 Hz rings, +24 dB"},
+        [](Signal& x, int l) { addRinging(x, 3150.0, 12.0 + 6.0 * l); }, inBand(2000, 5000));
+    row("23 Resonance Guard (whistle)", "spectral", "full mix", mix(12, seed), {"whistle at -26 dB", "whistle at -20 dB", "whistle at -14 dB"},
+        [](Signal& x, int l) { addScaled(x, ::cw::lab::makeWhistle(toBuffer(x), 3150.0, -26.0 + 6.0 * l, 2.0, 8.0)); }, inBand(2000, 5000));
+    for (int l = 0; l < 3; ++l)
+        v.push_back({"Stem bleed removal", "bleed", "vocal stem", kLevels[l], [=] {
+                         DamageCase d{"Stem bleed removal", "bleed", "vocal stem", kLevels[l], {}, {}, {}};
+                         const double db = -24.0 + 6.0 * l;
+                         const auto b = gen::musicBed(fs, 12.0, seed, false, 132.0);
+                         d.c.name = "drums and keys leak in at " + std::to_string(static_cast<int>(db)) + " dB";
+                         d.c.clean = b.stems[2];
+                         d.c.dirty = b.stems[2];
+                         for (std::size_t k : {1u, 3u}) addSignal(d.c.dirty, b.stems[k], std::pow(10.0, db / 20.0));
+                         // as STEM VIEW runs it: the whole stem set, Gentle Clean
+                         d.run = [st = b.stems](const Signal& vocal) {
+                             std::vector<::cw::stems::StemInput> in;
+                             const char* nm[] = {"Bass", "Keys", "Lead Vocal", "Drums"};
+                             for (std::size_t k = 0; k < 4; ++k) {
+                                 ::cw::stems::StemInput si;
+                                 si.label = nm[k];
+                                 si.audio = toBuffer(k == 2 ? vocal : st[k]);
+                                 in.push_back(std::move(si));
+                             }
+                             Signal out = vocal;
+                             ::cw::stems::SessionOptions o;
+                             o.maxWorkers = 1;
+                             (void)::cw::stems::runStemSession(in, nullptr, ::cw::clean::presetSettings(::cw::clean::Preset::GentleClean), o,
+                                 [&](std::size_t i, const AudioBuffer& y, const ::cw::clean::ChainReport&) {
+                                     if (i != 2) return;
+                                     for (int c = 0; c < 2; ++c)
+                                         for (std::size_t n = 0; n < y.frames(); ++n) out[c][n] = static_cast<float>(y.channel(c)[n]);
+                                 }, nullptr);
+                             return out;
+                         };
+                         return d;
+                     }});
+    return v;
+}
+
+} // namespace qa::cw

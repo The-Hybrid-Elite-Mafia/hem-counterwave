@@ -438,4 +438,42 @@ long bestLag(const Signal& a, const Signal& b, long maxLag) {
     return best;
 }
 
+// ---- independent warble meter ----
+// Lock-in: A held test note's exact phase is known (f0, its vibrato), so each harmonic is shifted to 0 Hz with the
+// UNDAMAGED note's own phase and low-passed (25 ms Hann). What is left turning is the damage: rms frequency error in
+// cents, median over harmonics 2..16. Vibrato that a repair flattens shows up here as error too.
+double lockInCents(const Signal& y, double f0, double vibCents) {
+    const double fs = y.sampleRate;
+    auto frames = [fs](double sec) { return static_cast<std::size_t>(std::llround(sec * fs)); };
+    const std::size_t N = y.frames(), W = frames(0.025), hop = frames(0.004);
+    std::vector<double> phi(N), win(W);
+    double p = 0.0;
+    for (std::size_t i = 0; i < N; ++i) {
+        p += 2.0 * kPi * f0 * std::pow(2.0, vibCents / 1200.0 * std::sin(2.0 * kPi * 5.2 * static_cast<double>(i) / fs)) / fs;
+        phi[i] = p;
+    }
+    for (std::size_t i = 0; i < W; ++i) win[i] = 0.5 - 0.5 * std::cos(2.0 * kPi * (static_cast<double>(i) + 0.5) / static_cast<double>(W));
+    std::vector<double> per;
+    for (int h = 2; h <= 16; ++h) {
+        std::complex<double> prev{0.0, 0.0};
+        double s = 0.0;
+        std::size_t n = 0;
+        for (std::size_t a = frames(0.3); a + W + frames(0.3) < N; a += hop) {
+            std::complex<double> z{0.0, 0.0};
+            for (std::size_t i = 0; i < W; ++i) z += win[i] * static_cast<double>(y[0][a + i]) * std::polar(1.0, -h * phi[a + i]);
+            if (std::abs(prev) > 0.0 && std::abs(z) > 0.0) {
+                const double hz = std::arg(z * std::conj(prev)) / (2.0 * kPi * static_cast<double>(hop) / fs);
+                const double cents = 1200.0 * std::log2(std::max(0.5, 1.0 + hz / (h * f0)));
+                s += cents * cents;
+                ++n;
+            }
+            prev = z;
+        }
+        per.push_back(std::sqrt(s / static_cast<double>(std::max<std::size_t>(1, n))));
+    }
+    std::nth_element(per.begin(), per.begin() + static_cast<long>(per.size() / 2), per.end());
+    return per[per.size() / 2];
+}
+
+
 } // namespace qa

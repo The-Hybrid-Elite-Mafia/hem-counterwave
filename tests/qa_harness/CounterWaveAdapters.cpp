@@ -241,20 +241,9 @@ ArtifactCase warbleCase(double fs, std::uint64_t seed) {
     c.name = "warble: independent 10-cent random FM (20 Hz bandwidth) + 1 dB AM on every harmonic of a held voice";
     c.clean = gen::harmonicTone(fs, 10.0, 196.0, 0.0, seed);
     c.dirty = gen::harmonicTone(fs, 10.0, 196.0, 10.0, seed);
-    c.defectDb = [](const Signal& y) {
-        const auto cfg = ::cw::warble::configForRate(y.sampleRate);
-        double sum = 0.0;
-        for (int ch = 0; ch < y.channels(); ++ch) {
-            std::vector<double> v(y[ch].begin(), y[ch].end());
-            const auto a = ::cw::warble::analyzeWarble(v, y.sampleRate, cfg);
-            std::vector<double> s;
-            for (std::size_t k = 2; k + 1 < a.segments.size(); ++k) s.push_back(a.segments[k].scoreCents);
-            std::sort(s.begin(), s.end());
-            sum += s.empty() ? 0.0 : s[s.size() / 2];
-        }
-        return 20.0 * std::log10(std::max(sum, 1e-9));
-    };
-    c.defectUnit = "dB of the median harmonic-pair jitter (cents, the warble analyser's measure)";
+    // measured with the harness's own lock-in meter, never with the warble engine's detector (it cannot grade itself)
+    c.defectDb = [](const Signal& y) { return 20.0 * std::log10(std::max(lockInCents(y, 196.0, 12.0), 1e-3)); };
+    c.defectUnit = "dB of the lock-in pitch error (cents rms)";
     return c;
 }
 ArtifactCase polarityCase(double fs, std::uint64_t seed) {
@@ -324,9 +313,7 @@ public:
         info_.id = "clean";
         info_.sourceDir = "engines/clean";
         info_.description = "Gentle Clean auto-chain (haze, sibilance, resonance, conservative declick / declip); Continuum slot 'spectral'";
-        // 0.25 dB: Gentle is subtle by design. Since v1.1.1 (your "stop dulling 4-12 kHz" tuning) the sibilance stage
-        // may lower no 4-16.5 kHz band by more than 0.6 dB over the song / 2.4 dB in a 4 s phrase. Measured 0.32 dB.
-        info_.minReductionDb = 0.25;
+        info_.minReductionDb = 3.0;
     }
     const AdapterInfo& info() const override { return info_; }
     std::expected<void, std::string> prepare(double, int, int) override { return {}; }
@@ -358,7 +345,7 @@ public:
         info_.id = "stems";
         info_.sourceDir = "engines/stems";
         info_.description = "Stem session: every stereo pair of the input is one stem (Bass, Keys, Lead Vocal, Drums), cleaned by the Gentle chain with bleed removal; output = the cleaned stems";
-        info_.minReductionDb = 0.25; // the Gentle chain's song / phrase loss limits, as for "clean"; measured 0.59 dB
+        info_.minReductionDb = 3.0;
     }
     const AdapterInfo& info() const override { return info_; }
     std::expected<void, std::string> prepare(double, int channels, int) override {
@@ -476,7 +463,7 @@ public:
         info_.pipelineNote = "the learned ONNX networks are not in CI (model pack is delivered separately); the stand-in core is a fixed spectral noise gate, "
                              "so this row proves CounterWave's own pipeline code, not the networks";
         info_.generative = true;
-        info_.minReductionDb = 1.0;
+        info_.minReductionDb = 3.0;
         info_.cleanNullMaxDb = -12.0; // a noise gate on music is not transparent; the pipeline's own transparency is checked at depth 0 (Gate 1)
         info_.cleanBarkMaxDb = 2.0;
     }
@@ -638,6 +625,8 @@ AdapterInfo engineInfo(const char* id, const char* dir, const char* desc, double
     return i;
 }
 
+// Every repair is held to the same mark: the defect must drop by at least 3 dB (Steven, 2026-12-22). Marks above 3 dB
+// were set earlier and stay. No mark is ever lowered to what an engine happens to reach.
 std::vector<Registered> build() {
     namespace e = ::cw;
     std::vector<Registered> v;
@@ -646,24 +635,21 @@ std::vector<Registered> build() {
         const std::string id = inf.id, dir = inf.sourceDir;
         v.push_back({id, dir, [=] { return std::make_unique<EngineAdapter>(inf, mk, kinds, cf, sid, params); }});
     };
-    add(engineInfo("declick", "engines/declick", "IMPULSE ZERO: click / pop detection (AR residual) + LSAR gap repair", 1.0, true),
+    add(engineInfo("declick", "engines/declick", "IMPULSE ZERO: click / pop detection (AR residual) + LSAR gap repair", 3.0, true),
         [] { return std::make_unique<e::declick::DeclickEngine>(); }, {"click"}, clicksCase);
-    add(engineInfo("dethump", "engines/dethump", "POP SURGE: low pulses and thumps", 1.0, true), [] { return std::make_unique<e::dethump::DethumpEngine>(); }, {"pulse"},
+    add(engineInfo("dethump", "engines/dethump", "POP SURGE: low pulses and thumps", 3.0, true), [] { return std::make_unique<e::dethump::DethumpEngine>(); }, {"pulse"},
         thumpCase);
     add(engineInfo("decrackle", "engines/decrackle", "CRACKLE MATRIX: dense crackle", 3.0, true), [] { return std::make_unique<e::decrackle::DecrackleEngine>(); },
         {"crackle"}, crackleCase);
-    // 1 dB: Fizz Eraser only lowers band-frames that spike above their neighbours; the dips of the flicker cannot be
-    // filled without inventing signal (engine header), so about half of a symmetric flicker is reachable at best.
-    add(engineInfo("defizz", "engines/defizz", "FIZZ ERASER: random high-frequency fizz spikes", 1.0), [] { return std::make_unique<e::defizz::DefizzEngine>(); }, {"fizz"},
+    // (Fizz Eraser only lowers spikes; about half of a symmetric flicker is reachable that way.)
+    add(engineInfo("defizz", "engines/defizz", "FIZZ ERASER: random high-frequency fizz spikes", 3.0), [] { return std::make_unique<e::defizz::DefizzEngine>(); }, {"fizz"},
         fizzCase);
     {
         auto i = engineInfo("air", "engines/air", "ATMOS AIR REBUILD: synthesises a missing top band (generative, needs permission)", 6.0);
         i.generative = true;
         add(i, [] { return std::make_unique<e::air::AirEngine>(); }, {"band-limit"}, bandLimitCase);
     }
-    // 2 dB: clipping at half the peak (-6 dB) of a bed with drums and plucks. Clip Rebuild's own lab at -6 dB
-    // measures +2.1 dB (plucked string) to +7.1 dB (held voice); this bed measures +2.7 dB.
-    add(engineInfo("declip", "engines/declip", "CLIP REBUILD: hard-clipping repair (A-SPADE)", 2.0, true), [] { return std::make_unique<e::declip::DeclipEngine>(); }, {"clip"},
+    add(engineInfo("declip", "engines/declip", "CLIP REBUILD: hard-clipping repair (A-SPADE)", 3.0, true), [] { return std::make_unique<e::declip::DeclipEngine>(); }, {"clip"},
         clipCase);
     add(engineInfo("denoise", "engines/denoise", "NOISE PHANTOM: steady hiss / noise floor", 3.0), [] { return std::make_unique<e::denoise::DenoiseEngine>(); },
         {"noise-floor"}, noiseCase);
@@ -674,14 +660,11 @@ std::vector<Registered> build() {
         i.strengthOnOff = true;
         add(i, [] { return std::make_unique<e::stereo::StereoEngine>(); }, {"polarity-inverted", "channel-delay", "bass-out-of-phase"}, polarityCase, "apply_fixes");
     }
-    // 0.1 dB, not 1 dB: a diffuseness suppressor applies ONE gain to dry and wet sound in a cell, so it can only
-    // separate them where one dominates (tails). Measured 0.18 dB on drums with a 0 dB, 1.2 s room; its own lab
-    // reports late-tail error -1.85 -> -3.66 dB. A documented weak engine (opt-in, off by default), not a pass.
-    add(engineInfo("dereverb", "engines/dereverb", "SPACE RECLAIM: diffuse room / reverb reduction (opt-in)", 0.1), [] { return std::make_unique<e::dereverb::DereverbEngine>(); },
+    add(engineInfo("dereverb", "engines/dereverb", "SPACE RECLAIM: diffuse room / reverb reduction (opt-in)", 3.0), [] { return std::make_unique<e::dereverb::DereverbEngine>(); },
         {"excess-reverb"}, reverbCase);
-    add(engineInfo("transient", "engines/transient", "TRANSIENT FORGE: smeared-attack (pre-echo) repair (opt-in)", 1.0),
+    add(engineInfo("transient", "engines/transient", "TRANSIENT FORGE: smeared-attack (pre-echo) repair (opt-in)", 3.0),
         [] { return std::make_unique<e::transient::TransientEngine>(); }, {"smeared-attack"}, smearCase);
-    add(engineInfo("warble", "engines/warble", "HARMONIC INTEGRITY: independent jitter between harmonics", 1.0), [] { return std::make_unique<e::warble::WarbleEngine>(); },
+    add(engineInfo("warble", "engines/warble", "HARMONIC INTEGRITY: independent jitter between harmonics", 3.0), [] { return std::make_unique<e::warble::WarbleEngine>(); },
         {"warble"}, warbleCase);
     add(engineInfo("comb", "engines/comb", "COMB GUARD: a fixed short echo inside a channel, undone exactly", 10.0), [] { return std::make_unique<e::comb::CombEngine>(); },
         {"comb-filter"}, combCase);

@@ -46,6 +46,8 @@ std::vector<double> barkBandEdgesHz(); // the 25 Zwicker band edges, 20 Hz .. 15
 std::vector<double> barkBandPower(const Signal& x);
 
 // Loudness matching: the gain (dB) that brings test to ref's integrated loudness, and the matched copy.
+// Pitch error of a held note of known pitch and vibrato, cents rms (independent of every engine; see the .cpp).
+double lockInCents(const Signal& y, double f0, double vibratoCents);
 double loudnessMatchGainDb(const Signal& ref, const Signal& test);
 Signal withGainDb(const Signal& x, double gainDb);
 

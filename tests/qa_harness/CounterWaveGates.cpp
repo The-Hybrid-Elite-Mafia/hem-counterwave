@@ -23,6 +23,7 @@
 #include "engines/transient/TransientForge.h"
 #include "engines/warble/Warble.h"
 #include "tests/qa_harness/CounterWaveAdapters.h"
+#include "tests/qa_harness/DamageCases.h"
 #include "tests/qa_harness/SignalGenerators.h"
 #include "tests/qa_harness/SignalMetrics.h"
 
@@ -263,8 +264,9 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
             const auto before = m.settings();
             const bool refused = !m.setPower(mod.number, true).has_value() && !m.setStrength(mod.number, 50.0).has_value();
             const auto after = m.settings();
-            check(r, G, subj, "NOT BUILT: refuses power and strength, changes nothing", refused && !m.module(mod.number).power &&
-                  before.slotStrength == after.slotStrength && before.strength == after.strength, NAN, NAN, {}, mod.role);
+            const bool inert = refused && !m.module(mod.number).power && before.slotStrength == after.slotStrength && before.strength == after.strength;
+            if (inert) r.add(Check{G, subj, "NOT BUILT: nothing behind this rack slot", false, false, NAN, NAN, {}, mod.role, true});
+            else check(r, G, subj, "a slot marked NOT BUILT must refuse power and change nothing", false, NAN, NAN, {}, mod.role);
         } else if (mod.kind == ModuleKind::Service) {
             check(r, G, subj, "service module (always on): refuses power, never changes audio", !m.setPower(mod.number, true).has_value());
         } else {
@@ -272,7 +274,7 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
                   std::fabs(m.settings().strength - 0.4) < 1e-12, m.settings().strength, 0.4);
         }
     }
-    check(r, G, "rack", "7 modules are NOT BUILT", notBuilt == 7, static_cast<double>(notBuilt), 7.0);
+    info(r, G, "rack", "modules on the rack that are NOT BUILT", notBuilt, "modules");
     for (const char* k : cwc::kSlots) check(r, G, "rack", std::string("Continuum slot ") + k + " is on the rack", rackSlots.count(k) > 0);
     for (const char* k : cwc::kSlots) check(r, G, "diagnostics", std::string("validation table has slot ") + k, rowOf(k) != nullptr);
     // ---- every engine slot drives a LIVE stage: its planted defect, that slot alone, guards' budget off
@@ -346,7 +348,8 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
                         if (text.find(w) != std::string::npos) hits.push_back(e.path().filename().string() + ":" + w);
                 }
             }
-            check(r, G, "notbuilt", "module " + std::to_string(num) + ": no hidden partial implementation in engines/ core/ apps/", hits.empty(),
+            if (!hits.empty()) // (nothing found = nothing to report: a missing module is listed as NOT BUILT above, not as a pass)
+            check(r, G, "notbuilt", "module " + std::to_string(num) + ": half-built code found in engines/ core/ apps/", false,
                   static_cast<double>(hits.size()), 0.0, "files", [&] {
                       std::string s;
                       for (const auto& h : hits) s += (s.empty() ? "" : ", ") + h;
@@ -354,9 +357,10 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
                   }());
         }
         // 16 GAP RECOVERY, 22 STEM SURGERY, 24 GENERATIVE LAB point to code that is built elsewhere: prove it is wired
-        const std::string declick = readFile(root / "engines/declick/DeclickEngine.cpp");
-        check(r, G, "notbuilt", "module 16 GAP RECOVERY: the gap arbiter is wired into IMPULSE ZERO (declick)",
-              declick.find("GapArbiter") != std::string::npos || declick.find("arbit") != std::string::npos);
+        // the rack says 16 is "built into IMPULSE ZERO": true only if the app ever picks declick's method 2 (the arbiter)
+        const std::string cont = readFile(root / "core/continuum/Continuum.cpp");
+        check(r, G, "notbuilt", "module 16 GAP RECOVERY: the app really switches on the gap arbiter it says is built into IMPULSE ZERO",
+              cont.find("setParameter(\"method\", 2") != std::string::npos, NAN, NAN, {}, "declick's method defaults to 0 (no arbiter) and Continuum must set it to 2");
         const std::string app = readFile(root / "apps/studio/StudioSession.cpp") + readFile(root / "apps/studio/StudioApp.cpp");
         check(r, G, "notbuilt", "module 22 STEM SURGERY: the stem session is wired into Stem View", app.find("runStemSession") != std::string::npos);
         check(r, G, "notbuilt", "module 24 GENERATIVE LAB: AI Rebuild is wired into Stem View", app.find("rebuildStem") != std::string::npos ||
@@ -445,7 +449,7 @@ void gate5ContinuumGuards(Report& r, const std::filesystem::path& work) {
         const bool idle2 = st2 && m2.waitIdle(1800.0);
         double change = -400.0;
         if (m2.result()) change = nullResidualDb(clean, toSignal(m2.result()->restored));
-        check(r, G, "auto", "AUTO RESTORE on a clean song: nothing to do, or changes under -40 dB", idle2 && (m2.autoStep() == AutoStep::NothingToDo || change <= -40.0), change, -40.0,
+        check(r, G, "auto", "AUTO RESTORE on a clean song: nothing to do, or changes under -60 dB", idle2 && (m2.autoStep() == AutoStep::NothingToDo || change <= -60.0), change, -60.0,
               "dB re song", m2.autoText());
     }
     // ---- 3. every slot alone through Continuum with the guards on: a legitimate repair must survive
@@ -478,26 +482,22 @@ void gate5ContinuumGuards(Report& r, const std::filesystem::path& work) {
                 if (runAdapter(*ad, c.dirty, ya).has_value()) alone = ad->verifyArtifactReduction(c, ya).deltaDb();
             }
         }
-        // Not neutered = the guarded repair still removes a real part of the defect: at least 0.5 dB, or half of what
-        // the engine removes on its own when that is less than 1 dB. How much of the raw change survived (the guards
-        // may trim a repair's collateral) is reported beside it.
-        const double need = std::isfinite(alone) && alone > 0.0 ? std::min(0.5, 0.5 * alone) : 0.5;
+        // The same two marks for every repair, whatever the engine manages on its own: the defect drops by at least 3 dB
+        // with the guards on, and at least 70% of the engine's own improvement survives them. (Until v1.3.1 the mark
+        // followed the engine down, and an engine that moved its defect by under 0.1 dB was not judged at all.)
+        constexpr double need = 3.0, needShare = 0.7;
         check(r, G, slot, "guards keep the repair (status kept / backed off, not rejected)", run.status.rfind("kept", 0) == 0, run.keptShare, NAN,
               "share of the raw change kept", run.status);
-        if (std::isfinite(alone) && alone < 0.1)
-            // the engine itself barely moves this defect (a documented weak engine): there is nothing measurable for
-            // the guards to neuter, so the number is reported, not gated
-            info(r, G, slot, "the repair with the guards on (engine alone moves this defect < 0.1 dB: reported, not gated)", red.deltaDb(), "dB",
-                 c.defectUnit + "; engine alone without guards " + fmtNum(alone) + " dB");
-        else {
+        {
             // a bit-exact repair (stereo polarity) leaves no error at all: the dB figure is then shown as 300 (exact)
             const bool exact = red.deltaDb() > 300.0;
             const double shown = exact ? 300.0 : red.deltaDb();
-            const double keptOfAlone = std::isfinite(alone) && alone > 0.0 && !exact ? std::min(1.0, red.deltaDb() / alone) : 1.0;
+            const double keptOfAlone = exact ? 1.0 : std::isfinite(alone) && alone > 0.05 ? std::clamp(red.deltaDb() / alone, 0.0, 1.0) : 0.0;
             check(r, G, slot, "the repair still reduces the defect with the guards on (not neutered)", red.deltaDb() >= need, shown, need, "dB",
                   c.defectUnit + (exact ? "; restored exactly, with and without guards"
                                         : "; engine alone without guards " + fmtNum(alone) + " dB, so the guards keep " +
                                               fmtNum(100.0 * keptOfAlone, 0) + "% of its improvement"));
+            check(r, G, slot, "at least 70% of the engine's own improvement survives the guards", keptOfAlone >= needShare, keptOfAlone, needShare, "share");
         }
         check(r, G, slot, "final Musical DNA + budget pass", run.dnaPass && run.budgetPass);
     }
@@ -529,6 +529,33 @@ void gate5ContinuumGuards(Report& r, const std::filesystem::path& work) {
             const auto bs = budget.evaluateStage("transient", orig, toBuffer(soft));
             check(r, G, "guards", "Musical DNA or the budget rejects smearing every drum attack", !vs.pass || !bs.report.pass, std::max(vs.worstRatio, bs.report.worstSpent), 1.0,
                   "x limit", vs.worstId + " / " + bs.report.worstId);
+            // d) the bass thinned by 3 dB, e) the body (200-600 Hz) cut by 3 dB, f) the vocal's vibrato flattened: things
+            // the guards must go on refusing however much repair they let through
+            auto cutBand = [&](double lo, double hi) {
+                Signal y = clean;
+                for (auto& ch : y.ch) {
+                    auto w = gen::toDouble(ch), keep = w;
+                    if (lo > 0.0) gen::highpass(w, fs, lo);
+                    gen::lowpass(w, fs, hi);
+                    for (std::size_t i = 0; i < w.size(); ++i) keep[i] -= 0.2929 * w[i];
+                    ch = gen::toFloat(keep);
+                }
+                return y;
+            };
+            for (const auto& [nm, y] : {std::pair<const char*, Signal>{"3 dB less bass", cutBand(0.0, 120.0)}, {"a 3 dB cut at 200-600 Hz", cutBand(200.0, 600.0)}}) {
+                const auto vb = dna->evaluate(toBuffer(y));
+                const auto bb = budget.evaluateStage("spectral", orig, toBuffer(y));
+                check(r, G, "guards", std::string("Musical DNA or the budget rejects ") + nm, !vb.pass || !bb.report.pass, std::max(vb.worstRatio, bb.report.worstSpent), 1.0, "x limit",
+                      vb.worstId + " / " + bb.report.worstId);
+            }
+            {
+                const Signal sungNote = gen::harmonicTone(fs, 10.0, 196.0, 0.0, 5, 40.0), flat = gen::harmonicTone(fs, 10.0, 196.0, 0.0, 5, 0.0);
+                auto dv = ::cw::dna::MusicalDna::analyze(toBuffer(sungNote), ::cw::dna::Settings{});
+                if (dv) {
+                    const auto vf = dv->evaluate(toBuffer(flat));
+                    check(r, G, "guards", "Musical DNA rejects flattening a singer's vibrato", !vf.pass, vf.worstRatio, 1.0, "x limit", vf.worstId);
+                }
+            }
             // c) the vocal removed (a destructive 'repair')
             Signal novox = clean;
             for (int ch = 0; ch < 2; ++ch)
@@ -537,6 +564,62 @@ void gate5ContinuumGuards(Report& r, const std::filesystem::path& work) {
             check(r, G, "guards", "Musical DNA rejects removing the lead vocal", !vv.pass, vv.worstRatio, 1.0, "x limit", vv.worstId);
         }
     }
+}
+
+// ================================================================== G8
+
+void gate8Labels(Report& r, const std::filesystem::path& work) {
+    const char* G = "G8";
+    // "Really repaired" = the song changed by more than the mark a clean song may change by (-60 dB).
+    constexpr double nothing = -60.0;
+    struct Song {
+        const char* name;
+        const char* slot;
+        Signal x;
+        bool expectRepair;
+    };
+    std::vector<Song> songs;
+    songs.push_back({"clicks", "declick", caseFor("declick", 48000.0, 11).dirty, true}); // a real repair must still say so
+    // Gate 7's heavy whistle: found, then thrown out by the safety checks at every strength in v1.3.1
+    for (const auto& d : damageSpecs(48000.0, kDamageSeed))
+        if (d.module.find("whistle") != std::string::npos && d.level == "heavy") songs.push_back({"loud whistle", "spectral", d.make().c.dirty, false});
+    int nothingSeen = 0;
+    for (const auto& sg : songs) {
+        PlaybackEngine eng;
+        StudioSession s(eng);
+        RestorationModel m(s, eng);
+        const auto dir = work / "labels";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        s.openBuffer(toBuffer(sg.x), (dir / "song.wav").string(), "WAV", true);
+        m.update();
+        const bool scanned = m.startAnalyze().has_value() && m.waitIdle(600.0);
+        (void)m.setPlanLineApproved(sg.slot, true);
+        (void)m.setPower(27, true);
+        (void)m.setStrength(27, 100.0);
+        const auto started = m.startRestore();
+        const bool ran = scanned && started.has_value() && m.waitIdle(600.0);
+        const std::string subj = std::string("label: ") + sg.name;
+        const double change = ran && m.result() ? nullResidualDb(sg.x, toSignal(m.result()->restored)) : -400.0;
+        const std::string text = m.statusText(), state = toString(m.state());
+        const bool saysRestored = text.rfind("Restored", 0) == 0 || m.state() == WorkState::Restored;
+        std::string stage;
+        if (m.result())
+            for (const auto& o : m.result()->stages)
+                if (o.id == sg.slot) stage = o.status;
+        if (sg.expectRepair) check(r, G, subj, "a real repair says \"Restored\"", ran && change > nothing && saysRestored, change, nothing, "dB re song", text);
+        if (change <= nothing) {
+            ++nothingSeen;
+            check(r, G, subj, "nothing was really repaired, so the app must not say \"Restored\"", !saysRestored, change, nothing, "dB re song", "it says: " + text + " | state: " + state + " | stage: " + stage);
+            if (m.result()) {
+                bool wrote = false;
+                if (auto f = m.exportAll())
+                    for (const auto& n : *f) wrote = wrote || n.find("_RESTORED") != std::string::npos;
+                check(r, G, subj, "nothing was really repaired, so no file may be named _RESTORED", !wrote);
+            }
+        }
+    }
+    check(r, G, "label", "the test really met a song where nothing was repaired", nothingSeen > 0, nothingSeen, 1.0);
 }
 
 } // namespace qa::cw

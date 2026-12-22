@@ -20,4 +20,7 @@ namespace qa::cw {
 void gate1Wiring(Report& r, const std::filesystem::path& sourceRoot);
 void gate5ContinuumGuards(Report& r, const std::filesystem::path& workDir);
 
+// Gate 8: the app's own words. "Restored" may only be shown when something was really repaired.
+void gate8Labels(Report& r, const std::filesystem::path& work);
+
 } // namespace qa::cw

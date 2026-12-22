@@ -36,8 +36,8 @@ struct AdapterInfo {
     bool repairs = true;           // false: a transport / metering path with no defect to repair (Gate 2 artifact
                                    // check reports n/a; every other gate still applies)
     std::string pipelineNote;      // non-empty when the adapter can only test part of the engine (said in the report)
-    double minReductionDb = 1.0;   // Gate 2: the loudness-matched defect must drop by at least this much
-    double cleanNullMaxDb = -40.0; // Gate 2: change on the clean bed, dB re the bed (non-finishes)
+    double minReductionDb = 3.0;   // Gate 2: the loudness-matched defect must drop by at least this much
+    double cleanNullMaxDb = -60.0; // Gate 2: change on the clean bed, dB re the bed (non-finishes)
     double cleanBarkMaxDb = 0.5;   // Gate 2: largest Bark-band level change on the clean bed (dB)
     double rateMinReductionDb = 0.0; // Gate 3: the defect must still drop by more than this at every sample rate
     std::vector<double> sampleRates{44100.0, 48000.0, 88200.0, 96000.0};

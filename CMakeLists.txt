@@ -345,6 +345,8 @@ if(CW_BUILD_STUDIO)
     tests/qa_harness/QaGates.cpp
     tests/qa_harness/CounterWaveAdapters.cpp
     tests/qa_harness/CounterWaveGates.cpp
+    tests/qa_harness/DamageCases.cpp
+    tests/qa_harness/DamageGate.cpp
     tests/qa_harness/CounterWaveQaMain.cpp
   )
   target_link_libraries(counterwave_qa_harness PRIVATE cw_studio)
