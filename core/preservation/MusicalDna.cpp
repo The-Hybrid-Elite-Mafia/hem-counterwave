@@ -563,7 +563,9 @@ double tempoBpm(const Features& F, double near = 0.0) {
         const std::size_t a = t >= h ? t - h : 0, b = std::min(T, t + h + 1);
         u[t] = std::max(0.0, o[t] - (pre[b] - pre[a]) / static_cast<double>(b - a));
     }
-    const double bpmHi = near > 0.0 ? near * 1.1 : 200.0, bpmLo = near > 0.0 ? near / 1.1 : 60.0;
+    // The narrow search never leaves the 60-200 BPM of the first one: with a beat near 60 BPM it used to look at slower
+    // beats the first search could not see, so an unchanged song could read as a 5% tempo change.
+    const double bpmHi = near > 0.0 ? std::min(200.0, near * 1.1) : 200.0, bpmLo = near > 0.0 ? std::max(60.0, near / 1.1) : 60.0;
     const std::size_t lmin = static_cast<std::size_t>(std::floor(60.0 / bpmHi / hopSec));
     const std::size_t lmax = static_cast<std::size_t>(std::ceil(60.0 / bpmLo / hopSec));
     if (lmax + 2 >= T || lmin < 2) return 0.0;

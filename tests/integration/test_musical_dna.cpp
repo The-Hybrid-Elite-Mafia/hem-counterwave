@@ -372,3 +372,26 @@ TEST(dna_timing_check_is_not_fooled_by_sustained_notes) {
     CHECK(tl && tl->applicable);
     if (tl) CHECK_NEAR(tl->measured, 0.5, 0.05);
 }
+
+TEST(musical_dna_a_slow_beat_does_not_read_as_a_tempo_change_of_the_unchanged_song) {
+    // Beats around 60 BPM, the slow end of the tempo search. The song against itself has no tempo change.
+    const double fs = 48000.0;
+    for (double bpm : {57.0, 58.0, 59.0, 59.5, 60.5}) {
+        const std::size_t n = static_cast<std::size_t>(16.0 * fs);
+        AudioBuffer x(2, n, fs);
+        const double beat = 60.0 / bpm;
+        for (std::size_t i = 0; i < n; ++i) {
+            const double t = static_cast<double>(i) / fs, p = std::fmod(t, beat);
+            const double v = 0.5 * std::min(1.0, p / 0.06) * std::exp(-p / 0.12) * std::sin(2.0 * std::numbers::pi * 700.0 * t);
+            x.channel(0)[i] = v;
+            x.channel(1)[i] = 0.8 * v;
+        }
+        auto d = dna::MusicalDna::analyze(x, {dna::Profile::FullMix, {}, 0});
+        CHECK(d.has_value());
+        if (!d) return;
+        const auto v = d->evaluate(x);
+        const auto* c = find(v, "tempo");
+        CHECK(c && c->measured < 1e-9);
+        if (c) CHECK_NEAR(c->measured, 0.0, 1e-9);
+    }
+}

@@ -88,7 +88,7 @@ std::string timeOf(double sec) {
 }
 
 bool softKind(const std::string& k) {
-    return k == "noise-floor-unconfirmed" || k == "fizz-unconfirmed" || k == "steady-tone-masked" || k == "held-note" || k == "loop-line" || k == "zc-tick" || k == "long-transient";
+    return k == "noise-floor-unconfirmed" || k == "fizz-unconfirmed" || k == "reverb-suspected" || k == "steady-tone-masked" || k == "held-note" || k == "loop-line" || k == "zc-tick" || k == "long-transient";
 }
 
 double diag(const continuum::Action& a, const std::string& key) {

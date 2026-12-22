@@ -1,6 +1,7 @@
 #include "engines/dereverb/Dereverb.h"
 
 #include "core/numerics/Stft.h"
+#include "engines/dereverb/RoomSplit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -363,7 +364,7 @@ namespace {
 std::vector<ParameterSpec> makeSpecs() {
     return {
         {"strength", "Strength", Unit::Percent, 0.0, 100.0, 0.0, "How much of the estimated late reverb tail is removed"},
-        {"reduction_db", "Maximum reduction", Unit::Decibels, 3.0, 24.0, 9.0, "Deepest cut on any time-frequency cell"},
+        {"reduction_db", "Maximum reduction", Unit::Decibels, 3.0, 24.0, 24.0, "Deepest cut on the room sound (a mono song: at most 9 dB)"},
         {"t60_ms", "Room decay (T60)", Unit::Milliseconds, 0.0, 5000.0, 0.0,
          "0 = measured from the song (default); otherwise the decay time to assume"},
         {"force", "Offer repair even if the reverb looks intended", Unit::Count, 0.0, 1.0, 0.0,
@@ -378,10 +379,11 @@ EngineCapabilities DereverbEngine::capabilities() const {
     EngineCapabilities c;
     c.id = "cw.dereverb";
     c.name = "CounterWave Space Reclaim";
-    c.version = "0.1.0";
-    c.algorithm = "Blind octave-band T60 from free decays (fast end, 20th percentile), late-reverberation power estimate "
-                  "(Lebart, Boucher & Denbigh 2001) gated to decaying, diffuse (low inter-channel coherence) cells, "
-                  "channel-linked spectral gain with floor; reduces tails only, never adds";
+    c.version = "0.2.0";
+    c.algorithm = "Stereo: every time-frequency cell is split into sound at a fixed left/right balance (dry; the song's own "
+                  "balances are learned) and sound across it (room), then the late tail is predicted from the song's past "
+                  "(weighted prediction error, Nakatani et al. 2010) and taken out. Mono, only when forced: late-reverberation "
+                  "power estimate (Lebart, Boucher & Denbigh 2001) in decaying cells";
     c.modifiesAudio = true;
     c.realtimeCapable = false;
     c.generative = false;
@@ -410,7 +412,7 @@ std::expected<void, std::string> DereverbEngine::deserialize(const std::string& 
 
 ReverbConfig DereverbEngine::config() const {
     auto c = configForRate(sampleRate_);
-    c.reductionDb = params_.at("reduction_db");
+    c.reductionDb = std::min(params_.at("reduction_db"), channels_ == 2 ? 24.0 : 9.0);
     return c;
 }
 
@@ -436,15 +438,19 @@ DetectionResult DereverbEngine::detect(const AudioBuffer& inRaw) const {
     r.diagnostics["late_energy_db_re_song"] = p.lateEnergyDbReSong;
     if (!(p.t60 > 0.0) || in.frames() == 0) return r;
     const bool force = params_.at("force") >= 0.5;
-    const bool diffuse = p.stereo && p.tailCoherence <= 0.6 && p.onsetCoherence - p.tailCoherence >= 0.1;
-    const bool excess = diffuse && p.lateEnergyDbReSong >= -20.0;
+    const auto ev = roomEvidence(in);
+    r.diagnostics["room_share"] = ev.roomShare;
+    r.diagnostics["room_follows_music"] = ev.follows;
+    r.diagnostics["room_comes_late"] = ev.late;
+    const bool wide = ev.roomShare >= kRoomShare;
+    const bool excess = wide && ev.follows >= kRoomFollows && ev.late >= kRoomLate;
     for (int c = 0; c < in.channels(); ++c) {
         DetectedEvent e;
         e.channel = c;
         e.start = 0;
         e.length = in.frames();
-        e.kind = (excess || force) ? "excess-reverb" : "room-reverb";
-        e.confidence = clamp01(p.onsetCoherence - p.tailCoherence);
+        e.kind = (excess || force) ? "excess-reverb" : wide ? "reverb-suspected" : "room-reverb";
+        e.confidence = in.channels() == 2 ? clamp01(std::min(ev.follows, ev.late)) : clamp01(p.onsetCoherence - p.tailCoherence);
         e.peakScore = p.t60;
         r.events.push_back(e);
     }
@@ -467,12 +473,23 @@ std::expected<ProcessReport, std::string> DereverbEngine::process(const AudioBuf
     const auto p = analyzeReverb(in, cfg, params_.at("t60_ms") / 1000.0);
     if (!(p.t60 > 0.0)) { rep.notes.push_back("room decay could not be measured: nothing changed"); return rep; }
     DereverbStats st;
-    out = suppressTails(in, p, cfg, w, &st);
+    RoomStats room;
+    if (in.channels() == 2) {
+        const AudioBuffer dry = splitRoom(in, &room);
+        const double take = w * (1.0 - std::pow(10.0, -cfg.reductionDb / 20.0));
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < in.frames(); ++i) out.channel(c)[i] += take * (dry.channel(c)[i] - in.channel(c)[i]);
+    } else {
+        out = suppressTails(in, p, cfg, w, &st);
+    }
     for (int c = 0; c < in.channels(); ++c)
         for (std::size_t i = 0; i < in.frames(); ++i) rep.samplesModified += out.channel(c)[i] != in.channel(c)[i] ? 1 : 0;
     rep.eventsRepaired = static_cast<std::uint64_t>(in.channels());
     char buf[200];
-    std::snprintf(buf, sizeof buf, "T60 %.2f s, tails %.2f vs onsets %.2f coherence, mean cut %.2f dB, %.1f%% of cells cut by > 1 dB",
+    if (in.channels() == 2)
+        std::snprintf(buf, sizeof buf, "room sound %.1f dB re the dry sound; tail predicted from the past %d time(s)",
+                      10.0 * std::log10(std::max(room.roomShare, 1e-12)), room.tailPasses);
+    else std::snprintf(buf, sizeof buf, "T60 %.2f s, tails %.2f vs onsets %.2f coherence, mean cut %.2f dB, %.1f%% of cells cut by > 1 dB",
                   p.t60, p.tailCoherence, p.onsetCoherence, st.meanCutDb, 100.0 * st.cellsCutFraction);
     rep.notes.emplace_back(buf);
     return rep;

@@ -110,6 +110,8 @@ struct StageOutcome {
     bool judged = false;
     budget::StageReport budget;     // cumulative correction budget after this stage (when the budget is on)
     bool budgetJudged = false;
+    bool insideOnly = false;        // only the credited part of the repair was kept (room repairs)
+    std::string stoppedBy;          // the check that refused the full repair, with its reading ("" = none did)
     double footprintShare = 0.0;    // share of the kept change inside the defect the engine found (credited, see Result)
 };
 

@@ -90,6 +90,7 @@ add_library(cw_core STATIC
   engines/dethump/Dethump.cpp
   engines/denoise/Denoise.cpp
   engines/dereverb/Dereverb.cpp
+  engines/dereverb/RoomSplit.cpp
   engines/transient/TransientForge.cpp
   engines/comb/CombGuard.cpp
   engines/glue/GlueBus.cpp

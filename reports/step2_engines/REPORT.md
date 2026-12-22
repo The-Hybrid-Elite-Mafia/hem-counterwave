@@ -28,3 +28,30 @@ signal as mains hum. Hum Null can still take that one.
 - The app: "Restored" only for repairs that changed the song and that the safety checks did not mostly hold back. Weak
   ones are named as weak with the share kept; the rest are named under "Did nothing". Nothing repaired = no _RESTORED
   or _DIFFERENCE file, only the report.
+
+## 3. Space Reclaim (tuning seed 31, lab material, factory settings)
+
+NOT good enough: a voice alone misses the mark at every level, and a full mix at medium reads 2.94, under the 3 dB mark.
+Not judged by ear. Unseen seeds not run yet.
+
+| Material | 1.3.1, safety checks on | Now, engine alone | Now, safety checks on | Result |
+|---|---|---|---|---|
+| Full mix, light / medium / heavy | 0 / 0 / 0 dB | 3.08 / 3.29 / 3.82 | 3.00 / 2.94 / 3.25 dB | pass / FAIL / pass |
+| Drums | 0 / 0 / 0 dB | 4.29 / 5.05 / 4.20 | 4.01 / 4.12 / 3.68 dB | pass / pass / pass |
+| Voice alone | 0 / 0 / 0 dB | 2.80 / 2.56 / 1.88 | 1.67 / 2.08 / 1.21 dB | FAIL / FAIL / FAIL |
+
+- Clean songs untouched. Worst harm 0.49 dB (bass, full mix, light; mark 0.5).
+- How: a new engine splits dry sound from room by where it sits between left and right, then predicts the late tail from
+  what was played before (`engines/dereverb/RoomSplit.*`).
+- Why it is stuck near 3 dB: sideways, half the room's energy can be told apart from the dry sound. The other half sits on
+  top of it. Only late tails can be predicted, and in the bass, where most of this damage is, notes predict themselves.
+- Songs with wide pads or double-tracked guitars can look like a room. Unsure cases are shown as "suspected" and left alone.
+- Maximum reduction went from 9 to 24 dB (stereo). Mono songs still use the old engine and its 9 dB.
+- What the safety checks credit to the room changed: per cell, up to 1.5 times the level that has no fixed place. If the full
+  repair is refused, the next try is that part alone. No limit was loosened.
+- Slow: tens of seconds for a 12 s clip. A whole song takes minutes.
+
+## 4. A fault in the safety checks
+
+A song with a beat slower than about 60 BPM read as a 1 to 5% tempo change when compared with itself (limit 1%). So the
+safety checks could refuse every repair on it. Fixed; test `musical_dna_a_slow_beat...` fails on the old code.

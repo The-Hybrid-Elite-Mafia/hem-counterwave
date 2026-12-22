@@ -61,9 +61,9 @@ const SlotInfo kInfo[] = {
      "everything else: the inverse filter only cancels the measured echo", "the echo delay and strength (measured)"},
     {"denoise", "Noise-floor reduction", Scale::Global, residual::Provenance::Statistical, false, 0, 0, 0.0, 0.0,
      "the steady hiss floor is reduced", "notes and their tails above the floor", "the noise estimate (statistical)"},
-    {"dereverb", "Reverb tail reduction (Space Reclaim)", Scale::Global, residual::Provenance::Statistical, false, 120, 0, 0.0, 0.0,
-     "diffuse room / reverb sound is turned down where it is clearly decorrelated between left and right",
-     "dry, coherent sound (vocals, bass, drums in the centre), attacks, everything below 120 Hz",
+    {"dereverb", "Reverb tail reduction (Space Reclaim)", Scale::Global, residual::Provenance::Statistical, false, 0, 0, 0.0, 0.0,
+     "room / reverb sound is taken out: what does not sit at a fixed place between left and right, and the tail that follows from the song's past",
+     "dry sound at its place in the stereo picture (vocals, bass, drums), attacks and timing",
      "the reverb estimate (statistical)"},
     {"transient", "Smeared-attack repair (Transient Forge)", Scale::Local, residual::Provenance::Deterministic, false, 0, 0, 0.005, 0.005,
      "the swelling smear just before a smeared hit is turned down to the background",
@@ -307,8 +307,7 @@ struct Footprint {
     std::vector<std::pair<std::size_t, std::size_t>> spans; // [start, end), every channel
     std::vector<std::pair<double, double>> bandsHz;         // narrow lines, all of the song
     bool stationary = false; // a steady noise floor: the steady part of the change in each frequency bin
-    bool diffuse = false;    // reverb: the change in time-frequency cells where left and right were decorrelated
-    double diffuseLoHz = 0.0;
+    bool diffuse = false;    // reverb: the change in each time-frequency cell, up to the room level the cell can hold
     bool any() const { return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty(); }
 };
 
@@ -332,11 +331,11 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
         return f;
     }
     if (id == "dereverb") {
-        // Space Reclaim (opt-in) turns down sound that is decorrelated between left and right above its low cut. The
-        // credited part of its change is weighted per time-frequency cell by how diffuse the input was there
-        // (1 - L/R coherence); change on coherent (dry, centred) sound is left for the guards to judge.
+        // Space Reclaim (opt-in) takes out room sound. The guard measures for itself how much room a cell of the input can
+        // hold: dry sound at one place between left and right has one direction, so the weaker of the two directions of
+        // the cell's covariance is room (and any second source). The change is credited up to 1.5x that level; what goes
+        // beyond, and every change to sound at one fixed place, is left for the guards to judge.
         f.diffuse = !approved.events.empty();
-        if (const auto* info = infoFor("dereverb")) f.diffuseLoHz = info->loHz;
         return f;
     }
     if (id != "declick" && id != "decrackle" && id != "declip" && id != "dethump") return f;
@@ -415,13 +414,12 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
         const std::size_t frames = stft::frameCount(N, n, hop);
         const auto win = stft::hannPeriodic(n);
         const stft::FftPlan plan(n);
-        // pass 1: per-cell L/R coherence of the input from cross- and auto-spectra summed over +-4 frames and +-4 bins (about
-        // +-43 ms at 48 kHz; a ring of 9 frames keeps memory small), quantised to 8 bits for the credit map
+        // pass 1: the 2x2 L/R covariance of the input around each cell, summed over +-4 frames and +-4 bins (about +-43 ms
+        // at 48 kHz; a ring of 9 frames keeps memory small), and from it the cell's room level
         const std::size_t W = 4, ringN = 2 * W + 1;
-        const auto kLo = static_cast<std::size_t>(std::ceil(f.diffuseLoHz * static_cast<double>(n) / fs));
         std::vector<std::complex<double>> ringXY(ringN * bins), sumXY(bins), L(n), R(n);
         std::vector<double> ringXX(ringN * bins, 0.0), ringYY(ringN * bins, 0.0), sumXX(bins, 0.0), sumYY(bins, 0.0);
-        std::vector<unsigned char> credit(frames * bins, 0);
+        std::vector<float> credit(frames * bins, 0.0f); // largest credited change, both channels together
         auto analyse = [&](std::size_t fr, std::size_t slot) {
             const std::ptrdiff_t st = static_cast<std::ptrdiff_t>(fr * hop) - static_cast<std::ptrdiff_t>(n - hop);
             for (std::size_t i = 0; i < n; ++i) {
@@ -461,21 +459,27 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
             else clearSlot(fr % ringN);
             if (fr < W) continue;
             const std::size_t t = fr - W; // the ring now holds frames t-W .. t+W
-            for (std::size_t k = kLo; k < bins; ++k) {
-                // pooled over +-4 bins as well (as Space Reclaim itself does): 9 x 9 cells keep the estimator's own
-                // floor on purely diffuse sound low (about 0.1), so diffuse cells are credited almost fully
+            for (std::size_t k = 0; k < bins; ++k) {
+                // pooled over +-4 bins as well: 9 x 9 cells give a steady estimate
                 std::complex<double> xy = 0.0;
                 double xx = 0.0, yy = 0.0;
-                for (std::size_t j = k >= 4 ? k - 4 : 0; j <= std::min(bins - 1, k + 4); ++j) { xy += sumXY[j]; xx += sumXX[j]; yy += sumYY[j]; }
-                const double den = std::sqrt(std::max(0.0, xx) * std::max(0.0, yy));
-                const double coh = den > 0.0 ? std::min(1.0, std::abs(xy) / den) : 1.0;
-                credit[t * bins + k] = static_cast<unsigned char>(std::lround(255.0 * (1.0 - coh)));
+                const std::size_t j0 = k >= 4 ? k - 4 : 0, j1 = std::min(bins - 1, k + 4);
+                for (std::size_t j = j0; j <= j1; ++j) { xy += sumXY[j]; xx += sumXX[j]; yy += sumYY[j]; }
+                const double weak = 0.5 * (xx + yy) - std::sqrt(0.25 * (xx - yy) * (xx - yy) + std::norm(xy));
+                const double cells = static_cast<double>((j1 - j0 + 1) * (std::min(frames - 1, t + W) - (t >= W ? t - W : 0) + 1));
+                credit[t * bins + k] = static_cast<float>(1.5 * std::sqrt(std::max(0.0, 2.0 * weak / cells)));
             }
         }
-        // pass 2: keep the change in each cell in proportion to how diffuse the input was there
+        // pass 2: keep the change in each cell up to that level (phase and left/right balance kept)
+        std::vector<float> size(frames * bins, 0.0f);
+        for (int c = 0; c < 2; ++c)
+            stft::forEachFrame(r.channel(c), n, hop, [&](std::size_t fr, const std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k < bins; ++k) size[fr * bins + k] += static_cast<float>(std::norm(X[k]));
+            });
+        for (std::size_t i = 0; i < size.size(); ++i) credit[i] = size[i] > 0.0f ? std::min(1.0f, credit[i] / std::sqrt(size[i])) : 0.0f;
         for (int c = 0; c < 2; ++c)
             r.channel(c) = stft::transform(r.channel(c), n, hop, [&](std::size_t fr, std::vector<std::complex<double>>& X) {
-                for (std::size_t k = 0; k < bins; ++k) X[k] *= fr < frames ? static_cast<double>(credit[fr * bins + k]) / 255.0 : 0.0;
+                for (std::size_t k = 0; k < bins; ++k) X[k] *= fr < frames ? static_cast<double>(credit[fr * bins + k]) : 0.0;
             });
         return r;
     }
@@ -867,23 +871,40 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             continue;
         }
         bool ok = judge(a.id, y, tryOut, v, br);
+        if (!ok) { // which check stopped the full repair, and by how much
+            char fb[160];
+            std::snprintf(fb, sizeof fb, "%s at %.1fx its limit", v.pass ? br.report.worstId.c_str() : v.worstId.c_str(), v.pass ? br.report.worstSpent : v.worstRatio);
+            st.stoppedBy = fb;
+        }
         if (!ok && !wholeOnly) {
-            auto masked = dna::applyProtection(y, tryOut, D.mask());
+            // Protected regions get back what the repair changed there, except the part credited to the defect: giving
+            // the defect back is no protection.
+            AudioBuffer credited = explainedChange(y, tryOut, fp, fs);
+            auto masked = dna::applyProtection(y, plus(tryOut, credited, -1.0), D.mask());
             if (!masked) return std::unexpected(masked.error());
-            const AudioBuffer full = std::move(*masked);
+            const AudioBuffer full = plus(*masked, credited);
             dna::Verdict vm;
             budget::StageReport bm;
+            // For a room repair, next the credited part alone: only the change inside the defect, nothing around it.
+            const bool creditedTry = fp.diffuse;
             if (judge(a.id, y, full, vm, bm)) {
                 tryOut = full;
                 v = vm;
                 br = bm;
                 ok = true;
                 st.masked = true;
+            } else if (AudioBuffer inside = creditedTry ? plus(y, credited) : y; creditedTry && judge(a.id, y, inside, vm, bm)) {
+                tryOut = std::move(inside);
+                v = vm;
+                br = bm;
+                ok = true;
+                st.insideOnly = true;
             } else {
                 v = vm;
                 br = bm;
+                const AudioBuffer& from = creditedTry ? inside : full;
                 for (double k : {0.7, 0.5, 0.35, 0.25}) {
-                    AudioBuffer b = weighted(y, full, std::vector<double>(N, 1.0), k);
+                    AudioBuffer b = weighted(y, from, std::vector<double>(N, 1.0), k);
                     dna::Verdict vb;
                     budget::StageReport bb;
                     const bool okb = judge(a.id, y, b, vb, bb);
@@ -892,7 +913,8 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
                     if (okb) {
                         tryOut = std::move(b);
                         ok = true;
-                        st.masked = true;
+                        st.masked = !creditedTry;
+                        st.insideOnly = creditedTry;
                         st.weightScale = k;
                         break;
                     }
@@ -905,6 +927,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             const bool dnaFail = !v.pass;
             st.status = dnaFail ? "rejected and skipped: it damaged the music at every strength (" + std::string(v.worstId) + ")"
                                 : "rejected and skipped: it went over the correction budget at every strength (" + br.report.worstId + ")";
+            if (!st.stoppedBy.empty()) st.status += "; the full repair was stopped by " + st.stoppedBy;
             R.rejected.push_back(a.id + (dnaFail ? ": failed the Musical DNA check" : ": went over the correction budget"));
             R.stages.push_back(std::move(st));
             continue;
@@ -914,15 +937,17 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
         st.changeDbReSong = toDb(keptE / songE);
         st.keptShare = proposedE > 0.0 ? std::min(1.0, std::sqrt(keptE / proposedE)) : 1.0; // by level (RMS), like a strength
         char b[320];
-        if (st.weightScale < 1.0) std::snprintf(b, sizeof b, "kept, protected regions restored, backed off to %.0f%%", 100.0 * st.weightScale);
-        else std::snprintf(b, sizeof b, "%s", st.masked ? "kept, protected regions restored" : "kept");
+        const char* how = st.masked ? "kept, protected regions restored" : (st.insideOnly ? "kept, only the part inside the defect" : "kept");
+        if (st.weightScale < 1.0) std::snprintf(b, sizeof b, "%s, backed off to %.0f%%", how, 100.0 * st.weightScale);
+        else std::snprintf(b, sizeof b, "%s", how);
         st.status = b;
         // Say how much of the repair the guards left, so a stage the guards all but cancelled never reads as done.
-        if (st.masked) {
+        if (st.masked || st.insideOnly) {
             std::snprintf(b, sizeof b, "; about %.0f%% of the proposed change remains%s", 100.0 * st.keptShare,
                           st.keptShare < 0.1 ? " (the Musical DNA / budget guards kept almost none of this repair)" : "");
             st.status += b;
         }
+        if (!st.stoppedBy.empty()) st.status += "; the full repair was stopped by " + st.stoppedBy;
         if (fp.any()) {
             const AudioBuffer ex = explainedChange(y, tryOut, fp, fs);
             const double exE = energy(ex);
