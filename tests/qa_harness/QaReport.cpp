@@ -175,8 +175,20 @@ bool Report::writeMarkdown(const std::filesystem::path& file) const {
         }
     o << "\n## NOT BUILT\n\n";
     if (!missing) o << "None.\n";
-    for (const auto& c : cs)
-        if (c.notBuilt) o << "- " << c.subject << ": NOT BUILT" << (c.note.empty() ? "" : " - " + c.note) << "\n";
+    // Three different things sit behind an empty rack slot, and none of them is a failed repair on a single mix:
+    // planned and not written yet, working on stems only (Stem View), or built into another module.
+    const char* const kinds[] = {"Planned, not built yet", "Works on stems only (Stem View), not on a single mix", "Built into another module"};
+    auto kindOf = [](const std::string& note) { return note.find("Stem View") != std::string::npos ? 1 : note.find("Built into") != std::string::npos ? 2 : 0; };
+    for (int k = 0; k < 3; ++k) {
+        bool any = false;
+        for (const auto& c : cs)
+            if (c.notBuilt && kindOf(c.note) == k) {
+                if (!any) o << "**" << kinds[k] << "**\n\n";
+                any = true;
+                o << "- " << c.subject << ": NOT BUILT" << (c.note.empty() ? "" : " - " + c.note) << "\n";
+            }
+        if (any) o << "\n";
+    }
     o << "\n## Failed checks\n\n";
     if (!failed) o << "None.\n";
     for (const auto& c : cs)

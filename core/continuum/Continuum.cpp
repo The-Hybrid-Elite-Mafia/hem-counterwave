@@ -245,6 +245,9 @@ std::expected<AudioBuffer, std::string> processSlot(const std::string& id, const
     if (auto c = eng->configure(y.sampleRate(), y.channels()); !c) return std::unexpected(id + ": " + c.error());
     if (id == "stereo") (void)eng->setParameter("apply_fixes", 1.0);
     else (void)eng->setParameter("strength", 100.0);
+    // 16 GAP RECOVERY is "built into IMPULSE ZERO": per gap, a held-out referee picks the best of the reconstruction
+    // methods (the gap arbiter). The engine's own default is 0 (LSAR alone), so the app has to switch it on.
+    if (id == "declick") (void)eng->setParameter("method", 2.0);
     if (id == "glue")
         if (auto g = eng->setParameter("target_gr_db", std::clamp(s.glueAmountDb, 0.5, 8.0)); !g) return std::unexpected("glue: " + g.error());
     eng->setBypassed(false);
