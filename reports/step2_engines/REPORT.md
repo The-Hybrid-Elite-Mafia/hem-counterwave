@@ -31,12 +31,13 @@ signal as mains hum. Hum Null can still take that one.
 
 ## 3. Space Reclaim (tuning seed 31, lab material, factory settings)
 
-NOT good enough: a voice alone misses the mark at every level, and a full mix at medium reads 2.94, under the 3 dB mark.
+NOT good enough: a voice alone misses the mark at every level, and a full mix reads 2.998 at light and 2.94 at medium, both under
+the 3 dB mark. (An earlier version of this page rounded 2.998 to 3.00 and called it a pass. It is a fail: 4 of 9 pass, not 5.)
 Not judged by ear. Unseen seeds not run yet.
 
 | Material | 1.3.1, safety checks on | Now, engine alone | Now, safety checks on | Result |
 |---|---|---|---|---|
-| Full mix, light / medium / heavy | 0 / 0 / 0 dB | 3.08 / 3.29 / 3.82 | 3.00 / 2.94 / 3.25 dB | pass / FAIL / pass |
+| Full mix, light / medium / heavy | 0 / 0 / 0 dB | 3.08 / 3.29 / 3.82 | 2.998 / 2.94 / 3.25 dB | FAIL / FAIL / pass |
 | Drums | 0 / 0 / 0 dB | 4.29 / 5.05 / 4.20 | 4.01 / 4.12 / 3.68 dB | pass / pass / pass |
 | Voice alone | 0 / 0.07 / 0 dB | 2.80 / 2.56 / 1.88 | 1.67 / 2.08 / 1.21 dB | FAIL / FAIL / FAIL |
 
@@ -58,6 +59,13 @@ safety checks could refuse every repair on it. Fixed; test `musical_dna_a_slow_b
 
 ## 5. Hum Null, second round (tuning seed 31, lab material, factory settings)
 
+BROKEN BY THIS ROUND, both found after it was pushed (11083d1), neither fixed:
+- Grid bass is taken out as hum. Notes that restart on the same phase with short gaps: `tests/scratch/hum_random N mix same`
+  gives 30 of 30 sustained basses eaten, gaps up to 0.2 s. The fix chat measured -49 to -80 dB where e90f340 lost nothing.
+  60, 100 and 120 Hz all fit a whole number of turns in a beat at 120 BPM, so this is not rare.
+- Gate 2's 30 s hum song (60 Hz and harmonics at -15 dB, bass and kick at 132 BPM): 1.3.1 took out 12.38 dB, now 2.96 dB
+  (mark 10). Three of six tones are called held notes and left in.
+
 NOT good enough: 60 Hz hum hiding under a bass that plays the same note is not found (the bass is left alone). Hum weaker than
 about -40 dBFS under a mix is only reported as suspected. Files under 10 s still use the old way. Not judged by ear.
 
@@ -76,7 +84,7 @@ about -40 dBFS under a mix is only reported as suspected. Files under 10 s still
 - How: `engines/hum/SteadyHum.*`. Hum is one unbroken tone per harmonic for the whole song; that one tone is measured over
   the whole song and only that is removed. Any new start, rest or ringing out makes it a note.
 - Known limits: a bass from the first to the last sample without a break is the same signal as hum. So are notes that
-  restart at the exact same phase with gaps under about 0.15 s.
+  restart at the exact same phase with short gaps (see the top of this section; it said 0.15 s here, 0.2 s fails too).
 - Seen in real songs: three Suno songs carry steady tones at 850 and 900 Hz, about -46 to -52 dBFS, the same in each. The
   real cymbal recording does not. Reported as suspected, not removed.
 - The command line version (and the drag-and-drop file) now says "NOTHING REPAIRED" and writes no CONTINUUM_RESTORED.wav
@@ -86,7 +94,7 @@ about -40 dBFS under a mix is only reported as suspected. Files under 10 s still
 
 Twelve cases added first (gate 9): wide pad, doubled guitars, stereo chorus, wide backing voices; quiet and loud in a dry full
 mix, and on their own. The version of b8ad19d failed one: a loud wide pad lost 5.3 dB, engine alone and with the safety checks.
-Now all twelve songs come out untouched, and the damage table is the same as in section 3 (5 of 9 pass).
+Now all twelve songs come out untouched, and the damage table is the same as in section 3 (4 of 9 pass).
 
 - New check: a room is one fixed filter of the dry sound. That filter is learned on part of the song and tried on the rest.
   Two players or detuned oscillators fail it even when their levels move together.
@@ -96,3 +104,11 @@ Now all twelve songs come out untouched, and the damage table is the same as in 
   4 real files. Space Reclaim does nothing on those today.
 - Not tested: a wide part added to a song whose room is found. If the room is found, wide parts can be thinned with it.
 - Speed: a 3 minute song takes 36 s to look at and 305 s to repair on this 4-core machine, engine alone, 1.6 GB of memory.
+
+## 7. Last full run before handover (ebcc855, seed 31 only)
+
+- Damage table: 26 of 81 pass (1.3.1: 20). All 20 old passes still pass; the 6 new ones are Hum Null 2, Space Reclaim 4.
+- Memory check (ASan, UBSan) and thread check (TSan) on the steady hum and Space Reclaim unit tests: clean.
+- 222 of 222 unit tests and the studio tests pass.
+- Gate 5: every fail was already there in 1.3.1, and hum now passes. Gate 6: no fails. Gate 2: one new fail, the 30 s hum song in section 5.
+- Not run: unseen seeds, listening, Windows by hand.
