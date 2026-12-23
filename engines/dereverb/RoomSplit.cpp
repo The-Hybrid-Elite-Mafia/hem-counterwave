@@ -349,6 +349,80 @@ template <std::size_t P> std::array<double, P> fitNonNegative(const std::vector<
 }
 } // namespace
 
+namespace {
+// How much of the wide part is one fixed filter of the dry sound? For each frequency a filter of 24 hops (a quarter second)
+// from the dry channels to the wide part is fitted on three quarters of the excerpt and judged on the quarter it has not
+// seen, four times. A room is such a filter. Two players, detuned oscillators or a moving chorus are not, however well
+// their levels move together. Energy explained / energy, 0..1, over 280 Hz to 8 kHz.
+struct Explained { double got = 0.0, of = 0.0; };
+Explained explainedByFilter(const Spec& X, const Spec& D, double sr, std::size_t n) {
+    constexpr std::size_t K = 24, M = 2 * K, folds = 4;
+    Explained r;
+    const std::size_t T = X.T, F = X.F;
+    if (T < 6 * K) return r;
+    const auto k0 = static_cast<std::size_t>(280.0 * static_cast<double>(n) / sr), k1 = std::min(F, static_cast<std::size_t>(8000.0 * static_cast<double>(n) / sr));
+    std::vector<double> e(F, 0.0);
+    double total = 0.0;
+    for (std::size_t f = k0; f < k1; ++f) {
+        for (std::size_t t = 0; t < T; ++t)
+            for (int c = 0; c < 2; ++c) e[f] += std::norm(X.X[c][t * F + f] - D.X[c][t * F + f]);
+        total += e[f];
+    }
+    // the strongest frequencies, enough to judge by
+    std::vector<std::size_t> pick;
+    for (std::size_t f = k0; f < k1; ++f)
+        if (e[f] > 0.0) pick.push_back(f);
+    std::sort(pick.begin(), pick.end(), [&](std::size_t a, std::size_t b) { return e[a] > e[b]; });
+    if (pick.size() > 48) pick.resize(48);
+    std::vector<std::vector<cplx>> R(folds, std::vector<cplx>(M * M)), b(folds, std::vector<cplx>(M * 2));
+    std::vector<cplx> row(M), Rs(M * M), bs(M * 2);
+    for (std::size_t f : pick) {
+        for (auto& m : R) std::fill(m.begin(), m.end(), cplx(0.0));
+        for (auto& m : b) std::fill(m.begin(), m.end(), cplx(0.0));
+        auto fill = [&](std::size_t t) {
+            for (std::size_t c = 0; c < 2; ++c)
+                for (std::size_t k = 0; k < K; ++k) row[c * K + k] = t >= k ? cplx(D.X[c][(t - k) * F + f]) : cplx(0.0);
+        };
+        auto wide = [&](std::size_t t, std::size_t c) { return cplx(X.X[c][t * F + f] - D.X[c][t * F + f]); };
+        for (std::size_t t = 0; t < T; ++t) {
+            fill(t);
+            const std::size_t q = t * folds / T;
+            for (std::size_t i = 0; i < M; ++i) {
+                const cplx a = std::conj(row[i]);
+                for (std::size_t j = 0; j <= i; ++j) R[q][i * M + j] += a * row[j];
+                for (std::size_t c = 0; c < 2; ++c) b[q][i * 2 + c] += a * wide(t, c);
+            }
+        }
+        for (std::size_t q = 0; q < folds; ++q) {
+            std::fill(Rs.begin(), Rs.end(), cplx(0.0));
+            std::fill(bs.begin(), bs.end(), cplx(0.0));
+            for (std::size_t p = 0; p < folds; ++p) {
+                if (p == q) continue;
+                for (std::size_t i = 0; i < Rs.size(); ++i) Rs[i] += R[p][i];
+                for (std::size_t i = 0; i < bs.size(); ++i) bs[i] += b[p][i];
+            }
+            double tr = 0.0;
+            for (std::size_t i = 0; i < M; ++i) tr += Rs[i * M + i].real();
+            if (!(tr > 0.0)) continue;
+            for (std::size_t i = 0; i < M; ++i) Rs[i * M + i] += 0.02 * tr / static_cast<double>(M);
+            solveHermitian(Rs, bs, M);
+            const std::size_t from = (q * T + folds - 1) / folds + (q > 0 ? K : 0), to = std::min(T, ((q + 1) * T + folds - 1) / folds);
+            for (std::size_t t = from; t < to; ++t) {
+                fill(t);
+                for (std::size_t c = 0; c < 2; ++c) {
+                    cplx y = 0.0;
+                    for (std::size_t i = 0; i < M; ++i) y += row[i] * bs[i * 2 + c];
+                    const cplx w = wide(t, c);
+                    r.of += std::norm(w);
+                    r.got += std::norm(w) - std::norm(w - y);
+                }
+            }
+        }
+    }
+    return r;
+}
+} // namespace
+
 RoomEvidence roomEvidence(const AudioBuffer& in) {
     RoomEvidence ev;
     if (in.channels() != 2) return ev;
@@ -356,7 +430,7 @@ RoomEvidence roomEvidence(const AudioBuffer& in) {
     const std::size_t N = in.frames(), len = std::min(N, static_cast<std::size_t>(15.0 * fs)), n = windowFor(fs, 2048.0), hop = n / 4;
     if (len < 8 * n) return ev;
     const std::size_t parts = N >= 3 * len ? 3 : 1;
-    double wideAll = 0.0, dryAll = 0.0, weight = 0.0, follows = 0.0, late = 0.0;
+    double wideAll = 0.0, dryAll = 0.0, weight = 0.0, follows = 0.0, late = 0.0, got = 0.0, of = 0.0;
     for (std::size_t p = 0; p < parts; ++p) {
         const std::size_t at = parts == 1 ? (N - len) / 2 : static_cast<std::size_t>((0.2 + 0.3 * static_cast<double>(p)) * static_cast<double>(N - len));
         AudioBuffer x(2, len, fs);
@@ -373,6 +447,9 @@ RoomEvidence roomEvidence(const AudioBuffer& in) {
         wideAll += wideSum;
         dryAll += drySum;
         if (!(wideSum > 0.0) || !(drySum > 0.0)) continue;
+        const auto ex = explainedByFilter(X, D, fs, n);
+        got += ex.got;
+        of += ex.of;
         // 12 ranges from 280 Hz to 21 kHz: level of the wide part = now + a little later (up to 21 ms) + decaying tails
         constexpr std::size_t P = 7;
         for (int b = 0; b < 12; ++b) {
@@ -423,6 +500,7 @@ RoomEvidence roomEvidence(const AudioBuffer& in) {
     }
     ev.roomShare = dryAll > 0.0 ? 2.0 * wideAll / dryAll : 0.0;
     if (weight > 0.0) { ev.follows = follows / weight; ev.late = late / weight; }
+    if (of > 0.0) ev.filtered = std::max(0.0, got / of);
     return ev;
 }
 

@@ -157,6 +157,70 @@ Signal tail(const Signal& voice, std::uint64_t seed) {
     return w;
 }
 
+// ---- wide parts of a dry song: no room anywhere, but left and right are not the same sound ----
+// One harmonic voice: a note list at `beat` steps, sung or played by one player. Every player has a tuning, a timing and a
+// vibrato of his own.
+struct Player {
+    double cents = 0.0, lateMs = 0.0, vibHz = 0.0, vibCents = 0.0, attack = 0.01, release = 0.05, decay = 0.0, tilt = 1.0, topHz = 5000.0;
+};
+void play(std::vector<double>& y, double fs, const std::vector<double>& notes, double step, double len, const Player& p, Rng& rng) {
+    double t0 = 0.0;
+    for (std::size_t n = 0; t0 < static_cast<double>(y.size()) / fs; ++n, t0 = static_cast<double>(n) * step) {
+        const double at = std::max(0.0, t0 + (p.lateMs + 0.3 * p.lateMs * rng.gauss()) / 1000.0);
+        const double f = notes[n % notes.size()] * std::pow(2.0, (p.cents + 2.0 * rng.gauss()) / 1200.0);
+        const int H = std::max(1, static_cast<int>(p.topHz / f));
+        std::vector<double> ph(static_cast<std::size_t>(H) + 1);
+        for (double& v : ph) v = rng.uniform(0.0, 2.0 * kPi);
+        const double lfo = rng.uniform(0.0, 2.0 * kPi);
+        double turn = 0.0;
+        for (std::size_t i = gen::framesFor(fs, at); i < y.size(); ++i) {
+            const double u = static_cast<double>(i) / fs - at;
+            if (u >= len) break;
+            turn += 2.0 * kPi * f / fs * (1.0 + p.vibCents / 1731.0 * std::sin(2.0 * kPi * p.vibHz * u + lfo));
+            const double env = std::min({1.0, u / p.attack, (len - u) / p.release}) * (p.decay > 0.0 ? std::exp(-u / p.decay) : 1.0);
+            double v = 0.0;
+            for (int h = 1; h <= H; ++h) v += std::sin(h * turn + ph[static_cast<std::size_t>(h)]) / std::pow(h, p.tilt);
+            y[i] += env * v;
+        }
+    }
+}
+Signal widePart(int kind, double fs, double sec, std::uint64_t seed) {
+    Signal s(2, gen::framesFor(fs, sec), fs);
+    Rng rng(seed);
+    std::vector<double> y[2] = {std::vector<double>(s.frames()), std::vector<double>(s.frames())};
+    const double bar = 4.0 * 60.0 / 132.0;
+    const std::vector<std::vector<double>> chord{{220.0, 246.94, 196.0, 220.0}, {277.18, 293.66, 246.94, 261.63}, {329.63, 369.99, 293.66, 329.63}};
+    if (kind == 0) { // wide pad: every note has its own detuned oscillator left and right
+        for (const auto& notes : chord)
+            for (int c = 0; c < 2; ++c) play(y[c], fs, notes, bar, bar * 1.15, {c ? 7.0 : -7.0, 0.0, 0.0, 0.0, 0.4, 0.5, 0.0, 1.4, 4000.0}, rng);
+    } else if (kind == 1) { // the same riff played twice, one take hard left, one hard right, driven hard
+        for (int c = 0; c < 2; ++c) {
+            const Player p{c ? 4.0 : -3.0, c ? 14.0 : 6.0, 0.0, 0.0, 0.004, 0.03, 0.8, 0.8, 5000.0};
+            play(y[c], fs, {110.0, 110.0, 146.83, 164.81}, bar / 8.0, bar / 8.0 * 0.92, p, rng);
+            play(y[c], fs, {164.81, 164.81, 220.0, 246.94}, bar / 8.0, bar / 8.0 * 0.92, p, rng);
+            for (double& v : y[c]) v = std::tanh(1.5 * v);
+        }
+    } else if (kind == 2) { // stereo chorus: one keyboard, a slowly moving copy on each side
+        std::vector<double> m(s.frames());
+        for (const auto& notes : chord) play(m, fs, notes, bar / 2.0, bar / 2.0 * 0.95, {0.0, 0.0, 0.0, 0.0, 0.01, 0.05, 1.2, 1.3, 5000.0}, rng);
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < m.size(); ++i) {
+                const double t = static_cast<double>(i) / fs;
+                const double pos = static_cast<double>(i) - fs * (0.012 + 0.004 * std::sin(2.0 * kPi * 0.6 * t + (c ? 0.5 * kPi : 0.0)));
+                if (pos < 1.0) continue;
+                const auto k = static_cast<std::size_t>(pos);
+                const double u = pos - static_cast<double>(k);
+                y[c][i] = 0.7 * m[i] + 0.7 * ((1.0 - u) * m[k] + u * m[std::min(k + 1, m.size() - 1)]);
+            }
+    } else { // backing voices: six singers, three on each side
+        for (int v = 0; v < 6; ++v)
+            play(y[v % 2], fs, chord[static_cast<std::size_t>(v / 2)], bar / 2.0, bar / 2.0 * 0.85, {rng.gauss() * 8.0, 10.0 + 8.0 * std::fabs(rng.gauss()), 5.0 + 0.4 * rng.gauss(), 15.0, 0.07, 0.12, 0.0, 1.5, 4000.0}, rng);
+    }
+    for (int c = 0; c < 2; ++c)
+        for (std::size_t i = 0; i < s.frames(); ++i) s[c][i] = static_cast<float>(y[c][i]);
+    return s;
+}
+
 std::vector<KeepSpec> keepSpecs(double fs, std::uint64_t seed) {
     std::vector<KeepSpec> v;
     struct Form { const char* name; double note, gap; bool plucked; };
@@ -241,6 +305,26 @@ std::vector<KeepSpec> keepSpecs(double fs, std::uint64_t seed) {
                                  return k;
                              }});
             }
+    // Space Reclaim takes out what has no fixed place between left and right. In a dry song that is music.
+    const char* wide[] = {"wide pad", "doubled guitars", "stereo chorus", "wide backing voices"};
+    for (int w = 0; w < 4; ++w)
+        for (double lv : {-12.0, -3.0, 1e9}) {
+            const std::string nm = std::string(wide[w]) + (lv > 100.0 ? ", on its own, dry" : lv < -10.0 ? " under a dry full mix" : ", loud in a dry full mix");
+            v.push_back({"dereverb", "14 Space Reclaim", nm, [=] {
+                             KeepCase k{"dereverb", "14 Space Reclaim", nm, {}, {}, true, {}};
+                             Signal d = widePart(w, fs, 14.0, seed + 60);
+                             if (lv < 100.0) {
+                                 k.song = gen::musicBed(fs, 14.0, seed, false, 132.0).mix;
+                                 setLevel(d, gen::rmsLinear(k.song) * std::pow(10.0, lv / 20.0));
+                                 add(k.song, d);
+                             } else {
+                                 setLevel(d, 0.1);
+                                 k.song = d;
+                             }
+                             k.parts.push_back({wide[w], std::move(d)});
+                             return k;
+                         }});
+        }
     return v;
 }
 } // namespace

@@ -35,12 +35,16 @@ AudioBuffer splitRoom(const AudioBuffer& in, RoomStats* stats = nullptr);
 struct RoomEvidence {
     double roomShare = 0.0; // estimated room energy / dry energy
     double follows = 0.0;   // -1..1: how well the wide part's level over time is explained by the dry sound's past
+    double filtered = 0.0;  // 0..1: how much of the wide part one fixed filter of the dry sound explains, on time it has not seen
     double late = 0.0;      // 0..1: how much of that explanation comes 32 ms and more after the dry sound
 };
 RoomEvidence roomEvidence(const AudioBuffer& in);
 // A tail follows the music and comes after it. Wide parts (double tracks, pads, cymbals) have a life of their own or
 // sound at the same time. Lab rooms from -10 to 0 dB measured follows 0.52-0.98 and late 0.60-1.00 (2026-12-22).
-inline constexpr double kRoomShare = 0.05, kRoomFollows = 0.45, kRoomLate = 0.5;
+// 2026-12-23, 120 lab songs, follows x late x filtered: rooms from -10 to 0 dB 0.150 to 0.93 (a -12 dB room 0.09 to 0.27), wide pads,
+// doubled guitars, chorus and backing voices at any level at most 0.135, a room with one of those on top at most 0.074. Under
+// kRoomSure it is only a suspicion, reported and left alone.
+inline constexpr double kRoomShare = 0.05, kRoomFollows = 0.45, kRoomLate = 0.5, kRoomSure = 0.17;
 
 // Step 1 alone.
 AudioBuffer panSplit(const AudioBuffer& in);

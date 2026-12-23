@@ -442,8 +442,9 @@ DetectionResult DereverbEngine::detect(const AudioBuffer& inRaw) const {
     r.diagnostics["room_share"] = ev.roomShare;
     r.diagnostics["room_follows_music"] = ev.follows;
     r.diagnostics["room_comes_late"] = ev.late;
+    r.diagnostics["room_one_filter"] = ev.filtered;
     const bool wide = ev.roomShare >= kRoomShare;
-    const bool excess = wide && ev.follows >= kRoomFollows && ev.late >= kRoomLate;
+    const bool excess = wide && ev.follows >= kRoomFollows && ev.late >= kRoomLate && ev.follows * ev.late * ev.filtered >= kRoomSure;
     for (int c = 0; c < in.channels(); ++c) {
         DetectedEvent e;
         e.channel = c;

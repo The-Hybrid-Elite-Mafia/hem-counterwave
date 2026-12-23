@@ -81,3 +81,18 @@ about -40 dBFS under a mix is only reported as suspected. Files under 10 s still
   real cymbal recording does not. Reported as suspected, not removed.
 - The command line version (and the drag-and-drop file) now says "NOTHING REPAIRED" and writes no CONTINUUM_RESTORED.wav
   when nothing changed. Run by hand both ways; no automatic test.
+
+## 6. Space Reclaim: wide parts of a dry song
+
+Twelve cases added first (gate 9): wide pad, doubled guitars, stereo chorus, wide backing voices; quiet and loud in a dry full
+mix, and on their own. The version of b8ad19d failed one: a loud wide pad lost 5.3 dB, engine alone and with the safety checks.
+Now all twelve songs come out untouched, and the damage table is the same as in section 3 (5 of 9 pass).
+
+- New check: a room is one fixed filter of the dry sound. That filter is learned on part of the song and tried on the rest.
+  Two players or detuned oscillators fail it even when their levels move together.
+- About 120 random lab songs: every wide part scored 0.135 or less, rooms from -10 dB up 0.150 to 0.93. The line is 0.17, so
+  1 of 15 random full mixes with a room of -10 dB or louder is only "suspected".
+- The price: a room in a song that ALSO has wide pads or doubled guitars is only "suspected" (all 4 tried). So are all
+  4 real files. Space Reclaim does nothing on those today.
+- Not tested: a wide part added to a song whose room is found. If the room is found, wide parts can be thinned with it.
+- Speed: a 3 minute song takes 36 s to look at and 305 s to repair on this 4-core machine, engine alone, 1.6 GB of memory.
