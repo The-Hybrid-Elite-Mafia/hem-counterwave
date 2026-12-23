@@ -94,7 +94,7 @@ struct RestoreVersion {
 // A repair counts as done only where it changed the song: the most changed 50 ms, dB re the song's own level, must be over
 // this. (Not the whole-song share: a few repaired clicks are tiny there and plain to hear.) Same mark as "a clean song
 // stays clean".
-inline constexpr double kNothingDb = -60.0;
+inline constexpr double kNothingDb = continuum::kNothingChangedDb;
 double largestChangeDb(const AudioBuffer& song, const AudioBuffer& change) noexcept;
 inline constexpr int kMaxRestoreVersions = 3; // each version holds a full restored song and its residuals in RAM
 

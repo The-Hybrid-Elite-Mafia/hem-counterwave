@@ -23,11 +23,13 @@
 // "steady-tone", or "steady-tone-masked" (report only) when they sit more than 30 dB under the music in their
 // 1/3 octave in the quieter windows.
 //
-// Held notes: mains hum never stops. A bass note held on 50, 60, 100 or 120 Hz is just as steady while it sounds, but it
-// starts, stops and is struck again. What the removal would subtract is compared with what is there, moment by moment
-// (+-40 ms): when all members of a family vanish together (under 25% of the fitted power for 60 ms; a lone tone 120 ms)
-// it is "held-note", reported and never removed. Limit: a note that sounds from the first sample of the file to the last
-// without one break is the same signal as hum; no detector can tell them apart from the sound alone.
+// Songs of 10 s and more (since 2026-12-23): the hum family itself is confirmed, told apart from a held bass note and removed by one
+// constant tone per harmonic over the whole song, see SteadyHum.h. The family search above then only adds lone tones and
+// reports ("held-note", "hum-suspected"). What follows is for shorter files and lone tones.
+//
+// Held notes: what the removal would subtract is compared with what is there, moment by moment (+-40 ms): when all members
+// of a family vanish together (under 25% of the fitted power for 60 ms; a lone tone 120 ms) it is "held-note", reported and
+// never removed.
 //
 // Removal: per 8 s window (hop 4 s, Hann overlap-add) a hum family's fundamental is re-found within +-0.1 Hz (golden
 // section on the summed magnitudes of its lowest three members) and every member's amplitude and phase are fitted by

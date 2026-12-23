@@ -38,7 +38,7 @@ Not judged by ear. Unseen seeds not run yet.
 |---|---|---|---|---|
 | Full mix, light / medium / heavy | 0 / 0 / 0 dB | 3.08 / 3.29 / 3.82 | 3.00 / 2.94 / 3.25 dB | pass / FAIL / pass |
 | Drums | 0 / 0 / 0 dB | 4.29 / 5.05 / 4.20 | 4.01 / 4.12 / 3.68 dB | pass / pass / pass |
-| Voice alone | 0 / 0 / 0 dB | 2.80 / 2.56 / 1.88 | 1.67 / 2.08 / 1.21 dB | FAIL / FAIL / FAIL |
+| Voice alone | 0 / 0.07 / 0 dB | 2.80 / 2.56 / 1.88 | 1.67 / 2.08 / 1.21 dB | FAIL / FAIL / FAIL |
 
 - Clean songs untouched. Worst harm 0.49 dB (bass, full mix, light; mark 0.5).
 - How: a new engine splits dry sound from room by where it sits between left and right, then predicts the late tail from
@@ -55,3 +55,29 @@ Not judged by ear. Unseen seeds not run yet.
 
 A song with a beat slower than about 60 BPM read as a 1 to 5% tempo change when compared with itself (limit 1%). So the
 safety checks could refuse every repair on it. Fixed; test `musical_dna_a_slow_beat...` fails on the old code.
+
+## 5. Hum Null, second round (tuning seed 31, lab material, factory settings)
+
+NOT good enough: 60 Hz hum hiding under a bass that plays the same note is not found (the bass is left alone). Hum weaker than
+about -40 dBFS under a mix is only reported as suspected. Files under 10 s still use the old way. Not judged by ear.
+
+| Hum on a full mix | 1.3.1 | Now, safety checks on |
+|---|---|---|
+| light, -25 dB | 0.35 dB | 15.58 dB |
+| medium, -15 dB | 1.26 dB | 24.73 dB |
+| heavy, -5 dB | 21.34 dB | 36.15 dB |
+
+- Bass: 18 lab basses at 60, 100 and 120 Hz (rests, late entry, early end, short gaps, very quiet, 808s, with hum under
+  it) all keep their level: 0.00 dB lost. Before this round the quiet ones lost 18 to 22 dB and the one with hum 11.75 dB.
+- 144 random basses with 4 to 14 s notes in three levels: 0 taken for hum. A first version of this same method took 20 of
+  them, which the harness alone did not show.
+- 72 random hums: 45 found. All 24 loud ones, 21 of 24 at a middle level, none of the weakest 24 (reported as suspected).
+- A dropout of 0.1 or 0.5 s in real hum no longer stops the repair (29 to 39 dB out).
+- How: `engines/hum/SteadyHum.*`. Hum is one unbroken tone per harmonic for the whole song; that one tone is measured over
+  the whole song and only that is removed. Any new start, rest or ringing out makes it a note.
+- Known limits: a bass from the first to the last sample without a break is the same signal as hum. So are notes that
+  restart at the exact same phase with gaps under about 0.15 s.
+- Seen in real songs: three Suno songs carry steady tones at 850 and 900 Hz, about -46 to -52 dBFS, the same in each. The
+  real cymbal recording does not. Reported as suspected, not removed.
+- The command line version (and the drag-and-drop file) now says "NOTHING REPAIRED" and writes no CONTINUUM_RESTORED.wav
+  when nothing changed. Run by hand both ways; no automatic test.

@@ -648,23 +648,7 @@ std::expected<void, std::string> RestorationModel::startAnalyze() {
     return {};
 }
 
-double largestChangeDb(const AudioBuffer& song, const AudioBuffer& change) noexcept {
-    const std::size_t N = std::min(song.frames(), change.frames());
-    const auto w = static_cast<std::size_t>(std::max(1.0, 0.05 * song.sampleRate()));
-    const int C = std::min(song.channels(), change.channels());
-    double level = 0.0, worst = 0.0;
-    for (std::size_t a = 0; a < N; a += w) {
-        double e = 0.0;
-        for (int c = 0; c < C; ++c)
-            for (std::size_t i = a; i < std::min(N, a + w); ++i) {
-                level += song.channel(c)[i] * song.channel(c)[i];
-                e += change.channel(c)[i] * change.channel(c)[i];
-            }
-        worst = std::max(worst, e / static_cast<double>(w));
-    }
-    if (!(worst > 0.0) || !(level > 0.0)) return -400.0;
-    return 10.0 * std::log10(worst / (level / static_cast<double>(N)));
-}
+double largestChangeDb(const AudioBuffer& song, const AudioBuffer& change) noexcept { return continuum::largestChangeDb(song, change); }
 
 // Which modules really changed the song, and which ran for nothing.
 std::string RestoreVersion::summary() const {

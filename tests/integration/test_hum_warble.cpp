@@ -3,6 +3,7 @@
 #include "core/lab/DegradationLab.h"
 #include "core/lab/SpectralDefects.h"
 #include "engines/hum/HumNull.h"
+#include "engines/hum/SteadyHum.h"
 #include "engines/warble/Warble.h"
 #include "tests/TestHarness.h"
 
@@ -346,4 +347,67 @@ TEST(warble_engine_contract) {
     warble::WarbleEngine b;
     CHECK(b.deserialize(s).has_value());
     CHECK(b.parameter("strength").value() == 100.0);
+}
+
+// ---------------------------------------------------------------- hum or bass note (SteadyHum)
+
+TEST(steady_hum_tells_hum_from_a_bass_note_on_the_same_pitch) {
+    const std::size_t n = static_cast<std::size_t>(30.0 * kFs);
+    const auto music = lab::makeClean(lab::Material::Mix, kFs, 30.0, 71);
+    // notes at 60 Hz with 4 harmonics; `same` = every note restarts at the same phase (120 BPM and 60 Hz do that)
+    auto bass = [&](double note, double gap, double from, double to, bool same, double decay, double level) {
+        std::vector<double> y(n, 0.0);
+        lab::Rng rng(9);
+        for (double a = from; a < to - 0.1; a += note + gap) {
+            const double b = std::min(a + note, to), ph = same ? 0.4 : rng.uniform(0.0, 2.0 * std::numbers::pi);
+            for (auto i = static_cast<std::size_t>(a * kFs); i < std::min(n, static_cast<std::size_t>(b * kFs)); ++i) {
+                const double t = static_cast<double>(i) / kFs, u = t - a;
+                const double env = std::clamp(std::min(u / 0.005, (b - a - u) / 0.01), 0.0, 1.0) * (decay > 0.0 ? std::exp(-u / decay) : 1.0);
+                for (int h = 1; h <= 4; ++h) y[i] += level * env / h * std::sin(2.0 * std::numbers::pi * 60.0 * h * t + ph * h);
+            }
+        }
+        return y;
+    };
+    struct Case { const char* name; std::vector<double> add; bool hum; };
+    const std::vector<Case> cases{
+        {"2 s notes, same phase, 0.2 s gaps", bass(1.8, 0.2, 0.0, 30.0, true, 0.0, 0.05), false},
+        {"struck every 2 s, same phase, ringing on", bass(2.0, 0.0, 0.0, 30.0, true, 0.9, 0.05), false},
+        {"8 s notes, 0.2 s gaps", bass(8.0, 0.2, 0.0, 30.0, false, 0.0, 0.01), false},
+        {"one note from 1 s to 29 s", bass(28.0, 0.0, 1.0, 29.0, true, 0.0, 0.05), false},
+        {"one note that starts at 0.4 s", bass(29.6, 0.0, 0.4, 30.0, true, 0.0, 0.02), false},
+        {"real hum at -35 dB re the music", makeHum(n, 60.0, rms(music), -35.0, 5), true},
+        {"real hum at -22 dB re the music", makeHum(n, 60.0, rms(music), -22.0, 5), true}};
+    for (const auto& c : cases) {
+        auto x = music;
+        for (std::size_t i = 0; i < n; ++i) x[i] += c.add[i];
+        const auto h = hum::findSteadyHum(x, kFs, 60.0);
+        INFO("%s: %d harmonics proven, note %d, swing %.2f, gone for %.2f s, %d short gaps", c.name, h.proven, h.isNote, h.swing, h.missingSec, h.shortBreaks);
+        CHECK(h.isHum() == c.hum);
+        if (!c.hum) continue;
+        auto y = x;
+        const auto r = hum::renderSteadyHum(h, n, kFs);
+        for (std::size_t i = 0; i < n; ++i) y[i] -= r[i];
+        const double left = db(diffEnergy(y, music) / energyOf(c.add));
+        INFO("  hum left %.1f dB", left);
+        CHECK(left < -12.0);
+    }
+    // long notes that restart at a random phase: three or four phases can look like one slowly wandering tone
+    int eaten = 0;
+    for (std::uint64_t seed = 1; seed <= 12; ++seed) {
+        lab::Rng rng(seed * 17);
+        auto x = music;
+        const double note = seed % 2 ? 8.0 : 14.0, level = seed % 3 ? 0.05 : 0.02;
+        for (double a = 0.0; a < 29.9; a += note + 0.1) {
+            const double b = std::min(a + note, 30.0), ph = rng.uniform(0.0, 2.0 * std::numbers::pi);
+            for (auto i = static_cast<std::size_t>(a * kFs); i < std::min(n, static_cast<std::size_t>(b * kFs)); ++i) {
+                const double t = static_cast<double>(i) / kFs;
+                for (int h = 1; h <= 4; ++h) x[i] += level / h * std::sin(2.0 * std::numbers::pi * 60.0 * h * t + ph * h);
+            }
+        }
+        eaten += hum::findSteadyHum(x, kFs, 60.0).isHum() ? 1 : 0;
+    }
+    INFO("random restarts taken for hum: %d of 12", eaten);
+    CHECK(eaten == 0);
+    CHECK(!hum::findSteadyHum(music, kFs, 50.0).isSteady());
+    CHECK(!hum::findSteadyHum(music, kFs, 60.0).isSteady());
 }

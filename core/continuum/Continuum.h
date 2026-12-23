@@ -145,4 +145,9 @@ std::string toJson(const Plan& p);
 std::string toPlainText(const Result& r);
 std::string toJson(const Result& r);
 
+// The most changed 50 ms of a repair against the song's average level, in dB (-400 = nothing changed). At or under
+// kNothingChangedDb a repair did nothing anybody could hear: no "restored" words and no restored file.
+double largestChangeDb(const AudioBuffer& song, const AudioBuffer& change) noexcept;
+inline constexpr double kNothingChangedDb = -60.0;
+
 } // namespace cw::continuum

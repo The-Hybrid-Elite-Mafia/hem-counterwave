@@ -340,6 +340,15 @@ int continuumRestoreAndWrite(const std::string& in, const AudioBuffer& audio, co
     EncodeOptions eo; eo.format = SampleFormat::Float32;
     const std::string restoredPath = out + "/CONTINUUM_RESTORED.wav";
     if (samePath(in, restoredPath)) { std::cerr << "refused: would overwrite the original\n"; return 3; }
+    if (!(continuum::largestChangeDb(audio, res->ledger->addedCorrection()) > continuum::kNothingChangedDb)) {
+        const std::string text = "NOTHING REPAIRED: no repair changed this song by anything you could hear, so there is no restored file.\n";
+        writeText(out + "/continuum_result.txt", text + continuum::toPlainText(*res) + residual::toPlainText(*res->ledger));
+        writeText(out + "/continuum_result.json", continuum::toJson(*res));
+        writeText(out + "/counterwave_ledger.json", residual::toJson(*res->ledger));
+        std::printf("%sThe reports were written to %s\n", text.c_str(), out.c_str());
+        if (std::filesystem::exists(restoredPath)) std::printf("The CONTINUUM_RESTORED.wav in that folder is from an earlier run.\n");
+        return 0;
+    }
     if (auto r = writeWav(restoredPath, res->restored, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
     (void)writeWav(out + "/CONTINUUM_REMOVED_DIFFERENCE.wav", res->ledger->removedDifference(), eo);
     for (const auto& st : res->ledger->stages()) {

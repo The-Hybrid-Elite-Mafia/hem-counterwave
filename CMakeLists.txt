@@ -99,6 +99,7 @@ add_library(cw_core STATIC
   engines/declip/Declip.cpp
   engines/stereo/StereoPhase.cpp
   engines/hum/HumNull.cpp
+  engines/hum/SteadyHum.cpp
   engines/warble/Warble.cpp
   engines/stems/StemSession.cpp
   engines/neural/AiRebuild.cpp

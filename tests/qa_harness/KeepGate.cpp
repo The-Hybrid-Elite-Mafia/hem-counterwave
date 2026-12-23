@@ -19,6 +19,7 @@ struct KeepCase {
     Signal song;                                       // what goes in, the kept parts included
     std::vector<std::pair<std::string, Signal>> parts; // the parts that must survive
     bool nothingWrong = true;                          // no defect planted: the whole song must stay as it is
+    Signal defect;                                     // a planted defect that must still go (empty: none)
 };
 struct KeepSpec {
     std::string slot, module, name;
@@ -61,6 +62,44 @@ Signal bassHarmonic(double fs, double sec, double f0, int h, double noteSec, dou
             s[0][i] = v;
             s[1][i] = v;
         }
+    }
+    return s;
+}
+
+// The same bass as a list of notes (start, end) in seconds. decay 0 = holds its level.
+struct BassNotes {
+    double f0 = 60.0, level = 0.16, decay = 0.0, attack = 0.01, release = 0.05;
+    std::vector<std::pair<double, double>> notes;
+};
+Signal bassPart(double fs, double sec, const BassNotes& b, int h, std::uint64_t seed) {
+    Signal s(2, gen::framesFor(fs, sec), fs);
+    Rng rng(seed);
+    for (const auto& [t0, t1] : b.notes) {
+        const double ph = rng.uniform(0.0, 2.0 * kPi);
+        for (std::size_t i = gen::framesFor(fs, t0); i < std::min(s.frames(), gen::framesFor(fs, t1)); ++i) {
+            const double t = static_cast<double>(i) / fs - t0;
+            const double env = std::max(0.0, std::min({1.0, t / b.attack, (t1 - t0 - t) / b.release})) * (b.decay > 0.0 ? std::exp(-t / b.decay) : 1.0);
+            const auto v = static_cast<float>(b.level * env / h * std::sin(2.0 * kPi * b.f0 * h * t + ph * h));
+            s[0][i] += v;
+            s[1][i] += v;
+        }
+    }
+    return s;
+}
+std::vector<std::pair<double, double>> every(double from, double to, double note, double gap) {
+    std::vector<std::pair<double, double>> v;
+    for (double t = from; t < to - 0.1; t += note + gap) v.push_back({t, std::min(t + note, to)});
+    return v;
+}
+Signal mainsHum(double fs, double sec, double f0, double level, double offFrom, double offTo) { // the damage matrix's kind of hum
+    Signal s(2, gen::framesFor(fs, sec), fs);
+    const double a[] = {1.0, 0.5, 0.35, 0.2, 0.12};
+    for (std::size_t i = 0; i < s.frames(); ++i) {
+        const double t = static_cast<double>(i) / fs;
+        const double on = std::clamp(std::max((offFrom - t) / 0.005, (t - offTo) / 0.005), 0.0, 1.0);
+        double v = 0.0;
+        for (int h = 1; h <= 5; ++h) v += a[h - 1] * std::sin(2.0 * kPi * f0 * h * t + 0.7 * h);
+        s[0][i] = s[1][i] = static_cast<float>(level * on * v);
     }
     return s;
 }
@@ -125,7 +164,7 @@ std::vector<KeepSpec> keepSpecs(double fs, std::uint64_t seed) {
         for (const Form& fm : {Form{"plucked, 4 s notes", 3.8, 0.2, true}, Form{"synth, 7.5 s notes", 7.4, 0.1, false}, Form{"synth, one note held all song", 1e9, 0.0, false}}) {
             const std::string nm = "bass held at exactly " + std::to_string(static_cast<int>(f0)) + " Hz (" + fm.name + ")";
             v.push_back({"hum", "10 Hum Null", nm, [=] {
-                             KeepCase k{"hum", "10 Hum Null", nm, {}, {}, true};
+                             KeepCase k{"hum", "10 Hum Null", nm, {}, {}, true, {}};
                              const auto b = gen::musicBed(fs, 30.0, seed, false, 132.0);
                              k.song = b.stems[1];
                              add(k.song, b.stems[2]);
@@ -138,13 +177,57 @@ std::vector<KeepSpec> keepSpecs(double fs, std::uint64_t seed) {
                              return k;
                          }});
         }
+    // Found by the plugin audit and the fix check on 2026-12-22: rests, a late entry, an early end, notes that ring into each
+    // other, short gaps, a very quiet bass, and a bass with real hum under it.
+    struct Bass { const char* name; BassNotes b; double sec; bool drums; double hum; };
+    const std::vector<Bass> bass{
+        {"quiet bass, 60 Hz, one 2 s rest", {60.0, 0.02, 0.0, 0.01, 0.05, {{0.0, 20.0}, {22.0, 45.0}}}, 45.0, false, 0.0},
+        {"quiet bass, 60 Hz, comes in at 10 s", {60.0, 0.02, 0.0, 0.01, 0.05, {{10.0, 45.0}}}, 45.0, false, 0.0},
+        {"quiet bass, 60 Hz, stops at 35 s", {60.0, 0.02, 0.0, 0.01, 0.05, {{0.0, 35.0}}}, 45.0, false, 0.0},
+        {"808 at 60 Hz every 2 s, ringing into the next, full mix", {60.0, 0.25, 0.9, 0.005, 0.01, every(0.0, 30.0, 2.0, 0.0)}, 30.0, true, 0.0},
+        {"bass at 120 Hz, 3 s notes, 0.05 s gaps", {120.0, 0.1, 0.0, 0.01, 0.02, every(0.0, 30.0, 3.0, 0.05)}, 30.0, false, 0.0},
+        {"very quiet bass at 60 Hz, 8 s notes, 0.2 s gaps", {60.0, 0.008, 0.0, 0.01, 0.05, every(0.0, 30.0, 8.0, 0.2)}, 30.0, false, 0.0},
+        {"very quiet bass at 120 Hz, 8 s notes, 0.2 s gaps", {120.0, 0.008, 0.0, 0.01, 0.05, every(0.0, 30.0, 8.0, 0.2)}, 30.0, false, 0.0},
+        {"bass at 60 Hz, 3 s notes, with real 60 Hz hum under it", {60.0, 0.1, 0.0, 0.01, 0.05, every(0.5, 30.0, 3.0, 0.3)}, 30.0, false, 0.02},
+        {"808 at 100 Hz every 2 s, with real 50 Hz hum under it", {100.0, 0.25, 0.9, 0.005, 0.01, every(0.0, 30.0, 2.0, 0.0)}, 30.0, false, 0.02}};
+    for (const auto& b : bass)
+        v.push_back({"hum", "10 Hum Null", b.name, [=] {
+                         KeepCase k{"hum", "10 Hum Null", b.name, {}, {}, b.hum == 0.0, {}};
+                         const auto m = gen::musicBed(fs, b.sec, seed, false, 132.0);
+                         k.song = m.stems[1];
+                         add(k.song, m.stems[2]);
+                         add(k.song, m.stems[3]);
+                         if (b.drums) add(k.song, m.stems[0]);
+                         for (int h = 1; h <= 4; ++h) {
+                             Signal p = bassPart(fs, b.sec, b.b, h, seed + 40);
+                             add(k.song, p);
+                             k.parts.push_back({"harmonic " + std::to_string(h), std::move(p)});
+                         }
+                         if (b.hum > 0.0) {
+                             k.defect = mainsHum(fs, b.sec, b.b.f0 == 100.0 ? 50.0 : 60.0, b.hum, 1e9, 1e9);
+                             add(k.song, k.defect);
+                         }
+                         return k;
+                     }});
+    // The other side: real hum must still go when it drops out for a moment.
+    for (double off : {0.0, 0.1, 0.5})
+        for (double f0 : {50.0, 60.0}) {
+            const std::string nm = "real " + std::to_string(static_cast<int>(f0)) + " Hz hum" + (off > 0.0 ? ", one dropout of " + std::to_string(off).substr(0, 3) + " s" : ", no dropout") + " (must go)";
+            v.push_back({"hum", "10 Hum Null", nm, [=] {
+                             KeepCase k{"hum", "10 Hum Null", nm, {}, {}, false, {}};
+                             k.song = gen::musicBed(fs, 30.0, seed, false, 132.0).mix;
+                             k.defect = mainsHum(fs, 30.0, f0, 0.03, off > 0.0 ? 12.0 : 1e9, 12.0 + off);
+                             add(k.song, k.defect);
+                             return k;
+                         }});
+        }
     const char* what[] = {"quiet breaths", "soft cymbals", "reverb tails", "air"};
     for (int m = 0; m < 2; ++m)
         for (int w = 0; w < 4; ++w)
             for (int hiss = 0; hiss < 3; ++hiss) {
                 const std::string nm = std::string(what[w]) + (m ? ", full mix" : ", voice and keys") + (hiss == 0 ? ", no hiss" : hiss == 1 ? ", hiss at -50 dB" : ", hiss at -40 dB");
                 v.push_back({"denoise", "09 Noise Phantom", nm, [=] {
-                                 KeepCase k{"denoise", "09 Noise Phantom", nm, {}, {}, hiss == 0};
+                                 KeepCase k{"denoise", "09 Noise Phantom", nm, {}, {}, hiss == 0, {}};
                                  const auto b = gen::musicBed(fs, 14.0, seed, false, 132.0);
                                  k.song = b.stems[2];
                                  add(k.song, b.stems[1]);
@@ -184,9 +267,14 @@ void gate9Keep(Report& r, const std::vector<std::string>& only, std::uint64_t se
                 rows[i].checks.push_back(Check{"G9", k.module + ": " + k.name, std::string("survives at 100%, ") + how, std::fabs(worst) <= kKeepMaxDb, false, worst, kKeepMaxDb, "dB", which + (g.status.empty() ? "" : "; " + g.status)});
                 if (k.nothingWrong)
                     rows[i].checks.push_back(Check{"G9", k.module + ": " + k.name, std::string("a song with nothing wrong stays as it is, ") + how, all <= kCleanMaxDb, false, all, kCleanMaxDb, "dB re song", g.status});
+                double gone = 0.0;
+                if (k.defect.frames() > 0) {
+                    gone = -partChangeDb(k.song, y, k.defect);
+                    rows[i].checks.push_back(Check{"G9", k.module + ": " + k.name, std::string("the real defect still goes (dB taken out), ") + how, gone >= kMinDropDb, false, gone, kMinDropDb, "dB", g.status});
+                }
                 const std::lock_guard<std::mutex> l(mx);
-                std::printf("  G9 %-62s %-23s part %7.2f dB, song changed %7.1f dB  %s\n", k.name.c_str(), how, worst, all,
-                            std::fabs(worst) <= kKeepMaxDb && (!k.nothingWrong || all <= kCleanMaxDb) ? "ok" : "FAIL");
+                std::printf("  G9 %-62s %-23s part %7.2f dB, song changed %7.1f dB, defect out %6.2f dB  %s\n", k.name.c_str(), how, worst, all, gone,
+                            std::fabs(worst) <= kKeepMaxDb && (k.defect.frames() == 0 || gone >= kMinDropDb) && (!k.nothingWrong || all <= kCleanMaxDb) ? "ok" : "FAIL");
                 std::fflush(stdout);
             }
         }
