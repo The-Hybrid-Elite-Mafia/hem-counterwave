@@ -187,15 +187,32 @@ TEST(hum_engine_contract) {
     hum::HumEngine e;
     CHECK(e.configure(kFs, 2).has_value());
     CHECK(e.bypassed());
-    auto in = lab::makeCleanStereo(lab::Material::Mix, kFs, 30.0, 61);
-    const auto h = makeHum(in.frames(), 50.0, lab::rmsOf(in), -35.0, 6);
+    const auto clean = lab::makeCleanStereo(lab::Material::Mix, kFs, 30.0, 61);
+    // Since 2026-12-23 (MainsHum.h) hum is only removed when its drift is proven against the music around it. At -35 dB
+    // under the full lab mix that cannot be done (drift 0.078 rad against 0.033 rad of noise, measured): it is reported
+    // as "hum-suspected" and the song is left exactly as it is. Before, it was removed, and so were bass notes on the
+    // same pitch. The contract below runs at -22 dB, where the hum is proven.
+    {
+        auto weak = clean;
+        const auto hw = makeHum(weak.frames(), 50.0, lab::rmsOf(clean), -35.0, 6);
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < weak.frames(); ++i) weak.channel(c)[i] += hw[i];
+        const auto dw = e.detect(weak);
+        std::size_t hum = 0, suspected = 0;
+        for (const auto& ev : dw.events) { hum += ev.kind == "hum" ? 1 : 0; suspected += ev.kind == "hum-suspected" ? 1 : 0; }
+        INFO("hum at -35 dB under the full mix: %zu events (%zu hum, %zu hum-suspected)", dw.events.size(), hum, suspected);
+        CHECK(hum == 0);
+        CHECK(suspected >= 2);
+    }
+    auto in = clean;
+    const auto h = makeHum(in.frames(), 50.0, lab::rmsOf(in), -22.0, 6);
     for (int c = 0; c < 2; ++c)
         for (std::size_t i = 0; i < in.frames(); ++i) in.channel(c)[i] += h[i];
     const auto det = e.detect(in);
     std::size_t humEv = 0;
     for (const auto& ev : det.events) humEv += ev.kind == "hum" ? 1 : 0;
     INFO("engine: %zu events (%zu hum)", det.events.size(), humEv);
-    CHECK(humEv >= 4); // h1 and h2 on both channels (the lab mix hides h3 and h5 at -35 dB)
+    CHECK(humEv >= 4); // h1 and h2 on both channels at the least
     AudioBuffer out;
     auto r = e.process(in, det, out);
     CHECK(r.has_value());

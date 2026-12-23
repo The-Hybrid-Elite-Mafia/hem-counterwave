@@ -302,17 +302,26 @@ Scene bandLimit() {
 
 Scene humAt(double levelDb) {
     Scene s;
-    s.clean = asFloat32(lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 12.0, 311));
+    // 30 s: mains drift takes 20 to 30 s to show (MainsHum.h); in the 12 s this scene had, real hum is only reported.
+    s.clean = asFloat32(lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 30.0, 311));
     s.dirty = s.clean;
     const double a = std::sqrt(2.0) * lab::rmsOf(s.clean) * std::pow(10.0, levelDb / 20.0);
     const int ks[] = {1, 2, 3};
     const double rel[] = {1.0, 0.5, 0.35};
+    // The pitch wanders as the grid's does (a few slow swings, about 0.01 Hz in all; six real power-line recordings sat
+    // between 49.965 and 50.034 Hz, 2026-12-23). Hum that is exact to the sample clock only a computer makes; since
+    // 2026-12-23 Hum Null leaves that alone, because it is the same signal as a held synth bass (MainsHum.h).
+    const double period[] = {97.0, 41.0, 17.0, 7.0}, dev[] = {0.012, 0.008, 0.004, 0.002}, first[] = {0.3, 1.1, 2.9, 4.2};
+    std::vector<double> hum(s.dirty.frames());
+    double ph = 0.0;
+    for (std::size_t t = 0; t < hum.size(); ++t) {
+        double df = 0.0;
+        for (int i = 0; i < 4; ++i) df += dev[i] * std::sin(2.0 * kPi * static_cast<double>(t) / (period[i] * kFs) + first[i]);
+        ph += 2.0 * kPi * (60.0 + df) / kFs;
+        for (int i = 0; i < 3; ++i) hum[t] += a * rel[i] * std::sin(ks[i] * ph + 0.4 * i);
+    }
     for (int c = 0; c < 2; ++c)
-        for (std::size_t t = 0; t < s.dirty.frames(); ++t) {
-            double h = 0.0;
-            for (int i = 0; i < 3; ++i) h += a * rel[i] * std::sin(2.0 * kPi * 60.0 * ks[i] * static_cast<double>(t) / kFs + 0.4 * i);
-            s.dirty.channel(c)[t] += h;
-        }
+        for (std::size_t t = 0; t < s.dirty.frames(); ++t) s.dirty.channel(c)[t] += hum[t];
     s.dirty = asFloat32(s.dirty);
     return s;
 }

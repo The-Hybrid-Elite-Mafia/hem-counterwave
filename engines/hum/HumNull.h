@@ -23,9 +23,12 @@
 // "steady-tone", or "steady-tone-masked" (report only) when they sit more than 30 dB under the music in their
 // 1/3 octave in the quieter windows.
 //
-// Songs of 10 s and more (since 2026-12-23): the hum family itself is confirmed, told apart from a held bass note and removed by one
-// constant tone per harmonic over the whole song, see SteadyHum.h. The family search above then only adds lone tones and
-// reports ("held-note", "hum-suspected"). What follows is for shorter files and lone tones.
+// Songs of 10 s and more (since 2026-12-23): the 50 and 60 Hz families are judged and removed by MainsHum.h. Hum is only
+// what drifts as the mains does; a note that rests, restarts or dips, and a tone exact to the sample clock, are reported
+// ("held-note") and anything it cannot be sure about is "hum-suspected". Nothing on the mains grid up to 1 kHz is taken
+// one tone at a time any more. The family search above then only adds lone tones off the grid and reports. What follows
+// is for shorter files and lone tones. (SteadyHum.h, the first try at this, is no longer used by the engine: it took
+// bass notes that restart at the same phase for hum.)
 //
 // Held notes: what the removal would subtract is compared with what is there, moment by moment (+-40 ms): when all members
 // of a family vanish together (under 25% of the fitted power for 60 ms; a lone tone 120 ms) it is "held-note", reported and

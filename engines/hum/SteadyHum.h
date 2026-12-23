@@ -1,6 +1,10 @@
 #pragma once
 // Is it hum or a bass note? And how loud exactly is the hum? (HEM Hum Null, songs of 10 s and more)
 //
+// NOT USED BY THE ENGINE since 2026-12-23: MainsHum.h decides this now. This first try took bass notes on 60, 100 and 120 Hz
+// that restart at the same phase with short gaps for hum (30 of 30 in tests/scratch/hum_random, and 60 of 159 bass cases in
+// reports/hum_null_mains_2026-12-23.md lost more than 1 dB). Kept with its test for comparison; nothing calls it.
+//
 // Mains hum is one unbroken tone per harmonic: the same level and the same slowly turning phase from the first second to the
 // last. A bass on the same pitch is just as clean while it sounds, but every note starts at its own phase and level. So the
 // song is cut into blocks of 2 to 4 s, and in every block each harmonic's level and phase are taken as a robust median over

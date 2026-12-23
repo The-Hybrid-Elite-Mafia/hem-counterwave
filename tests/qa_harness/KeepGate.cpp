@@ -94,11 +94,13 @@ std::vector<std::pair<double, double>> every(double from, double to, double note
 Signal mainsHum(double fs, double sec, double f0, double level, double offFrom, double offTo) { // the damage matrix's kind of hum
     Signal s(2, gen::framesFor(fs, sec), fs);
     const double a[] = {1.0, 0.5, 0.35, 0.2, 0.12};
+    double ph = 0.0; // wanders as the grid does (gen::gridWanderHz); hum exact to the sample clock is left alone by design
     for (std::size_t i = 0; i < s.frames(); ++i) {
         const double t = static_cast<double>(i) / fs;
         const double on = std::clamp(std::max((offFrom - t) / 0.005, (t - offTo) / 0.005), 0.0, 1.0);
+        ph += 2.0 * kPi * (f0 + gen::gridWanderHz(t)) / fs;
         double v = 0.0;
-        for (int h = 1; h <= 5; ++h) v += a[h - 1] * std::sin(2.0 * kPi * f0 * h * t + 0.7 * h);
+        for (int h = 1; h <= 5; ++h) v += a[h - 1] * std::sin(h * ph + 0.7 * h);
         s[0][i] = s[1][i] = static_cast<float>(level * on * v);
     }
     return s;

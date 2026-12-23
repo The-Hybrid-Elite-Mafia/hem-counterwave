@@ -1,6 +1,6 @@
 #include "engines/hum/HumNull.h"
 
-#include "engines/hum/SteadyHum.h"
+#include "engines/hum/MainsHum.h"
 
 #include "core/numerics/StreamingStft.h"
 
@@ -729,34 +729,39 @@ DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
         const auto a = analyzeHum(in.channel(c), in.sampleRate(), cfg);
         const std::string ch = std::to_string(c);
         r.diagnostics["steady_tones_ch" + ch] = static_cast<double>(a.tones.size());
-        // Songs of 10 s and more: one constant tone per harmonic must explain the whole song (SteadyHum.h). The mains
-        // frequencies are always tried, also when no line stands out of the music, and so is the family found above.
-        const bool longEnough = static_cast<double>(in.frames()) >= kSteadyMinSec * in.sampleRate();
-        SteadyHum steady;
-        if (longEnough) {
-            std::vector<double> tries{50.0, 60.0};
-            if (a.familyF0 > 0.0 && std::fabs(a.familyF0 - 50.0) > 0.05 && std::fabs(a.familyF0 - 60.0) > 0.05) tries.push_back(a.familyF0);
-            auto rank = [](const SteadyHum& h) { return (h.isHum() ? 200 : h.isSteady() ? 100 : 0) + h.proven; };
-            for (double f : tries)
-                if (auto h = findSteadyHum(in.channel(c), in.sampleRate(), f, cfg.maxHarmonic); h.isSteady() && rank(h) > rank(steady)) steady = std::move(h);
-        }
-        const double familyF0 = steady.isSteady() ? steady.f0 : a.familyF0;
-        r.diagnostics["hum_family_f0_hz_ch" + ch] = familyF0;
-        r.diagnostics["hum_steady_ch" + ch] = steady.isHum() ? 1.0 : 0.0;
-        if (steady.isSteady()) {
-            r.diagnostics["hum_family_longest_gap_s_ch" + ch] = steady.missingSec;
-            r.diagnostics["hum_family_swing_ch" + ch] = steady.swing;
-            for (std::size_t k = 0; k < steady.harmonics.size(); ++k) {
+        // Songs of 10 s and more: the 50 and 60 Hz families are judged by MainsHum.h (mains hum drifts, a bass note rests,
+        // restarts or is exact to the sample clock). Only a family proven to be hum is removed; a note, an exact tone and
+        // anything it cannot be sure about are reported and left alone.
+        const bool longEnough = static_cast<double>(in.frames()) >= kMainsMinSec * in.sampleRate();
+        const std::vector<MainsFamily> mains = longEnough ? findMainsHum(in.channel(c), in.sampleRate()) : std::vector<MainsFamily>{};
+        double familyF0 = a.familyF0;
+        bool mainsHum = false;
+        for (const auto& fam : mains) {
+            if (fam.verdict == MainsVerdict::None) continue;
+            const std::string id = "hum_mains_" + std::to_string(static_cast<int>(fam.nominal));
+            r.diagnostics[id + "_verdict_ch" + ch] = static_cast<double>(static_cast<int>(fam.verdict)); // 1 hum, 2 note, 3 exact, 4 unsure
+            r.diagnostics[id + "_f0_hz_ch" + ch] = fam.f0;
+            r.diagnostics[id + "_drift_rad_ch" + ch] = fam.driftRad;
+            r.diagnostics[id + "_noise_rad_ch" + ch] = fam.noiseRad;
+            r.diagnostics[id + "_sounding_s_ch" + ch] = fam.onSec;
+            const bool hum = fam.verdict == MainsVerdict::Hum;
+            if (hum && !mainsHum) familyF0 = fam.f0;
+            mainsHum |= hum;
+            for (int h : hum ? fam.removed() : fam.lines) {
                 DetectedEvent ev;
                 ev.channel = c;
                 ev.start = 0;
                 ev.length = in.channel(c).size();
-                ev.kind = steady.isHum() ? "hum" : steady.isNote ? "held-note" : "hum-suspected";
-                ev.peakScore = steady.f0 * steady.harmonics[k];
-                ev.confidence = steady.snr[k] / (steady.snr[k] + 5.0);
+                ev.kind = hum ? "hum" : fam.verdict == MainsVerdict::Unsure ? "hum-suspected" : "held-note";
+                ev.peakScore = fam.f0 * h;
+                const auto at = std::find(fam.lines.begin(), fam.lines.end(), h);
+                const double snr = at != fam.lines.end() ? fam.lineSnr[static_cast<std::size_t>(at - fam.lines.begin())] : 5.0;
+                ev.confidence = snr / (snr + 5.0);
                 r.events.push_back(ev);
             }
         }
+        r.diagnostics["hum_family_f0_hz_ch" + ch] = familyF0;
+        r.diagnostics["hum_steady_ch" + ch] = mainsHum ? 1.0 : 0.0;
         std::vector<int> members;
         for (const auto& t : a.tones)
             if (t.harmonic > 0 && t.levelDbfs >= cfg.minToneDbfs) members.push_back(t.harmonic);
@@ -764,11 +769,19 @@ DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
         const bool familyIsNote = gone >= (members.size() > 1 ? cfg.absentFamilySec : cfg.absentLoneSec);
         if (!longEnough && a.familyF0 > 0.0) r.diagnostics["hum_family_longest_gap_s_ch" + ch] = gone;
         for (const auto& t : a.tones) {
-            if (steady.isSteady()) { // already listed with its family
-                const double h = std::round(t.freqHz / steady.f0);
-                if (std::fabs(t.freqHz - h * steady.f0) < cfg.harmonicTolHz &&
-                    std::find(steady.harmonics.begin(), steady.harmonics.end(), static_cast<int>(h)) != steady.harmonics.end()) continue;
+            // A tone on a judged family's grid: already listed with it, or, beside a note or an exact tone, its own
+            // harmonic that only the long windows show. Those are never taken one by one.
+            bool listed = false;
+            const char* familyKind = nullptr;
+            for (const auto& fam : mains) {
+                if (fam.verdict == MainsVerdict::None) continue;
+                const double h = std::round(t.freqHz / fam.f0);
+                if (h < 1.0 || std::fabs(t.freqHz - h * fam.f0) >= cfg.harmonicTolHz) continue;
+                const auto own = fam.verdict == MainsVerdict::Hum ? fam.removed() : fam.lines;
+                if (std::find(own.begin(), own.end(), static_cast<int>(h)) != own.end()) listed = true;
+                else if (fam.verdict != MainsVerdict::Hum && h <= 40.0) familyKind = fam.verdict == MainsVerdict::Unsure ? "hum-suspected" : "held-note";
             }
+            if (listed) continue;
             DetectedEvent ev;
             ev.channel = c;
             ev.start = 0;
@@ -785,6 +798,11 @@ DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
             // lines at every 1 kHz near -150 dBFS. Fitting them under the loud tones added -104 dB of new content.
             // A tone that quiet is inaudible on any playback: reported only.
             if (t.levelDbfs < cfg.minToneDbfs) ev.kind = "steady-tone-masked";
+            if (familyKind) ev.kind = familyKind;
+            // Songs of 10 s and more: nothing on the mains grid up to 1 kHz is taken one tone at a time. That is where bass
+            // notes and their harmonics sit (a ringing 808 lost 3.9 dB of its 120 Hz this way, 2026-12-23). Hum there is
+            // removed as a proven family or not at all.
+            if (longEnough && t.freqHz <= 1000.0 && onMainsGrid(t.freqHz) && (ev.kind == "steady-tone" || ev.kind == "hum")) ev.kind = "hum-suspected";
             ev.peakScore = t.freqHz;
             ev.confidence = std::min(t.presence, t.quietPresence);
             r.events.push_back(ev);
@@ -806,36 +824,41 @@ std::expected<ProcessReport, std::string> HumEngine::process(const AudioBuffer& 
         // hum family members are removed phase-locked to their fundamental; other steady tones one by one
         const auto it = approved.diagnostics.find("hum_family_f0_hz_ch" + std::to_string(c));
         const double f0 = it != approved.diagnostics.end() ? it->second : 0.0;
+        const auto st = approved.diagnostics.find("hum_steady_ch" + std::to_string(c));
+        const bool mainsPath = st != approved.diagnostics.end() && st->second > 0.0; // a proven mains family (songs of 10 s and more)
         std::vector<int> harmonics;
-        std::vector<double> lone;
+        std::vector<double> lone, humHz;
         for (const auto& e : approved.events) {
             if (e.channel != c) continue;
-            if (e.kind == "hum" && f0 > 0.0) harmonics.push_back(static_cast<int>(std::lround(e.peakScore / f0)));
+            if (e.kind == "hum" && mainsPath) humHz.push_back(e.peakScore);
+            else if (e.kind == "hum" && f0 > 0.0) harmonics.push_back(static_cast<int>(std::lround(e.peakScore / f0)));
             else if (e.kind == "steady-tone" || e.kind == "hum") lone.push_back(e.peakScore);
-            else ++rep.eventsSkipped; // "steady-tone-masked": reported only
+            else ++rep.eventsSkipped; // "steady-tone-masked", "held-note", "hum-suspected", "loop-line": reported only
         }
-        if (harmonics.empty() && lone.empty()) continue;
+        if (harmonics.empty() && lone.empty() && humHz.empty()) continue;
         std::vector<double> removed(in.frames(), 0.0), part;
         auto res = in.channel(c);
-        const auto st = approved.diagnostics.find("hum_steady_ch" + std::to_string(c));
-        if (!harmonics.empty() && st != approved.diagnostics.end() && st->second > 0.0) {
-            SteadyHum h = findSteadyHum(in.channel(c), in.sampleRate(), f0, cfg.maxHarmonic);
-            for (std::size_t k = h.harmonics.size(); k-- > 0;)
-                if (std::find(harmonics.begin(), harmonics.end(), h.harmonics[k]) == harmonics.end()) { // not approved
-                    h.harmonics.erase(h.harmonics.begin() + static_cast<std::ptrdiff_t>(k));
-                    h.tone.erase(h.tone.begin() + static_cast<std::ptrdiff_t>(k));
-                }
-            part = renderSteadyHum(h, in.frames(), in.sampleRate());
-            for (std::size_t i = 0; i < part.size(); ++i) { removed[i] += part[i]; res[i] -= part[i]; }
+        std::size_t ntones = lone.size();
+        if (!humHz.empty()) {
+            for (const auto& fam : findMainsHum(in.channel(c), in.sampleRate())) {
+                if (fam.verdict != MainsVerdict::Hum) continue;
+                std::vector<int> ok; // the approved ones
+                for (int h : fam.removed())
+                    if (std::any_of(humHz.begin(), humHz.end(), [&](double hz) { return std::fabs(hz - fam.f0 * h) < cfg.harmonicTolHz; })) ok.push_back(h);
+                if (ok.empty()) continue;
+                part = renderMainsHum(fam, in.frames(), in.sampleRate(), &ok);
+                for (std::size_t i = 0; i < part.size(); ++i) { removed[i] += part[i]; res[i] -= part[i]; }
+                ntones += ok.size();
+            }
         } else if (!harmonics.empty()) {
             res = subtractLocked(res, in.sampleRate(), f0, harmonics, cfg, &part);
             for (std::size_t i = 0; i < part.size(); ++i) removed[i] += part[i];
+            ntones += harmonics.size();
         }
         if (!lone.empty()) {
             (void)subtractTones(res, in.sampleRate(), lone, cfg, &part);
             for (std::size_t i = 0; i < part.size(); ++i) removed[i] += part[i];
         }
-        const std::size_t ntones = harmonics.size() + lone.size();
         auto& o = out.channel(c);
         double e = 0.0;
         for (std::size_t i = 0; i < o.size(); ++i) {

@@ -322,17 +322,32 @@ inline void hardClip(Signal& x, double fractionOfPeak) {
 }
 
 // Mains hum family: f0 and harmonics 2..n with 1/k amplitude, total RMS levelDb relative to the signal's RMS.
+// How far the power grid's pitch is off at time t, Hz: a few slow swings, about 0.01 Hz in all. Real mains is never
+// locked to an audio clock (six real power-line recordings sat between 49.965 and 50.034 Hz and wandered, 2026-12-23).
+// Hum that is exact to the sample clock only a computer makes, and it is the same signal as a held synth bass, so since
+// 2026-12-23 Hum Null leaves that alone (engines/hum/MainsHum.h). Test hum wanders, as the real thing does.
+inline double gridWanderHz(double tSec) {
+    const double period[] = {97.0, 41.0, 17.0, 7.0}, dev[] = {0.012, 0.008, 0.004, 0.002}, first[] = {0.3, 1.1, 2.9, 4.2};
+    double d = 0.0;
+    for (int i = 0; i < 4; ++i) d += dev[i] * std::sin(2.0 * kPi * tSec / period[i] + first[i]);
+    return d;
+}
+
 inline void addHum(Signal& x, double f0, double levelDbReSignal, int harmonics = 3) {
     const double target = rmsLinear(x) * std::pow(10.0, levelDbReSignal / 20.0);
     double norm = 0.0;
     for (int k = 1; k <= harmonics; ++k) norm += 0.5 / (k * k);
     const double a = target / std::sqrt(norm);
+    std::vector<double> hum(x.frames());
+    double ph = 0.0; // the fundamental's phase; every harmonic turns k times as far
+    for (std::size_t i = 0; i < hum.size(); ++i) {
+        ph += 2.0 * kPi * (f0 + gridWanderHz(static_cast<double>(i) / x.sampleRate)) / x.sampleRate;
+        double h = 0.0;
+        for (int k = 1; k <= harmonics; ++k) h += a / k * std::sin(k * ph + 0.4 * k);
+        hum[i] = h;
+    }
     for (auto& c : x.ch)
-        for (std::size_t i = 0; i < c.size(); ++i) {
-            double h = 0.0;
-            for (int k = 1; k <= harmonics; ++k) h += a / k * std::sin(2.0 * kPi * f0 * k * static_cast<double>(i) / x.sampleRate + 0.4 * k);
-            c[i] = static_cast<float>(c[i] + h);
-        }
+        for (std::size_t i = 0; i < c.size(); ++i) c[i] = static_cast<float>(c[i] + hum[i]);
 }
 
 // y[n] = x[n] + g x[n - D]: comb notches every 1/D Hz.

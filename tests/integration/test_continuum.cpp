@@ -19,6 +19,9 @@ struct Case {
 };
 
 // Lab mix with clicks everywhere, a steady 50 Hz hum family at -35 dB re music and digital haze only in the second half.
+// The hum is exact to the sample clock and the clip is 10 s long. Since 2026-12-23 Hum Null reports that and leaves it
+// alone: an exact tone is the same signal as a held synth bass, and real mains drift cannot be seen in 10 s at -35 dB
+// (engines/hum/MainsHum.h). Hum that is proven and removed through the chain: continuum_removes_proven_mains_hum below.
 const Case& damagedCase() {
     static const Case c = [] {
         Case k;
@@ -104,7 +107,7 @@ TEST(continuum_analysis_changes_nothing_and_needs_approval) {
     const auto* hm = actionFor(p, "hum");
     const auto* sp = actionFor(p, "spectral");
     CHECK(dc && dc->proposed && dc->actionable >= 10);
-    CHECK(hm && hm->proposed);
+    CHECK(hm && !hm->proposed); // reported, not proposed (see damagedCase)
     CHECK(sp && sp->proposed);
     // nothing approved -> refused, the song is never changed silently
     auto none = continuum::execute(c.damaged, p, continuum::Settings{});
@@ -144,7 +147,7 @@ TEST(continuum_full_restore_improves_and_keeps_dna) {
     const auto* dc = stageFor(*r, "declick");
     const auto* hm = stageFor(*r, "hum");
     CHECK(dc && dc->status.rfind("kept", 0) == 0);
-    CHECK(hm && hm->status.rfind("kept", 0) == 0);
+    CHECK(hm && hm->status.rfind("not proposed", 0) == 0); // see damagedCase
     // the ledger reproduces the restored song exactly
     CHECK(r->ledger->current().channel(0) == r->restored.channel(0));
     // Time-varying strength: the spectral stage is applied with a curve that is zero away from its findings, and where
@@ -196,6 +199,46 @@ TEST(continuum_weights_change_smoothly) {
     CHECK(maxSlope <= bound);
 }
 
+TEST(continuum_removes_proven_mains_hum) {
+    // Hum the engine can prove (30 s, -22 dB re the music, pitch wandering as the grid's does) is proposed, runs through
+    // the chain with the guards on, and is taken out.
+    const auto clean = lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 30, 12);
+    AudioBuffer damaged = clean;
+    const double a = lab::rmsOf(clean) * std::sqrt(2.0) * std::pow(10.0, -22.0 / 20.0);
+    const double period[] = {97.0, 41.0, 17.0, 7.0}, dev[] = {0.012, 0.008, 0.004, 0.002}, first[] = {0.3, 1.1, 2.9, 4.2};
+    std::vector<double> hum(damaged.frames());
+    double ph = 0.0;
+    for (std::size_t i = 0; i < hum.size(); ++i) {
+        double df = 0.0;
+        for (int k = 0; k < 4; ++k) df += dev[k] * std::sin(2 * std::numbers::pi * static_cast<double>(i) / (period[k] * kFs) + first[k]);
+        ph += 2 * std::numbers::pi * (60.0 + df) / kFs;
+        hum[i] = a * (std::sin(ph) + 0.5 * std::sin(2 * ph + 0.3) + 0.35 * std::sin(3 * ph + 1.0));
+    }
+    for (int ch = 0; ch < 2; ++ch)
+        for (std::size_t i = 0; i < hum.size(); ++i) damaged.channel(ch)[i] += hum[i];
+    continuum::Settings s;
+    s.skip = {"declip", "declick", "decrackle", "dethump", "comb", "denoise", "defizz", "spectral", "warble", "stereo", "air"};
+    auto p = continuum::analyze(damaged, s);
+    CHECK(p.has_value());
+    if (!p) return;
+    const auto* hm = actionFor(*p, "hum");
+    CHECK(hm && hm->proposed);
+    CHECK(continuum::approve(*p, "all").has_value());
+    auto r = continuum::execute(damaged, *p, s);
+    CHECK(r.has_value());
+    if (!r) return;
+    const auto* st = stageFor(*r, "hum");
+    double left = 0.0, was = 0.0;
+    for (std::size_t i = 0; i < hum.size(); ++i) {
+        const double d = r->restored.channel(0)[i] - clean.channel(0)[i];
+        left += d * d;
+        was += hum[i] * hum[i];
+    }
+    INFO("hum      %s; hum left %.1f dB", st ? st->status.c_str() : "(no stage)", 10.0 * std::log10(std::max(left, 1e-300) / was));
+    CHECK(st && st->status.rfind("kept", 0) == 0);
+    CHECK(left < 0.1 * was); // 10 dB at the least with the guards on (the engine alone: 20 dB and more, test_mains_hum.cpp)
+}
+
 TEST(continuum_skips_a_stage_that_breaks_the_dna_and_runs_the_rest) {
     const auto& c = damagedCase();
     continuum::Settings s;
@@ -203,6 +246,9 @@ TEST(continuum_skips_a_stage_that_breaks_the_dna_and_runs_the_rest) {
     s.dna.overrides.limits["timbre"] = 1e-6;
     s.dna.overrides.limits["balance"] = 1e-6;
     s.skip = {"decrackle", "dethump", "warble", "stereo", "declip", "denoise", "defizz"};
+    // GLUE BUS runs last, so there is a stage after the rejected spectral one (the hum stage, which used to be the second
+    // judged stage here, no longer runs on this clip: see damagedCase).
+    s.allowGlue = true;
     auto p = continuum::analyze(c.damaged, s);
     CHECK(p.has_value());
     if (!p) return;
