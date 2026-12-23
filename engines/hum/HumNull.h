@@ -23,7 +23,16 @@
 // "steady-tone", or "steady-tone-masked" (report only) when they sit more than 30 dB under the music in their
 // 1/3 octave in the quieter windows.
 //
-// Removal: per 8 s window (hop 4 s, Hann overlap-add) a hum family's fundamental is re-found within +-0.1 Hz (golden
+// v1.4 (repairs, item 8): mains hum is also searched directly. Each of the first three harmonics of 50 and 60 Hz is
+// taken to complex baseband and averaged coherently over up to 24 s at a time, every moment weighted by the inverse of
+// the music power around the line then (the gaps between bass notes count most). A line that stands 14 dB clear of the
+// floor right around it (a fraction of a hertz either side) seeds a family; further harmonics join at 10 dB, or (once
+// two lines prove the family) when the fit at exactly h x f0 finds the line: this is how the fundamental under a bass
+// line or an 808, and light hum under a full mix, are found. Lines that are teeth of one drum-loop comb (the same
+// spacing around each of them) are not hum. A proven family is removed by subtractFamily (below), which follows a hum
+// that is steady, drifts, or drops out and comes back. Lone steady tones keep the older method.
+//
+// Removal of lone tones: per 8 s window (hop 4 s, Hann overlap-add) a hum family's fundamental is re-found within +-0.1 Hz (golden
 // section on the summed magnitudes of its lowest three members) and every member's amplitude and phase are fitted by
 // weighted least squares at exactly h x that frequency; lone tones are fitted at their measured frequency. Only the
 // fitted tones are removed: no notch filter, so music at other frequencies is untouched; music sitting exactly on a
@@ -68,6 +77,18 @@ struct HumConfig {
     double memberSteadiness = 0.9;  // family members without a line of their own need a steadier phase
     double minToneDbfs = -120.0;    // quieter tones (rounding lines of synthetic signals) are reported only
     double maskedBelowDb = -30.0;   // lone steady tones this far under the music in their 1/3 octave: report only
+    double mainsSearchHz = 0.3;     // v1.4 mains test: a fundamental within +-0.3 Hz of 50 / 60 Hz ...
+    double mainsSeedDb = 14.0;      // ... whose 1st, 2nd or 3rd harmonic stands 14 dB clear of the floor right around it
+                                    //     (a fraction of a hertz either side) in the noise-weighted long-term spectrum
+                                    //     (the seed), and
+    double mainsMemberDb = 10.0;    // ... every further line at h x that fundamental that stands 10 dB clear
+    double trackMemberZ2 = 3.0;     // ... or, once two lines prove the family: the fundamental, 2nd or 3rd harmonic
+                                    //     whose fitted amplitude at exactly h x f0 is there at the 95% level (|a|^2 >= 3x
+                                    //     its noise variance) over a quarter of the song (the fundamental under a bass
+                                    //     line or an 808). Also the level a piece of those lines needs to be subtracted.
+    double trackHighMemberZ2 = 8.0; // ... and a higher harmonic whose fitted amplitude is at least 2.8x its standard error
+    double trackMinZ2 = 6.0;        // removal of a line on its own: a piece is subtracted only where its fitted
+                                    //     amplitude is at least 2.4x its own standard error (else nothing is removed)
     double searchHz = 0.1;          // removal: per-window fundamental search range
     double fitSec = 8.0;            // amplitude/phase fit window (hop 1/2, Hann overlap-add)
 };
@@ -88,6 +109,7 @@ struct Tone {
 struct HumAnalysis {
     std::vector<Tone> tones;
     double familyF0 = 0.0; // 0 when no hum family
+    bool familyLocked = false; // true: proven by the coherent mains test (f0 exact enough to fit every line at h x f0)
     std::size_t fftSize = 0; // analysis window actually used
 };
 HumAnalysis analyzeHum(const std::vector<double>& x, double sampleRate, const HumConfig& cfg);
@@ -104,6 +126,18 @@ bool steadyCombNeighbour(const std::vector<double>& x, double sampleRate, double
 // With search = false the frequency is held at exactly h x f1 (lone steady tones, measured to ~0.01 Hz).
 std::vector<double> subtractLocked(const std::vector<double>& x, double sampleRate, double f1, const std::vector<int>& harmonics,
                                    const HumConfig& cfg, std::vector<double>* removed = nullptr, bool search = true);
+// v1.4: mains hum lines. Each line (at its own frequency, re-measured within +-searchHz) is taken to baseband and its
+// complex amplitude fitted over time by noise-weighted least squares: one value where the hum is steady, a slowly
+// moving one where it drifts, separate pieces where it steps (drops out, comes back), nothing where it is not
+// significant. The fitted lines are subtracted.
+// refine = true re-measures each line's frequency within +-searchHz first (for frequencies known only to ~0.01 Hz).
+std::vector<double> subtractTracked(const std::vector<double>& x, double sampleRate, const std::vector<double>& freqsHz, const HumConfig& cfg,
+                                    std::vector<double>* removed = nullptr, bool refine = true);
+// A hum family proven by the coherent mains test: lines at exactly h x f0, fitted like subtractTracked after the
+// family's common phase wander (mains frequency creeping by a few hundredths of a hertz turns harmonic h by h x that
+// wander) has been measured on its clearest lines and taken out of every line.
+std::vector<double> subtractFamily(const std::vector<double>& x, double sampleRate, double f0, const std::vector<int>& harmonics, const HumConfig& cfg,
+                                   std::vector<double>* removed = nullptr);
 // Lone tones: each one fitted and subtracted on its own at its measured frequency.
 std::vector<double> subtractTones(const std::vector<double>& x, double sampleRate, const std::vector<double>& freqsHz, const HumConfig& cfg,
                                   std::vector<double>* removed = nullptr);

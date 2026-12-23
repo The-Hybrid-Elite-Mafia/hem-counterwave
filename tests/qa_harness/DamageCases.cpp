@@ -98,6 +98,47 @@ void addRinging(Signal& x, double hz, double peakDb) {
     }
 }
 
+// ---- an 808: long sub-bass notes tuned right around the mains fundamental (A1 55, A#1 58.27, B1 61.74, C2 65.41 Hz) ----
+// Each note drops in pitch over its first 30 ms, rings for 2 or 4 beats and is driven a little (2nd and 3rd harmonics
+// near 120 and 180 Hz). Centred, as loud as the rest of the mix together. Added to the CLEAN song: it is music.
+void add808(Signal& x, std::uint64_t seed) {
+    const double fs = x.sampleRate, beat = 60.0 / 132.0;
+    const double notes[] = {58.27, 61.74, 55.0, 65.41, 61.74, 58.27};
+    Rng rng(seed ^ 0x808u);
+    std::vector<double> s(x.frames(), 0.0);
+    int k = 0;
+    for (double t = 0.0; t < x.seconds();) {
+        const double len = beat * (rng.uniform() < 0.5 ? 2.0 : 4.0), f = notes[k++ % 6];
+        const std::size_t t0 = gen::framesFor(fs, t), n = gen::framesFor(fs, 0.92 * len);
+        double ph = 0.0;
+        for (std::size_t i = 0; i < n && t0 + i < s.size(); ++i) {
+            const double ti = static_cast<double>(i) / fs;
+            ph += 2.0 * kPi * f * (1.0 + 0.6 * std::exp(-ti / 0.03)) / fs;
+            const double env = std::min({1.0, ti / 0.004, static_cast<double>(n - i) / (0.02 * fs)}) * std::exp(-ti / 1.6);
+            s[t0 + i] += std::tanh(1.4 * env * (std::sin(ph) + 0.18 * std::sin(2.0 * ph)));
+        }
+        t += len;
+    }
+    double e = 0.0;
+    for (double v : s) e += v * v;
+    const double g = gen::rmsLinear(x) / std::sqrt(std::max(e / static_cast<double>(s.size()), 1e-300));
+    for (auto& c : x.ch)
+        for (std::size_t i = 0; i < c.size(); ++i) c[i] = static_cast<float>(c[i] + g * s[i]);
+}
+
+// ---- hum that is there, drops out (8.5 - 15.2 s) and comes back 3 dB quieter; 30 ms fades ----
+void addHumWithDropout(Signal& x, double f0, double levelDbReSignal) {
+    Signal y = x;
+    gen::addHum(y, f0, levelDbReSignal, 3);
+    const double fs = x.sampleRate, fade = 0.03;
+    for (int c = 0; c < x.channels(); ++c)
+        for (std::size_t i = 0; i < x.frames(); ++i) {
+            const double t = static_cast<double>(i) / fs;
+            const double g = t < 8.5 ? 1.0 : t < 8.5 + fade ? 1.0 - (t - 8.5) / fade : t < 15.2 ? 0.0 : t < 15.2 + fade ? 0.708 * (t - 15.2) / fade : 0.708;
+            x[c][i] = static_cast<float>(x[c][i] + g * (static_cast<double>(y[c][i]) - x[c][i]));
+        }
+}
+
 const char* kLevels[3] = {"light", "medium", "heavy"};
 } // namespace
 
@@ -238,6 +279,14 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
                          }});
     row("10 Hum Null", "hum", "full mix", mix(30, seed), {"60 Hz hum at -25 dB", "60 Hz hum at -15 dB", "60 Hz hum at -5 dB"},
         [](Signal& x, int l) { gen::addHum(x, 60.0, -25.0 + 10.0 * l, 3); });
+    // added with the repairs (list item 8): the same hum under an 808 tuned around 60 Hz, and hum that drops out and
+    // comes back. Same pass marks as every other row.
+    row("10 Hum Null", "hum", "full mix + 808", [=] { Material m = mix(30, seed)(); add808(m.clean, seed); return m; },
+        {"60 Hz hum at -25 dB under an 808", "60 Hz hum at -15 dB under an 808", "60 Hz hum at -5 dB under an 808"},
+        [](Signal& x, int l) { gen::addHum(x, 60.0, -25.0 + 10.0 * l, 3); });
+    row("10 Hum Null", "hum", "mix, hum drops out", mix(30, seed),
+        {"60 Hz hum at -25 dB, drops out and comes back", "60 Hz hum at -15 dB, drops out and comes back", "60 Hz hum at -5 dB, drops out and comes back"},
+        [](Signal& x, int l) { addHumWithDropout(x, 60.0, -25.0 + 10.0 * l); });
     {
         const char* nm[] = {"bass out of phase", "right side 0.5 ms late", "right side upside down"};
         row("11/21 Phase Architect", "stereo", "full mix", mix(10, seed), {nm[0], nm[1], nm[2]}, [](Signal& x, int l) {

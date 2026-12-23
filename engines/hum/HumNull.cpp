@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <numbers>
 
 namespace cw::hum {
@@ -100,6 +101,7 @@ struct Baseband {
     std::vector<std::complex<double>> z;
     double rate = 0.0;
     double boxHz = 0.0;
+    std::size_t L = 0, D = 0; // boxcar length and decimation: z[m] is centred on input sample m * D + (L - 1)
 };
 
 Baseband toBaseband(const std::vector<double>& x, double sr, double f) {
@@ -109,6 +111,8 @@ Baseband toBaseband(const std::vector<double>& x, double sr, double f) {
     if (x.size() < 2 * L + D) return b;
     b.rate = sr / static_cast<double>(D);
     b.boxHz = sr / static_cast<double>(L);
+    b.L = L;
+    b.D = D;
     const double om = 2.0 * std::numbers::pi * f / sr;
     const std::complex<double> rot = std::polar(1.0, -om);
     std::complex<double> ph = 1.0;
@@ -177,7 +181,19 @@ struct Tooth {
 };
 } // namespace
 
+namespace {
+std::vector<double> combSpacings(const std::vector<double>& x, double sr, double f, const HumConfig& cfg, double standDb, double* tolHz = nullptr);
+}
+
 bool steadyCombNeighbour(const std::vector<double>& x, double sr, double f, const HumConfig& cfg, double standDb) {
+    return !combSpacings(x, sr, f, cfg, standDb).empty();
+}
+
+namespace {
+// The spacings (Hz) of the evenly spaced steady teeth found around f; empty when f is not on a comb.
+std::vector<double> combSpacings(const std::vector<double>& x, double sr, double f, const HumConfig& cfg, double standDb, double* tolHz) {
+    std::vector<double> out;
+    if (tolHz) *tolHz = 0.0;
     // A repeating part (a looped kick, an 808 on every beat, a pasted bar) is periodic, so its energy sits on a comb of
     // teeth every 1/period Hz, and every tooth keeps a steady phase just like hum does. What sets hum apart is that it
     // is one line: it has no evenly spaced steady teeth of about its own level around it. Hum that sits ON a comb
@@ -185,9 +201,9 @@ bool steadyCombNeighbour(const std::vector<double>& x, double sr, double f, cons
     // The neighbourhood +-isolationHz is probed every half resolution bin (on a 100 Hz baseband copy, so the probes
     // are cheap); steady local maxima outside the line's own main lobe are the teeth.
     const double sec = probeSeconds(x.size(), sr, cfg);
-    if (!(sec > 0.0)) return false;
+    if (!(sec > 0.0)) return out;
     const Baseband b = toBaseband(x, sr, f);
-    if (b.z.empty()) return false;
+    if (b.z.empty()) return out;
     const Probe self = probeBaseband(b, 0.0, sec, cfg);
     const double step = 0.5 / sec, lobe = 2.5 / sec;
     const auto K = static_cast<int>(std::floor(cfg.isolationHz / step));
@@ -214,15 +230,580 @@ bool steadyCombNeighbour(const std::vector<double>& x, double sr, double f, cons
     }
     // a comb: teeth at -s and +s (f inside the comb), or at s and 2s on one side (f the comb's first or last tooth)
     const double tol = 1.5 * step;
+    if (tolHz) *tolHz = tol;
     for (const auto& u : upper)
         for (const auto& l : lower)
-            if (std::fabs(u.offsetHz + l.offsetHz) <= tol) return true;
+            if (std::fabs(u.offsetHz + l.offsetHz) <= tol) out.push_back(0.5 * (u.offsetHz - l.offsetHz));
     for (const auto* side : {&lower, &upper})
         for (const auto& a : *side)
             for (const auto& c : *side)
-                if (std::fabs(c.offsetHz - 2.0 * a.offsetHz) <= tol) return true;
-    return false;
+                if (std::fabs(c.offsetHz - 2.0 * a.offsetHz) <= tol) out.push_back(std::fabs(a.offsetHz));
+    return out;
 }
+} // namespace
+
+
+// ---------------------------------------------------------------- v1.4: coherent, noise-weighted mains-hum model
+//
+// Method (harmonic sinusoidal model, as in the power-line interference and audio restoration literature): mains hum is
+// a set of lines at exact multiples of one fundamental that hold their amplitude and phase for many seconds; music near
+// those frequencies comes and goes with the notes. So each line is taken to complex baseband and averaged COHERENTLY
+// over a long time, with every moment weighted by the inverse of the music power around the line at that moment (the
+// gaps between bass notes count most, the note attacks least: weighted least squares). Detection asks whether the line
+// stands clear of the floor right around it (a fraction of a hertz either side, not the bass note two hertz away) in
+// that weighted long-term spectrum, and whether at least two such lines share one fundamental near 50 or 60 Hz without
+// being teeth of one drum-loop comb. Removal fits the complex amplitude of all the family's lines over time together:
+// one value where the hum is steady, a slowly moving one where it drifts (kernel width chosen by cross-validation), one
+// shared phase wander where the mains frequency creeps, separate pieces where the hum steps (drops out, comes back; the
+// same moments for every line), and nothing where it is not significant. Each fitted value is shrunk by its own
+// uncertainty before it is subtracted.
+namespace {
+
+// 1 / (music power around the line), from a 0.25 s running mean of |z - a|^2. Capped at 10x the typical weight so a
+// short very quiet stretch cannot outvote the rest; digital silence (-70 dB under the typical power) carries no
+// information about the hum and gets weight 0.
+std::vector<double> lineWeights(const std::vector<std::complex<double>>& z, const std::vector<std::complex<double>>* a) {
+    const std::size_t n = z.size(), H = 12;
+    std::vector<double> cs(n + 1, 0.0), p(n), w(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) cs[i + 1] = cs[i] + std::norm(a ? z[i] - (*a)[i] : z[i]);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t lo = i > H ? i - H : 0, hi = std::min(n, i + H + 1);
+        p[i] = (cs[hi] - cs[lo]) / static_cast<double>(hi - lo);
+    }
+    const double med = percentile(p, 0.5);
+    if (!(med > 0.0)) return w;
+    for (std::size_t i = 0; i < n; ++i) w[i] = p[i] < 1e-7 * med ? 0.0 : med / (p[i] + 0.1 * med);
+    return w;
+}
+
+struct LineStat {
+    double offsetHz = 0.0;      // of the strongest cell inside the search range
+    double prominenceDb = -300.0; // that cell over the mean level of the cells just outside its main lobe
+    double amplitude = 0.0;     // of the line (peak, in input units)
+};
+
+// The weighted long-term spectrum of the baseband around offset `centre` (+-searchHz). Segments of at most 24 s (so a
+// mains frequency that creeps by a few hundredths of a hertz over a song still adds up), Hann x weights, 4x zero
+// padding, segment powers averaged with each segment weighted by the inverse of its own neighbourhood level.
+LineStat lineStat(const Baseband& b, const std::vector<double>& w, double centre, double searchHz) {
+    LineStat st;
+    const std::size_t n = b.z.size();
+    const auto maxSeg = static_cast<std::size_t>(24.0 * b.rate);
+    const std::size_t Ns = std::min(n, maxSeg);
+    if (Ns < static_cast<std::size_t>(4.0 * b.rate)) return st;
+    std::size_t nfft = 4;
+    while (nfft < 4 * Ns) nfft *= 2;
+    const double cellHz = b.rate / static_cast<double>(nfft);
+    const auto hann = stft::hannPeriodic(Ns);
+    const stft::FftPlan plan(nfft);
+    const auto span = static_cast<std::ptrdiff_t>(std::ceil((searchHz + 3.0) / cellHz));
+    const auto c0 = static_cast<std::ptrdiff_t>(std::llround(centre / cellHz));
+    const std::size_t M = static_cast<std::size_t>(2 * span + 1);
+    std::vector<double> acc(M, 0.0), seg(M), tmp;
+    double csum = 0.0;
+    std::vector<std::complex<double>> buf(nfft);
+    const std::size_t hop = std::max<std::size_t>(1, Ns / 2);
+    for (std::size_t s = 0;; s += hop) {
+        if (s + Ns > n) s = n - Ns;
+        double norm = 0.0;
+        for (std::size_t i = 0; i < Ns; ++i) {
+            const double g = hann[i] * w[s + i];
+            buf[i] = g * b.z[s + i];
+            norm += g;
+        }
+        std::fill(buf.begin() + static_cast<std::ptrdiff_t>(Ns), buf.end(), std::complex<double>(0.0));
+        if (norm > 0.0) {
+            plan.forward(buf);
+            for (std::size_t j = 0; j < M; ++j) {
+                const auto k = ((c0 - span + static_cast<std::ptrdiff_t>(j)) % static_cast<std::ptrdiff_t>(nfft) + static_cast<std::ptrdiff_t>(nfft)) % static_cast<std::ptrdiff_t>(nfft);
+                seg[j] = std::norm(buf[static_cast<std::size_t>(k)]) / (norm * norm);
+            }
+            tmp = seg;
+            const double level = percentile(tmp, 0.5);
+            if (level > 0.0) {
+                for (std::size_t j = 0; j < M; ++j) acc[j] += seg[j] / level;
+                csum += 1.0 / level;
+            }
+        }
+        if (s + Ns >= n) break;
+    }
+    if (!(csum > 0.0)) return st;
+    for (auto& v : acc) v /= csum;
+    const auto sr = static_cast<std::ptrdiff_t>(std::floor(searchHz / cellHz));
+    std::ptrdiff_t best = span;
+    for (std::ptrdiff_t j = span - sr; j <= span + sr; ++j)
+        if (acc[static_cast<std::size_t>(j)] > acc[static_cast<std::size_t>(best)]) best = j;
+    // the floor right around the line: the cells just outside its own main lobe (0.15 - 0.75 Hz away for a 24 s
+    // segment). A bass note two hertz away is not part of it; what that note's starts and stops throw onto the line is.
+    const double T = static_cast<double>(Ns) / b.rate, loHz = 3.6 / T, hiHz = loHz + std::max(0.6, 8.0 / T);
+    const auto g0 = static_cast<std::ptrdiff_t>(std::ceil(loHz / cellHz)), g1 = static_cast<std::ptrdiff_t>(std::floor(hiHz / cellHz));
+    std::vector<double> ctrl;
+    for (std::ptrdiff_t j = 0; j < static_cast<std::ptrdiff_t>(M); ++j) {
+        const std::ptrdiff_t d = std::abs(j - best);
+        if (d >= g0 && d <= g1) ctrl.push_back(acc[static_cast<std::size_t>(j)]);
+    }
+    if (ctrl.size() < 16) return st;
+    const double ref = percentile(ctrl, 0.5) / std::numbers::ln2; // the mean of an exponential, from its median
+    // parabolic peak on the log power
+    double dd = 0.0;
+    if (best > 0 && best + 1 < static_cast<std::ptrdiff_t>(M)) {
+        const double a = std::log(acc[static_cast<std::size_t>(best - 1)] + 1e-300), c = std::log(acc[static_cast<std::size_t>(best)] + 1e-300),
+                     e = std::log(acc[static_cast<std::size_t>(best + 1)] + 1e-300);
+        const double den = a - 2.0 * c + e;
+        if (den < 0.0) dd = std::clamp(0.5 * (a - e) / den, -0.5, 0.5);
+    }
+    st.offsetHz = (static_cast<double>(c0 - span + best) + dd) * cellHz;
+    st.prominenceDb = 10.0 * std::log10(std::max(acc[static_cast<std::size_t>(best)], 1e-300) / std::max(ref, 1e-300));
+    const double u = std::numbers::pi * st.offsetHz / b.boxHz;
+    const double droop = std::fabs(u) > 1e-12 ? std::pow(std::sin(u) / u, 2.0) : 1.0;
+    st.amplitude = 2.0 * std::sqrt(acc[static_cast<std::size_t>(best)]) / std::max(droop, 1e-6);
+    return st;
+}
+
+// The noise that decides how well a long average knows a line is the noise right AT the line (within a fraction of a
+// hertz), not the bass note two hertz away. Measured on 2 s Hann-weighted means (1 s apart) of z - fitted: differences
+// of means 2 s apart (no overlap; robust to steps and slow drift), as the variance one input sample of weight 1 would
+// need to have: var(weighted mean over a set) = kappa / sum(weights). 0 when the piece is too short to tell.
+double narrowbandKappa(const std::vector<std::complex<double>>& z, const std::vector<std::complex<double>>* fitted, const std::vector<double>& w,
+                       double rate) {
+    const auto Wn = static_cast<std::size_t>(std::lround(2.0 * rate)), H = Wn / 2;
+    if (Wn < 8 || z.size() < 6 * H) return 0.0;
+    const auto hann = stft::hannPeriodic(Wn);
+    std::vector<std::complex<double>> U;
+    std::vector<double> R;
+    for (std::size_t s = 0; s + Wn <= z.size(); s += H) {
+        std::complex<double> num = 0.0;
+        double S = 0.0, S2 = 0.0;
+        for (std::size_t i = 0; i < Wn; ++i) {
+            const double g = hann[i] * w[s + i];
+            num += g * (fitted ? z[s + i] - (*fitted)[s + i] : z[s + i]);
+            S += g;
+            S2 += hann[i] * g;
+        }
+        U.push_back(S > 0.0 ? num / S : std::complex<double>(0.0));
+        R.push_back(S > 0.0 ? S2 / (S * S) : 0.0);
+    }
+    std::vector<double> ratio;
+    for (std::size_t j = 0; j + 2 < U.size(); ++j)
+        if (R[j] > 0.0 && R[j + 2] > 0.0) ratio.push_back(std::norm(U[j + 2] - U[j]) / (R[j] + R[j + 2]));
+    if (ratio.size() < 4) return 0.0;
+    return percentile(ratio, 0.5) / std::numbers::ln2;
+}
+
+// The complex half-amplitude over time (per baseband sample) of each line of a set that changes TOGETHER (the
+// harmonics of one hum: when it drops out or comes back, all of them do), 0 where a line is not there. One line on its
+// own is a set of one. keptShare (optional): per line, the share of the song where a significant line was fitted.
+std::vector<std::vector<std::complex<double>>> trackLines(const std::vector<const Baseband*>& bs, const std::vector<double>& zMin,
+                                                          std::vector<double>* keptShare = nullptr, std::vector<double>* bestZ2 = nullptr) {
+    const std::size_t nl = bs.size(), n = nl ? bs[0]->z.size() : 0;
+    std::vector<std::vector<std::complex<double>>> a(nl, std::vector<std::complex<double>>(n, 0.0));
+    if (keptShare) keptShare->assign(nl, 0.0);
+    if (bestZ2) bestZ2->assign(nl, 0.0);
+    constexpr std::size_t B = 25; // 0.25 s blocks
+    const std::size_t nb = n / B;
+    if (nb < 8 || zMin.size() != nl) return a;
+    for (const auto* b : bs)
+        if (b->z.size() != n) return a;
+    const std::size_t Lw = 16; // 4 s either side
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<std::vector<double>> w(nl), W(nl, std::vector<double>(nb, 0.0));
+        std::vector<std::vector<std::complex<double>>> Z(nl, std::vector<std::complex<double>>(nb, 0.0));
+        std::vector<double> kappa(nl, 0.0), joint(nb + 1, 0.0);
+        std::vector<unsigned char> live(nl, 0);
+        for (std::size_t l = 0; l < nl; ++l) {
+            const auto& z = bs[l]->z;
+            w[l] = lineWeights(z, pass ? &a[l] : nullptr);
+            for (std::size_t k = 0; k < nb; ++k) {
+                std::complex<double> s = 0.0;
+                for (std::size_t i = k * B; i < (k + 1) * B; ++i) { s += w[l][i] * z[i]; W[l][k] += w[l][i]; }
+                Z[l][k] = W[l][k] > 0.0 ? s / W[l][k] : std::complex<double>(0.0);
+            }
+            kappa[l] = narrowbandKappa(z, pass ? &a[l] : nullptr, w[l], bs[l]->rate);
+            if (!(kappa[l] > 0.0)) { // a short piece: the plain block-to-block scatter
+                std::vector<double> ratio;
+                for (std::size_t k = 0; k + 2 < nb; ++k)
+                    if (W[l][k] > 0.0 && W[l][k + 2] > 0.0) ratio.push_back(std::norm(Z[l][k + 2] - Z[l][k]) / (1.0 / W[l][k] + 1.0 / W[l][k + 2]));
+                if (ratio.size() < 4) continue;
+                kappa[l] = percentile(ratio, 0.5) / std::numbers::ln2;
+            }
+            if (!(kappa[l] > 0.0)) continue;
+            live[l] = 1;
+            // step statistic: the means of the 4 s before and after t differ by more than their noise
+            auto side = [&](std::size_t lo, std::size_t hi, std::complex<double>& m, double& S, std::size_t& cnt) {
+                m = 0.0;
+                S = 0.0;
+                cnt = 0;
+                for (std::size_t k = lo; k < hi; ++k)
+                    if (W[l][k] > 0.0) { m += W[l][k] * Z[l][k]; S += W[l][k]; ++cnt; }
+                if (S > 0.0) m /= S;
+            };
+            for (std::size_t t = 6; t + 6 <= nb; ++t) {
+                std::complex<double> mL, mR;
+                double SL, SR;
+                std::size_t cL, cR;
+                side(t > Lw ? t - Lw : 0, t, mL, SL, cL);
+                side(t, std::min(nb, t + Lw), mR, SR, cR);
+                if (cL >= 6 && cR >= 6) joint[t] += std::norm(mL - mR) / (kappa[l] * (1.0 / SL + 1.0 / SR));
+            }
+        }
+        const auto nLive = static_cast<std::size_t>(std::count(live.begin(), live.end(), static_cast<unsigned char>(1)));
+        if (nLive == 0) return std::vector<std::vector<std::complex<double>>>(nl, std::vector<std::complex<double>>(n, 0.0));
+        // pieces: gaps (digital silence) and steps split the song, for every line of the set at the same moments
+        const double stepMin = 30.0 + 3.0 * static_cast<double>(nLive - 1); // each further line adds 1 on average when nothing steps
+        std::vector<std::size_t> cuts{0};
+        for (std::size_t t = 6; t + 6 <= nb; ++t) {
+            if (joint[t] < stepMin) continue;
+            bool top = true;
+            for (std::size_t u = t > Lw ? t - Lw : 0; u <= std::min(nb, t + Lw) && top; ++u) top = joint[u] <= joint[t];
+            // a step peaks sharply; a steady drift (a small frequency offset) gives the same value everywhere
+            const double far = std::max(t >= Lw + 6 ? joint[t - Lw] : 0.0, t + Lw + 6 <= nb ? joint[t + Lw] : 0.0);
+            if (top && joint[t] >= 3.0 * far && t > cuts.back() + 4) cuts.push_back(t);
+        }
+        for (std::size_t k = 1; k < nb; ++k) { // a gap edge is a boundary too
+            bool gapEdge = false;
+            for (std::size_t l = 0; l < nl && !gapEdge; ++l) gapEdge = live[l] && (W[l][k] > 0.0) != (W[l][k - 1] > 0.0);
+            if (gapEdge && std::find(cuts.begin(), cuts.end(), k) == cuts.end()) cuts.push_back(k);
+        }
+        std::sort(cuts.begin(), cuts.end());
+        cuts.push_back(nb);
+        std::vector<std::vector<std::complex<double>>> est(nl, std::vector<std::complex<double>>(nb, 0.0));
+        std::vector<std::vector<unsigned char>> keep(nl, std::vector<unsigned char>(nb, 0));
+        for (std::size_t l = 0; l < nl; ++l) {
+            if (!live[l]) continue;
+            for (std::size_t c = 0; c + 1 < cuts.size(); ++c) {
+                const std::size_t b0 = cuts[c], b1 = cuts[c + 1], len = b1 - b0;
+                if (len == 0) continue;
+                // kernel estimate at block k with the blocks within +-excl left out (for the cross-validation) or not
+                auto kernel = [&](std::size_t k, double sigma, std::size_t excl, bool leaveOut, double& var) {
+                    std::complex<double> s = 0.0;
+                    double S = 0.0, S2 = 0.0;
+                    for (std::size_t j = b0; j < b1; ++j) {
+                        if (leaveOut && (j > k ? j - k : k - j) <= excl) continue;
+                        const double d = static_cast<double>(j) - static_cast<double>(k);
+                        const double g = (sigma > 0.0 ? std::exp(-0.5 * d * d / (sigma * sigma)) : 1.0) * W[l][j];
+                        s += g * Z[l][j];
+                        S += g;
+                        S2 += g * g / std::max(W[l][j], 1e-300);
+                    }
+                    var = S > 0.0 ? kappa[l] * S2 / (S * S) : 0.0;
+                    return S > 0.0 ? s / S : std::complex<double>(0.0);
+                };
+                double sigma = 0.0; // 0 = one value for the whole piece
+                if (len >= 24) {
+                    const double cand[] = {0.0, 48.0, 20.0, 8.0};
+                    double cv[4], bestCv = 1e300;
+                    for (int q = 0; q < 4; ++q) {
+                        cv[q] = 0.0;
+                        for (std::size_t k = b0; k < b1; ++k) {
+                            if (!(W[l][k] > 0.0)) continue;
+                            double var;
+                            cv[q] += W[l][k] * std::norm(Z[l][k] - kernel(k, cand[q], 4, true, var));
+                        }
+                        bestCv = std::min(bestCv, cv[q]);
+                    }
+                    for (int q = 0; q < 4; ++q)
+                        if (cv[q] <= 1.02 * bestCv) { sigma = cand[q]; break; }
+                }
+                std::vector<double> z2;
+                for (std::size_t k = b0; k < b1; ++k) {
+                    double var = 0.0;
+                    est[l][k] = kernel(k, sigma, 0, false, var);
+                    if (!(var > 0.0)) continue;
+                    const double zz = std::norm(est[l][k]) / var;
+                    z2.push_back(zz);
+                    // the fitted value is the line plus what the music left in the average: shrink it by the share of
+                    // its power that is expected to be the line (the Wiener / James-Stein gain 1 - 1/z2, never negative)
+                    est[l][k] *= zz > 1.0 ? 1.0 - 1.0 / zz : 0.0;
+                }
+                const double pieceZ2 = z2.empty() ? 0.0 : percentile(z2, 0.5);
+                const bool there = pieceZ2 >= zMin[l] && pieceZ2 > 0.0;
+                if (bestZ2 && pass == 1 && len >= 8) (*bestZ2)[l] = std::max((*bestZ2)[l], pieceZ2);
+                for (std::size_t k = b0; k < b1; ++k) keep[l][k] = there ? 1 : 0;
+            }
+            if (keptShare) (*keptShare)[l] = static_cast<double>(std::count(keep[l].begin(), keep[l].end(), static_cast<unsigned char>(1))) / static_cast<double>(nb);
+        }
+        // piece boundaries are moved to the baseband sample where the two sides fit best (all lines together, each
+        // in units of its own noise)
+        std::vector<std::size_t> edge; // boundary in baseband samples for cuts[1..]
+        for (std::size_t c = 1; c + 1 < cuts.size(); ++c) {
+            const std::size_t t = cuts[c];
+            const std::size_t lo = (t > 4 ? t - 4 : 0) * B, hi = std::min(n, (t + 4) * B);
+            std::vector<double> cost(hi - lo + 1, 0.0); // cost[q]: boundary at lo + q
+            for (std::size_t l = 0; l < nl; ++l) {
+                if (!live[l]) continue;
+                const std::complex<double> aL = keep[l][t - 1] ? est[l][t - 1] : 0.0, aR = keep[l][t] ? est[l][t] : 0.0;
+                const auto& z = bs[l]->z;
+                double right = 0.0, left = 0.0;
+                for (std::size_t i = lo; i < hi; ++i) right += w[l][i] * std::norm(z[i] - aR);
+                cost[0] += right / kappa[l];
+                for (std::size_t i = lo; i < hi; ++i) {
+                    left += w[l][i] * std::norm(z[i] - aL);
+                    right -= w[l][i] * std::norm(z[i] - aR);
+                    cost[i - lo + 1] += (left + right) / kappa[l];
+                }
+            }
+            edge.push_back(lo + static_cast<std::size_t>(std::min_element(cost.begin(), cost.end()) - cost.begin()));
+        }
+        // per-sample amplitude: linear between block centres inside a piece, held at its ends
+        for (std::size_t l = 0; l < nl; ++l) {
+            std::size_t c = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                while (c < edge.size() && i >= edge[c]) ++c;
+                const std::size_t b0 = cuts[c], b1 = cuts[c + 1];
+                if (b1 == b0 || !keep[l][b0]) { a[l][i] = 0.0; continue; }
+                const double v = (static_cast<double>(i) - 0.5 * static_cast<double>(B - 1)) / static_cast<double>(B);
+                const double vc = std::clamp(v, static_cast<double>(b0), static_cast<double>(b1 - 1));
+                const auto k0 = static_cast<std::size_t>(vc);
+                const std::size_t k1 = std::min(b1 - 1, k0 + 1);
+                const double fr = vc - static_cast<double>(k0);
+                a[l][i] = (1.0 - fr) * est[l][k0] + fr * est[l][k1];
+            }
+        }
+    }
+    return a;
+}
+
+std::vector<std::complex<double>> trackLine(const Baseband& b, double zMin, double* keptShare = nullptr) {
+    std::vector<double> share;
+    auto a = trackLines({&b}, {zMin}, &share);
+    if (keptShare) *keptShare = share.empty() ? 0.0 : share[0];
+    return std::move(a[0]);
+}
+
+struct MainsMember {
+    int harmonic = 0;
+    double freqHz = 0.0;
+    double prominenceDb = 0.0;
+    double amplitude = 0.0;
+};
+struct MainsFamily {
+    double f0 = 0.0;
+    std::vector<MainsMember> members;
+};
+
+MainsFamily findMainsFamily(const std::vector<double>& x, double sr, const HumConfig& cfg) {
+    MainsFamily bestFam;
+    double bestScore = 0.0;
+    if (static_cast<double>(x.size()) < 6.0 * sr) return bestFam;
+    struct Seed {
+        double f0, prom;
+    };
+    std::vector<Seed> seeds;
+    for (const double mains : {50.0, 60.0})
+        for (int h = 1; h <= 3; ++h) {
+            if (h * mains > 0.45 * sr) continue;
+            const Baseband b = toBaseband(x, sr, h * mains);
+            if (b.z.empty()) continue;
+            const auto w = lineWeights(b.z, nullptr);
+            const LineStat st = lineStat(b, w, 0.0, cfg.mainsSearchHz * h);
+            if (st.prominenceDb >= cfg.mainsSeedDb) seeds.push_back({(h * mains + st.offsetHz) / h, st.prominenceDb});
+        }
+    std::sort(seeds.begin(), seeds.end(), [](const Seed& a, const Seed& c) { return a.prom > c.prom; });
+    std::vector<double> tried;
+    for (const auto& sd : seeds) {
+        bool dup = false;
+        for (double f : tried) dup |= std::fabs(f - sd.f0) < 0.01;
+        if (dup || tried.size() >= 3) continue;
+        tried.push_back(sd.f0);
+        MainsFamily fam;
+        double score = 0.0, num = 0.0, den = 0.0;
+        std::vector<int> weak;
+        struct Cand {
+            int h;
+            LineStat st;
+            std::vector<double> comb; // spacings of evenly spaced steady teeth of about its own level around it
+            double tol;
+        };
+        std::vector<Cand> cands;
+        for (int h = 1; h <= cfg.maxHarmonic; ++h) {
+            const double fh = h * sd.f0;
+            if (fh > std::min(cfg.maxHz, 0.45 * sr)) break;
+            const Baseband b = toBaseband(x, sr, fh);
+            if (b.z.empty()) continue;
+            const auto w = lineWeights(b.z, nullptr);
+            const LineStat st = lineStat(b, w, 0.0, std::max(0.03, 0.01 * h));
+            if (st.prominenceDb < cfg.mainsMemberDb) { weak.push_back(h); continue; }
+            Cand c{h, st, {}, 0.0};
+            c.comb = combSpacings(x, sr, fh + st.offsetHz, cfg, cfg.memberCombStandDb, &c.tol);
+            cands.push_back(std::move(c));
+        }
+        // A repeating part (a kick on every beat at 120 BPM) puts a comb of steady teeth on 60 / 120 / 180 Hz: every one
+        // of those lines then has teeth of about its own level at the SAME spacing either side of it. That is a loop,
+        // not hum. Two lines with teeth at different spacings (the notes A#1 and B1 sit either side of 60 Hz, their
+        // octaves twice as far either side of 120 Hz) are not on one comb.
+        std::size_t clear = 0;
+        for (std::size_t i = 0; i < cands.size(); ++i) {
+            bool lattice = false;
+            for (std::size_t j = 0; j < cands.size() && !lattice; ++j) {
+                if (j == i) continue;
+                for (double di : cands[i].comb)
+                    for (double dj : cands[j].comb) lattice |= std::fabs(di - dj) <= std::max(cands[i].tol, cands[j].tol);
+            }
+            if (lattice) continue;
+            const auto& c = cands[i];
+            const double fh = c.h * sd.f0;
+            fam.members.push_back({c.h, fh + c.st.offsetHz, c.st.prominenceDb, c.st.amplitude});
+            clear += c.comb.empty() ? 1 : 0;
+            score += c.st.prominenceDb;
+            const double snr = std::pow(10.0, c.st.prominenceDb / 10.0); // a line's frequency error falls with its SNR
+            num += c.h * (fh + c.st.offsetHz) * snr;
+            den += static_cast<double>(c.h) * c.h * snr;
+        }
+        bool low = false; // mains hum always shows its fundamental or its 2nd / 3rd harmonic
+        for (const auto& m : fam.members) low |= m.harmonic <= 3;
+        // proof: two lines that stand clear of the floor right around them on one fundamental, at least one of them with
+        // no comb around it at all
+        if (fam.members.size() < 2 || clear < 1 || !low || score <= bestScore) continue;
+        fam.f0 = num / den;
+        for (auto& m : fam.members) m.freqHz = m.harmonic * fam.f0; // mains harmonics are locked to their fundamental
+        // The family is proven. A further harmonic that does not stand clear on its own (the fundamental under an 808)
+        // still joins when the fit at exactly h x f0 finds a line there over at least a quarter of the song: at the 95%
+        // level for the fundamental, 2nd and 3rd harmonic (every mains hum has them; a wrong call costs next to nothing,
+        // the fit is shrunk by its own uncertainty, see trackLines), at 2.8x its standard error for the higher ones
+        // (music partials are not Gaussian noise: at the 95% level one in a few of them passed).
+        for (int h : weak) {
+            const double fh = h * fam.f0;
+            const Baseband b = toBaseband(x, sr, fh);
+            if (b.z.empty()) continue;
+            double share = 0.0;
+            const auto a = trackLine(b, h <= 3 ? cfg.trackMemberZ2 : cfg.trackHighMemberZ2, &share);
+            if (share < 0.25) continue;
+            std::vector<double> mags;
+            for (const auto& v : a)
+                if (v != std::complex<double>(0.0)) mags.push_back(std::abs(v));
+            fam.members.push_back({h, fh, 0.0, 2.0 * percentile(mags, 0.5)});
+        }
+        std::sort(fam.members.begin(), fam.members.end(), [](const MainsMember& a, const MainsMember& c) { return a.harmonic < c.harmonic; });
+        bestScore = score;
+        bestFam = std::move(fam);
+    }
+    return bestFam;
+}
+
+
+// The family's common phase wander psi (radians at the fundamental, one value per 0.25 s block). Mains frequency creeps
+// by a few hundredths of a hertz over a song, and every harmonic h then turns by exactly h x psi: measured on the lines
+// that are clear enough to follow (short 2 s fits), averaged over them (weighted by their SNR and h), then smoothed.
+// How much smoothing (or no correction at all, for a hum that holds its frequency) is chosen by cross-validation: the
+// setting whose correction, built WITHOUT a block and its neighbours, best predicts that block on every line.
+std::vector<double> familyPhase(const std::vector<Baseband>& bb, const std::vector<int>& hs) {
+    constexpr std::size_t B = 25;
+    std::size_t nb = static_cast<std::size_t>(-1);
+    for (const auto& b : bb) nb = std::min(nb, b.z.size() / B);
+    std::vector<double> psi(nb == static_cast<std::size_t>(-1) ? 0 : nb, 0.0);
+    if (psi.size() < 24) return psi;
+    const std::size_t nl = bb.size();
+    std::vector<std::vector<std::complex<double>>> Z(nl, std::vector<std::complex<double>>(nb, 0.0));
+    std::vector<std::vector<double>> W(nl, std::vector<double>(nb, 0.0));
+    std::vector<double> kappa(nl, 0.0), num(nb, 0.0), den(nb, 0.0);
+    for (std::size_t l = 0; l < nl; ++l) {
+        const auto w = lineWeights(bb[l].z, nullptr);
+        for (std::size_t k = 0; k < nb; ++k) {
+            std::complex<double> sum = 0.0;
+            for (std::size_t i = k * B; i < (k + 1) * B; ++i) { sum += w[i] * bb[l].z[i]; W[l][k] += w[i]; }
+            Z[l][k] = W[l][k] > 0.0 ? sum / W[l][k] : std::complex<double>(0.0);
+        }
+        std::vector<double> ratio;
+        for (std::size_t k = 0; k + 2 < nb; ++k)
+            if (W[l][k] > 0.0 && W[l][k + 2] > 0.0) ratio.push_back(std::norm(Z[l][k + 2] - Z[l][k]) / (1.0 / W[l][k] + 1.0 / W[l][k + 2]));
+        if (ratio.size() < 4) continue;
+        kappa[l] = std::max(percentile(ratio, 0.5) / std::numbers::ln2, 1e-300);
+        // short fit (Gaussian, sigma 2 s) and its SNR per block
+        std::vector<std::complex<double>> e(nb, 0.0);
+        std::vector<double> z2(nb, 0.0);
+        for (std::size_t k = 0; k < nb; ++k) {
+            std::complex<double> sum = 0.0;
+            double S = 0.0, S2 = 0.0;
+            for (std::size_t j = k > 24 ? k - 24 : 0; j < std::min(nb, k + 25); ++j) {
+                const double d = static_cast<double>(j) - static_cast<double>(k);
+                const double g = std::exp(-0.5 * d * d / 64.0) * W[l][j];
+                sum += g * Z[l][j];
+                S += g;
+                S2 += g * g / std::max(W[l][j], 1e-300);
+            }
+            if (S > 0.0) { e[k] = sum / S; z2[k] = std::norm(e[k]) / (kappa[l] * S2 / (S * S)); }
+        }
+        if (percentile(z2, 0.5) < 9.0) continue; // too faint to follow its phase
+        std::vector<double> th(nb, 0.0);
+        double prev = std::arg(e[0]), acc = 0.0, qsum = 0.0;
+        for (std::size_t k = 0; k < nb; ++k) {
+            double a = std::arg(e[k]);
+            while (a - prev > std::numbers::pi) a -= 2.0 * std::numbers::pi;
+            while (a - prev < -std::numbers::pi) a += 2.0 * std::numbers::pi;
+            th[k] = prev = a;
+            const double q = std::min(z2[k], 100.0);
+            acc += q * a;
+            qsum += q;
+        }
+        const double mean = qsum > 0.0 ? acc / qsum : 0.0;
+        const double h = hs[l];
+        for (std::size_t k = 0; k < nb; ++k) {
+            const double q = std::min(z2[k], 100.0);
+            num[k] += q * h * (th[k] - mean);
+            den[k] += q * h * h;
+        }
+    }
+    std::vector<double> raw(nb, 0.0);
+    bool any = false;
+    for (std::size_t k = 0; k < nb; ++k)
+        if (den[k] > 0.0) { raw[k] = num[k] / den[k]; any = true; }
+    if (!any) return psi;
+    auto smooth = [&](double sigma, std::size_t k, bool leaveOut) {
+        double sum = 0.0, S = 0.0;
+        const auto R = static_cast<std::size_t>(3.0 * sigma) + 1;
+        for (std::size_t j = k > R ? k - R : 0; j < std::min(nb, k + R + 1); ++j) {
+            if (leaveOut && (j > k ? j - k : k - j) <= 4) continue;
+            const double d = static_cast<double>(j) - static_cast<double>(k);
+            const double g = std::exp(-0.5 * d * d / (sigma * sigma)) * den[j];
+            sum += g * raw[j];
+            S += g;
+        }
+        return S > 0.0 ? sum / S : 0.0;
+    };
+    // out-of-sample score of one smoothing width (0 = no correction)
+    auto score = [&](double sigma) {
+        std::vector<double> ps(nb, 0.0);
+        if (sigma > 0.0)
+            for (std::size_t k = 0; k < nb; ++k) ps[k] = smooth(sigma, k, true);
+        double total = 0.0;
+        for (std::size_t l = 0; l < nl; ++l) {
+            if (!(kappa[l] > 0.0)) continue;
+            std::vector<std::complex<double>> Zw(nb);
+            for (std::size_t k = 0; k < nb; ++k) Zw[k] = Z[l][k] * std::polar(1.0, -hs[l] * ps[k]);
+            double best = 1e300;
+            for (double sa : {0.0, 48.0}) { // the line's own fit: one value, or a 12 s kernel
+                double cv = 0.0;
+                for (std::size_t k = 0; k < nb; ++k) {
+                    if (!(W[l][k] > 0.0)) continue;
+                    std::complex<double> sum = 0.0;
+                    double S = 0.0;
+                    for (std::size_t j = 0; j < nb; ++j) {
+                        if ((j > k ? j - k : k - j) <= 4) continue;
+                        const double d = static_cast<double>(j) - static_cast<double>(k);
+                        if (sa > 0.0 && std::fabs(d) > 3.0 * sa) continue;
+                        const double g = (sa > 0.0 ? std::exp(-0.5 * d * d / (sa * sa)) : 1.0) * W[l][j];
+                        sum += g * Zw[j];
+                        S += g;
+                    }
+                    cv += W[l][k] * std::norm(Zw[k] - (S > 0.0 ? sum / S : std::complex<double>(0.0)));
+                }
+                best = std::min(best, cv);
+            }
+            total += best / kappa[l];
+        }
+        return total;
+    };
+    const double cand[] = {0.0, 48.0, 20.0, 8.0};
+    double sc[4], bestSc = 1e300;
+    for (int q = 0; q < 4; ++q) { sc[q] = score(cand[q]); bestSc = std::min(bestSc, sc[q]); }
+    double chosen = 0.0;
+    for (int q = 0; q < 4; ++q)
+        if (sc[q] <= 1.01 * bestSc) { chosen = cand[q]; break; }
+    if (chosen > 0.0)
+        for (std::size_t k = 0; k < nb; ++k) psi[k] = smooth(chosen, k, false);
+    return psi;
+}
+} // namespace
 
 HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig& cfg) {
     HumAnalysis out;
@@ -470,11 +1051,121 @@ HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig&
             out.tones.resize(before);
         }
     }
+    // v1.4: the coherent, noise-weighted mains test finds members the window-by-window line test cannot see (the
+    // fundamental under a bass line, light hum under a full mix). When it proves a 50 / 60 Hz family, that family is
+    // the hum family; its members join the list.
+    if (const MainsFamily fam = findMainsFamily(x, sr, cfg); fam.f0 > 0.0) {
+        out.familyF0 = fam.f0;
+        out.familyLocked = true;
+        for (auto& t : out.tones) t.harmonic = 0;
+        for (const auto& m : fam.members) {
+            Tone* have = nullptr;
+            for (auto& t : out.tones)
+                if (std::fabs(t.freqHz - m.freqHz) < cfg.harmonicTolHz) have = &t;
+            if (!have) {
+                Tone t;
+                t.presence = t.quietPresence = 1.0;
+                t.steadiness = 1.0;
+                out.tones.push_back(t);
+                have = &out.tones.back();
+            }
+            have->freqHz = m.freqHz;
+            have->levelDbfs = 20.0 * std::log10(std::max(m.amplitude / std::sqrt(2.0), 1e-15));
+            have->harmonic = m.harmonic;
+        }
+    }
     if (out.familyF0 > 0.0)
         for (auto& t : out.tones)
             if (inFamily(t, out.familyF0)) t.harmonic = static_cast<int>(std::round(t.freqHz / out.familyF0));
     std::sort(out.tones.begin(), out.tones.end(), [](const Tone& a, const Tone& b) { return a.freqHz < b.freqHz; });
     return out;
+}
+
+namespace {
+// adds 2 Re(a(t) e^{i (om t + h psi(t))}) to `removed`: a per baseband sample, psi per 0.25 s block (both linearly
+// interpolated to the sample)
+void addLine(std::vector<double>& removed, const Baseband& b, const std::vector<std::complex<double>>& a, double f, double sr, double h,
+             const std::vector<double>* psi) {
+    if (a.empty()) return;
+    const double om = 2.0 * std::numbers::pi * f / sr;
+    const std::complex<double> rot = std::polar(1.0, om);
+    std::complex<double> ph = 1.0;
+    const double off = static_cast<double>(b.L - 1), inv = 1.0 / static_cast<double>(b.D);
+    const std::size_t last = a.size() - 1;
+    for (std::size_t i = 0; i < removed.size(); ++i) {
+        const double u = std::clamp((static_cast<double>(i) - off) * inv, 0.0, static_cast<double>(last));
+        const auto m0 = static_cast<std::size_t>(u);
+        const std::size_t m1 = std::min(last, m0 + 1);
+        const double fr = u - static_cast<double>(m0);
+        std::complex<double> amp = (1.0 - fr) * a[m0] + fr * a[m1];
+        if (psi && !psi->empty() && amp != std::complex<double>(0.0)) {
+            const double v = std::clamp((u - 12.0) / 25.0, 0.0, static_cast<double>(psi->size() - 1));
+            const auto k0 = static_cast<std::size_t>(v);
+            const std::size_t k1 = std::min(psi->size() - 1, k0 + 1);
+            amp *= std::polar(1.0, h * ((1.0 - (v - static_cast<double>(k0))) * (*psi)[k0] + (v - static_cast<double>(k0)) * (*psi)[k1]));
+        }
+        removed[i] += 2.0 * (amp * ph).real();
+        ph *= rot;
+        if ((i & 1023) == 1023) ph /= std::abs(ph);
+    }
+}
+} // namespace
+
+std::vector<double> subtractTracked(const std::vector<double>& x, double sr, const std::vector<double>& freqsIn, const HumConfig& cfg,
+                                    std::vector<double>* removedOut, bool refine) {
+    std::vector<double> removed(x.size(), 0.0);
+    for (double f : freqsIn) {
+        if (!(f > 0.0) || f >= 0.5 * sr) continue;
+        // the line's own frequency, to a few thousandths of a hertz, from the weighted long-term spectrum
+        if (refine) {
+            const Baseband b0 = toBaseband(x, sr, f);
+            if (b0.z.empty()) continue;
+            const LineStat st = lineStat(b0, lineWeights(b0.z, nullptr), 0.0, cfg.searchHz);
+            if (st.prominenceDb >= cfg.mainsMemberDb) f += st.offsetHz;
+        }
+        const Baseband b = toBaseband(x, sr, f);
+        if (b.z.empty()) continue;
+        addLine(removed, b, trackLine(b, cfg.trackMinZ2), f, sr, 1.0, nullptr);
+    }
+    std::vector<double> res(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) res[i] = x[i] - removed[i];
+    if (removedOut) *removedOut = std::move(removed);
+    return res;
+}
+
+std::vector<double> subtractFamily(const std::vector<double>& x, double sr, double f0, const std::vector<int>& harmonicsIn, const HumConfig& cfg,
+                                   std::vector<double>* removedOut) {
+    std::vector<double> removed(x.size(), 0.0);
+    std::vector<int> hs;
+    std::vector<Baseband> bb;
+    for (int h : harmonicsIn) {
+        if (h < 1 || !(f0 > 0.0) || h * f0 >= 0.5 * sr || std::find(hs.begin(), hs.end(), h) != hs.end()) continue;
+        Baseband b = toBaseband(x, sr, h * f0);
+        if (b.z.empty()) continue;
+        hs.push_back(h);
+        bb.push_back(std::move(b));
+    }
+    if (!hs.empty()) {
+        const std::vector<double> psi = familyPhase(bb, hs);
+        // take the common phase wander out, fit all the lines together (one set of drop-out points), put it back
+        for (std::size_t l = 0; l < hs.size(); ++l)
+            for (std::size_t m = 0; m < bb[l].z.size() && !psi.empty(); ++m) {
+                const double v = std::clamp((static_cast<double>(m) - 12.0) / 25.0, 0.0, static_cast<double>(psi.size() - 1));
+                const auto k0 = static_cast<std::size_t>(v);
+                const std::size_t k1 = std::min(psi.size() - 1, k0 + 1);
+                bb[l].z[m] *= std::polar(1.0, -hs[l] * ((1.0 - (v - static_cast<double>(k0))) * psi[k0] + (v - static_cast<double>(k0)) * psi[k1]));
+            }
+        std::vector<const Baseband*> ptrs;
+        for (const auto& b : bb) ptrs.push_back(&b);
+        std::vector<double> zMin;
+        for (int h : hs) zMin.push_back(h <= 3 ? cfg.trackMemberZ2 : cfg.trackMinZ2);
+        const auto amp = trackLines(ptrs, zMin);
+        for (std::size_t l = 0; l < hs.size(); ++l) addLine(removed, bb[l], amp[l], hs[l] * f0, sr, hs[l], &psi);
+    }
+    std::vector<double> res(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) res[i] = x[i] - removed[i];
+    if (removedOut) *removedOut = std::move(removed);
+    return res;
 }
 
 namespace {
@@ -600,9 +1291,9 @@ EngineCapabilities HumEngine::capabilities() const {
     c.id = "cw.hum";
     c.name = "CounterWave Hum Null";
     c.version = "0.1.0";
-    c.algorithm = "Long-window peak persistence (incl. the quietest quarter) and frequency stability over the whole song; "
-                  "hum family grouping; time-varying sinusoidal subtraction (golden-section frequency, weighted LS fit, "
-                  "Hann overlap-add)";
+    c.algorithm = "Long-window peak persistence and frequency stability for lone steady tones; mains hum by a coherent, "
+                  "noise-weighted harmonic line test (50 / 60 Hz families) and a tracked weighted least-squares fit of every "
+                  "line's amplitude and phase (steady, drifting or stepping), subtracted; no notch filters";
     c.modifiesAudio = true;
     c.realtimeCapable = false;
     c.generative = false;
@@ -704,6 +1395,7 @@ DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
         const std::string ch = std::to_string(c);
         r.diagnostics["steady_tones_ch" + ch] = static_cast<double>(a.tones.size());
         r.diagnostics["hum_family_f0_hz_ch" + ch] = a.familyF0;
+        r.diagnostics["hum_family_locked_ch" + ch] = a.familyLocked ? 1.0 : 0.0;
         for (const auto& t : a.tones) {
             DetectedEvent ev;
             ev.channel = c;
@@ -736,11 +1428,16 @@ std::expected<ProcessReport, std::string> HumEngine::process(const AudioBuffer& 
         // hum family members are removed phase-locked to their fundamental; other steady tones one by one
         const auto it = approved.diagnostics.find("hum_family_f0_hz_ch" + std::to_string(c));
         const double f0 = it != approved.diagnostics.end() ? it->second : 0.0;
-        std::vector<int> harmonics;
+        // a family proven by the coherent mains test has its fundamental to a few ten-thousandths of a hertz: its lines
+        // are fitted together at exactly h x f0 (sharing one phase wander). A family from the line-by-line test is less
+        // exact: each of its lines is re-measured and fitted on its own.
+        const auto il = approved.diagnostics.find("hum_family_locked_ch" + std::to_string(c));
+        const bool locked = il != approved.diagnostics.end() && il->second > 0.5;
+        std::vector<double> harmonics; // the family's lines
         std::vector<double> lone;
         for (const auto& e : approved.events) {
             if (e.channel != c) continue;
-            if (e.kind == "hum" && f0 > 0.0) harmonics.push_back(static_cast<int>(std::lround(e.peakScore / f0)));
+            if (e.kind == "hum" && f0 > 0.0) harmonics.push_back(e.peakScore);
             else if (e.kind == "steady-tone" || e.kind == "hum") lone.push_back(e.peakScore);
             else ++rep.eventsSkipped; // "steady-tone-masked": reported only
         }
@@ -748,7 +1445,13 @@ std::expected<ProcessReport, std::string> HumEngine::process(const AudioBuffer& 
         std::vector<double> removed(in.frames(), 0.0), part;
         auto res = in.channel(c);
         if (!harmonics.empty()) {
-            res = subtractLocked(res, in.sampleRate(), f0, harmonics, cfg, &part);
+            if (locked) {
+                std::vector<int> hn;
+                for (double f : harmonics) hn.push_back(static_cast<int>(std::lround(f / f0)));
+                res = subtractFamily(res, in.sampleRate(), f0, hn, cfg, &part);
+            } else {
+                res = subtractTracked(res, in.sampleRate(), harmonics, cfg, &part, true);
+            }
             for (std::size_t i = 0; i < part.size(); ++i) removed[i] += part[i];
         }
         if (!lone.empty()) {

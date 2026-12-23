@@ -90,7 +90,16 @@ TEST(hum_family_found_and_nulled) {
                     foundCount += f ? 1 : 0;
                     for (std::size_t j = 0; j < x.size(); ++j) (f ? foundHum : missedHum)[j] += parts[static_cast<std::size_t>(i)][j];
                 }
-                const auto y = hum::subtractLocked(x, kFs, an.familyF0, hs, cfg);
+                // removed the way the engine removes a family (v1.4): the coherent test's family at exactly h x f0
+                // with the shared phase wander followed; a line-by-line family with each line fitted on its own
+                std::vector<double> y;
+                if (an.familyLocked) {
+                    y = hum::subtractFamily(x, kFs, an.familyF0, hs, cfg);
+                } else {
+                    std::vector<double> fs;
+                    for (const auto& t : an.tones) if (t.harmonic > 0) fs.push_back(t.freqHz);
+                    y = hum::subtractTracked(x, kFs, fs, cfg);
+                }
                 std::vector<double> target(clean.size());
                 for (std::size_t j = 0; j < x.size(); ++j) target[j] = clean[j] + missedHum[j];
                 const double nullFound = db(diffEnergy(y, target) / energyOf(foundHum));
