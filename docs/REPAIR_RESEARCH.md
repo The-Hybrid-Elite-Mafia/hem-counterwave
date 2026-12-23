@@ -1,0 +1,200 @@
+# Repair research: what each repair must do
+
+Branch `repairs-clean-start`. Written before the repair code was changed, kept up to date as each repair is worked on.
+For every item on the "what's broken" list: the published method, how the leading restoration tools are described to
+do it, and the plain requirement the code is checked against. Sources are at the end.
+
+Status words used here: **looked up** = read in the source named; **standard** = textbook method, source named;
+**guess** = my reading, not confirmed by a source.
+
+The pass marks are the ones already in the test set and are not changed: defect down at least 3 dB, at least 70% of
+the engine's own improvement kept by the safety checks, music harmed by no more than 0.5 dB, a clean song changed by no
+more than -60 dB.
+
+---
+
+## Item 8. Hum Null (mains hum)
+
+**What hum is.** A set of steady lines at exact multiples of one fundamental near 50 or 60 Hz. Amplitude and phase hold
+for many seconds. Mains frequency creeps by a few hundredths of a hertz. Music near those frequencies comes and goes
+with the notes.
+
+**Published method (standard; patents looked up).** Model the hum as a sum of harmonics of one fundamental, estimate
+the fundamental and each harmonic's amplitude and phase, then *subtract* the model. Do not notch: a notch also removes
+the bass that sits on the line and rings. Detection uses long-term averaging, because the line holds its phase and the
+music does not. [P1][P2][G&R]
+
+**What the repair must do.**
+1. Find the hum by adding each line up coherently over many seconds, weighting quiet moments more than loud ones
+   (weighted least squares). Judge a line against the noise *right at the line* (a fraction of a hertz), not against a
+   bass note two hertz away.
+2. Call it hum only when at least two lines share one fundamental near 50 or 60 Hz. One line alone is a steady tone, not
+   a hum family.
+3. Tell hum apart from a drum loop: a kick on every beat at 120 BPM puts steady lines on 60 / 120 / 180 Hz, but each
+   has equally strong neighbours at the same spacing. Hum does not.
+4. Follow the hum over time: one value where it is steady, a moving value where it drifts, separate pieces where it
+   drops out and comes back. All harmonics drop out together, so they share the drop-out points.
+5. Subtract only what was fitted, shrunk by its own uncertainty, and nothing where no hum was proven.
+6. Leave a clean song bit-for-bit alone.
+
+**Where 1.3.1 fell short.** It tested each line on its own in short windows, so a 60 Hz fundamental under a bass line or
+an 808 never passed, and light hum showed only its 180 Hz line. A hum that dropped out was not found at all.
+
+## Item 3. Noise Phantom (steady hiss)
+
+**Published method (looked up).** Ephraim-Malah MMSE log-spectral amplitude estimator with the decision-directed
+a-priori SNR, driven by a noise floor tracked with minimum statistics (Martin) or IMCRA (Cohen). OM-LSA adds a
+speech/music presence probability so the gain floor is only reached where the signal is absent. This family is the
+reference because it leaves far less "musical noise" than plain spectral subtraction. [EM84][EM85][C01][C03]
+
+**What the repair must do.** Learn the hiss floor from the song itself (no noise-only sample needed), follow it per
+band, remove it with a soft gain that never opens and closes fast enough to chirp, and abstain when no steady hiss is
+proven. Cymbals, breath and reverb tails are not hiss.
+
+## Items 1, 4. Fizz Eraser, Atmos Air Clean (codec fizz, haze, shimmer)
+
+**Published method (standard; no single paper for AI-codec fizz).** The defect is noise-like energy in the top octaves
+that follows the music's envelope (so a steady-hiss model misses it) and is not harmonically related to it. The usual
+tool is a tonal / transient / noise split of the spectrum: sinusoidal peaks and onsets are kept, the residual noise
+layer above a learned floor is turned down. **Guess:** commercial "AI artifact" cleaners work this way; none publish
+their method.
+
+**What the repair must do.** Remove the noise layer in the affected band only, keep hi-hats and S sounds (real
+transients and real air), work on a solo voice as well as a full mix, and change nothing below the affected band.
+
+## Item 2. Pop Surge (thumps, low-frequency pulses)
+
+**Published method (looked up).** A thump is a long low-frequency pulse added to the music. Godsill and Rayner separate
+it with a template or an AR model of the pulse; Esquef's two-pass split-window method estimates the pulse shape from
+the signal itself and subtracts it; a later open paper does the same with a non-linear filter. All subtract the pulse,
+none high-pass the music. [G&R][E03][A20]
+
+**What the repair must do.** Find each pulse, estimate its shape, subtract it, and leave kicks and 808s (which look
+alike but are music) alone.
+
+## Items 11, 9. Impulse Zero, Crackle Matrix (clicks, crackle)
+
+**Published method (looked up).** Model the music as an autoregressive (AR) process; a click is where the prediction
+error jumps. Replace the flagged samples by least-squares AR interpolation (LSAR) from both sides. Crackle is the same
+with many small events, so the threshold must follow the local level and the model order must be high enough for
+tonal music. [G&R]
+
+**What the repair must do.** Catch quiet clicks as well as loud ones (threshold relative to the local prediction error,
+not absolute), never flag drum attacks, and change nothing on a clean song. Item 17 (crackle changes clean audio) is
+the same threshold problem from the other side.
+
+## Item 10. Clip Rebuild (clipping)
+
+**Published method (looked up).** A-SPADE / S-SPADE: the clipped samples are unknown but bounded (above the clip level
+on positive flats, below on negative), and the true signal is sparse in a short-time spectrum. SPADE finds the sparsest
+signal consistent with the samples that were not clipped. It is the open reference for declipping quality. [K15][Z19]
+
+**What the repair must do.** Find the clip level even when only a few peaks touch it (light clipping), rebuild those
+peaks consistently with the unclipped samples, and leave every unclipped sample alone.
+
+## Item 12. Transient Forge (smeared drum hits)
+
+**Published method (standard; patent looked up for pre-echo).** Locate the onset, then (a) suppress energy that arrives
+before it (pre-echo) and (b) restore the attack-to-body ratio with a short envelope gain around the onset. [P3]
+
+**What the repair must do.** Sharpen only hits that were smeared, by the amount they were smeared, and leave already
+sharp hits alone.
+
+## Item 13. Codec Recovery (echo / comb)
+
+**Published method (standard; looked up).** An echo `y[n] = x[n] + g x[n-D]` shows as a peak at lag D in the cepstrum.
+Estimate D and g, then apply the inverse filter `1 / (1 + g z^-D)`. [M-cep]
+
+**What the repair must do.** Detect a light echo (small g), estimate D and g well enough that the inverse filter
+cancels rather than adds an echo, and abstain when no echo peak stands out.
+
+## Item 14. Space Reclaim (vocal room / reverb)
+
+**Published method (looked up).** Late reverb as an exponentially decaying noise: Lebart's spectral subtraction
+predicts the late-reverb power from the signal's own past with a decay constant from T60; Habets generalises it with
+the direct-to-reverberant ratio. [L01][H07]
+
+**What the repair must do.** Estimate the decay from the material, subtract only the predicted late tail, keep the
+direct sound and early part, and work on a vocal stem as well as a full mix.
+
+## Items 15, 19. Stem bleed removal
+
+**Published method (looked up).** Multi-microphone leakage reduction with a Wiener filter per stem built from the
+other stems' power spectra and an estimated leakage matrix (Kokkinis; Pratzlich's kernel version; Seipel and Lerch's
+spectral-subtraction version). [K12][S18]
+
+**What the repair must do.** Estimate how much of each other stem leaks into this one, remove that much and no more,
+and do nothing when the stems do not bleed (item 19).
+
+## Items 5, 18. Sibilance Zero (harsh S)
+
+**Published method (looked up).** Split-band or spectral de-essing: detect S sounds by the ratio of energy in the
+sibilant band to the whole voice, then turn down only that band, only while the S lasts, only by the excess. [M-de][AV]
+
+**What the repair must do.** Reduce an S that is too loud to the level of a natural S, leave natural S sounds alone
+(item 18), and find the voice inside a full mix.
+
+## Item 7. Resonance Guard (ringing, whistles)
+
+**Published method (looked up for the product description; standard otherwise).** Compare the spectrum with its own
+smoothed envelope; narrow peaks that stand above the envelope and persist are resonances; turn each down by its excess
+with a narrow dynamic cut. [iZ]
+
+**What the repair must do.** Cut a ringing peak by its excess, only while it rings, and leave sung and played notes
+(which are also narrow peaks, but move) alone.
+
+## Item 6. Harmonic Integrity (warble)
+
+**Published method (standard; no single paper for AI warble).** Warble is fast unintended wobble of a partial's
+frequency and level. Track the partials (sinusoidal model), separate slow intended movement (vibrato, 4-7 Hz, coherent
+across harmonics) from fast incoherent wobble, and resynthesise the partial with the wobble smoothed out. **Guess:**
+this is the hardest item on the list; published restoration work covers tape "wow" (slow), not codec warble.
+
+**What the repair must do.** Smooth the wobble without flattening vibrato, on solo voice and in a full mix.
+
+## Item 16. AUTO RESTORE on a clean song
+
+**Requirement.** Every engine must abstain unless its own defect is proven. A clean song in gives the same song out
+(change at or below -60 dB).
+
+## Item 20. Safety checks
+
+**Requirement.** The checks exist to stop a repair from harming music. They must judge the change *outside* the defect
+the engine proved, and credit the part inside it. A repair that only removes its proven defect must pass in full; a
+repair that also dulls the top end, smears attacks, thins the bass, cuts the low mids, flattens vibrato or removes the
+vocal must still be refused.
+
+## Items 21-23. Spectral Surgeon, Alias Guard, Dynamic Integrity
+
+Not built in 1.3.1. Researched when their turn comes; nothing is claimed here yet.
+
+---
+
+## Sources
+
+- [G&R] S. J. Godsill, P. J. W. Rayner, *Digital Audio Restoration*, Springer 1998.
+  http://www-sigproc.eng.cam.ac.uk/Main/SJGSpringer
+- [EM84][EM85] Y. Ephraim, D. Malah, MMSE short-time spectral amplitude / log-spectral amplitude estimators, IEEE
+  Trans. ASSP 1984, 1985. https://malah.net.technion.ac.il/
+- [C01][C03] I. Cohen, OM-LSA and IMCRA noise estimation, 2001-2003. https://webee.technion.ac.il/people/IsraelCohen/
+- [K15] S. Kitic, N. Bertin, R. Gribonval, "Sparsity and cosparsity for audio declipping" (SPADE), 2015.
+  https://arxiv.org/pdf/1506.01830
+- [Z19] P. Zaviska, P. Rajmic et al., "S-SPADE done right", 2019. https://arxiv.org/abs/1809.09847
+- [L01] K. Lebart, J. M. Boucher, P. Denbigh, "A new method based on spectral subtraction for speech dereverberation",
+  2001. https://www.ee.columbia.edu/~dpwe/papers/LebBD01-ssdereverv.pdf
+- [H07] E. Habets, *Single- and multi-microphone speech dereverberation using spectral enhancement*, TU Eindhoven 2007.
+  https://research.tue.nl/
+- [K12] E. Kokkinis, J. Reiss, J. Mourjopoulos, "A Wiener filter approach to microphone leakage reduction in close-
+  microphone applications", IEEE TASLP 2012. (dblp: KokkinisRM12)
+- [S18] F. Seipel, A. Lerch, "Multi-track crosstalk reduction using spectral subtraction", AES 2018.
+  https://musicinformatics.gatech.edu/
+- [E03] P. Esquef et al., "Removal of long pulses from audio signals using two-pass split-window filtering", AES.
+  https://www.aes.org/e-lib/browse.cfm?elib=12221
+- [A20] Low-frequency pulse suppression, open paper. https://arxiv.org/abs/2005.14181
+- [P1] US20210366504A1, hum detection and removal. https://patents.google.com/patent/US20210366504A1
+- [P2] US11488619, hum removal. https://patents.google.com/patent/US11488619
+- [P3] US11373666, pre-echo post-processing. https://patents.google.com/patent/US11373666
+- [M-de] MathWorks, "Split-Band De-Essing". https://www.mathworks.com/
+- [M-cep] MathWorks, "Cepstrum Analysis". https://www.mathworks.com/
+- [AV] Avid, "What is spectral de-essing". https://www.avid.com/
+- [iZ] iZotope, "How to find and fix resonant frequencies". https://www.izotope.com/
