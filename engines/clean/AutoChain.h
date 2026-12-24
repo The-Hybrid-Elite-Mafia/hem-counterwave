@@ -22,6 +22,7 @@
 #include "core/residual/CounterWave.h"
 
 #include <expected>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +55,11 @@ struct ChainSettings {
     double sibilanceLineDb = 0.0;
     double sibilanceLineRatio = 1.0;    // share of the excess that goes = min(1, stage strength x this)
     double sibilanceLineMaxCutDb = 6.0; // largest cut of one sibilant
+    // Repair list item 4: a haze floor found in the gaps of the song (HazeFloor.h) is turned down by the two-step
+    // noise rule, by at most hazeFloorMaxCutDb x min(1, stage strength x hazeFloorRatio). false = the 1.3.1 stage.
+    bool hazeFloor = true;
+    double hazeFloorMaxCutDb = 12.0;
+    double hazeFloorRatio = 1.0;
     double resonanceThresholdDb = 8.0;   // how far a peak must stand above its neighbours to count as ringing
     bool staticResonance = true;         // stage 4 also looks for a fixed resonance that is on for the whole song and
                                          // removes it with its exact inverse (ResonanceFit.h); cut = strength x boost
@@ -124,6 +130,18 @@ struct RemovedSibilant {
     double cutDb = 0.0;                  // how far it was turned down
 };
 
+struct HazeFloor;
+
+// A haze floor stage 2 found in the gaps of the song and turned down (HazeFloor.h).
+struct RemovedHaze {
+    bool found = false;
+    double loHz = 0.0, hiHz = 0.0; // the band it was found in
+    double levelDb = -300.0;       // its level re the whole song
+    double openShare = 0.0;        // share of the song in which it lay open
+    double maxCutDb = 0.0;         // the largest cut used on it (0: found but not treated)
+    std::shared_ptr<const HazeFloor> floor; // the floor itself (HazeFloor.h), for the safety checks; null if not treated
+};
+
 struct ChainReport {
     std::string preset;
     double requestedStrength = 0.0;
@@ -137,6 +155,7 @@ struct ChainReport {
     std::vector<RemovedResonance> staticResonances; // stage 4, fixed resonances removed (empty: none found)
     std::vector<RemovedTone> steadyTones;           // stage 4, steady tones turned down (empty: none found)
     std::vector<RemovedSibilant> sibilants;         // stage 3, sibilants over the line turned down (empty: none)
+    RemovedHaze haze;                               // stage 2, a haze floor found in the gaps
     std::vector<std::string> notes;
 };
 

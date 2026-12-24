@@ -87,6 +87,7 @@ add_library(cw_core STATIC
   engines/clean/CleanStages.cpp
   engines/clean/ResonanceFit.cpp
   engines/clean/SteadyTone.cpp
+  engines/clean/HazeFloor.cpp
   engines/clean/AutoChain.cpp
   engines/decrackle/Decrackle.cpp
   engines/dethump/Dethump.cpp
@@ -292,6 +293,7 @@ add_executable(counterwave_tests
   tests/integration/test_crackle_pulse.cpp
   tests/integration/test_resonance_tone.cpp
   tests/integration/test_sibilance_line.cpp
+  tests/integration/test_haze_floor.cpp
   tests/integration/test_noise_fizz_air.cpp
   tests/integration/test_declip_stereo.cpp
   tests/integration/test_hum_warble.cpp

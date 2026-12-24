@@ -4,6 +4,7 @@
 #include "core/project/Sha256.h"
 #include "engines/air/Air.h"
 #include "engines/clean/AutoChain.h"
+#include "engines/clean/HazeFloor.h"
 #include "engines/declick/DeclickEngine.h"
 #include "engines/declip/Declip.h"
 #include "engines/decrackle/Decrackle.h"
@@ -212,6 +213,8 @@ DetectionResult spectralDetect(const AudioBuffer& x, const AudioBuffer& cand, st
 struct SlotRun {
     DetectionResult detection, approved;
     std::vector<std::pair<std::size_t, std::size_t>> sibilantSpans; // spectral slot: S sounds turned down, in samples
+    std::shared_ptr<const clean::HazeFloor> hazeFloor;              // spectral slot: a haze floor found and turned down
+    double hazeCutDb = 0.0;                                         // ... by at most this
     AudioBuffer candidate; // only filled for the spectral slot during detection, and by process()
     bool haveCandidate = false;
 };
@@ -245,6 +248,17 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
             }
             r.detection.diagnostics["sibilants_turned_down"] = static_cast<double>(chain.sibilants.size());
             r.detection.diagnostics["sibilant_largest_cut_db"] = largest;
+        }
+        // A haze floor the chain's stage 2 found in the gaps of the song and turned down (engines/clean/HazeFloor.h):
+        // reported with its numbers, and the guards credit what that rule took out of each cell (explainedChange).
+        r.detection.diagnostics["haze_floor_found"] = chain.haze.found ? 1.0 : 0.0;
+        if (chain.haze.found) {
+            r.detection.diagnostics["haze_floor_lo_hz"] = chain.haze.loHz;
+            r.detection.diagnostics["haze_floor_hi_hz"] = chain.haze.hiHz;
+            r.detection.diagnostics["haze_floor_level_db_re_song"] = chain.haze.levelDb;
+            r.detection.diagnostics["haze_floor_max_cut_db"] = chain.haze.maxCutDb;
+            r.hazeFloor = chain.haze.floor;
+            r.hazeCutDb = chain.haze.maxCutDb;
         }
         r.detection.diagnostics["steady_tones"] = static_cast<double>(chain.steadyTones.size());
         for (std::size_t i = 0; i < chain.steadyTones.size(); ++i) {
@@ -351,8 +365,41 @@ struct Footprint {
     // May be combined with bandsHz (the rest of the change is then looked at for the bands).
     std::vector<std::pair<std::size_t, std::size_t>> cells;
     double cellLoHz = 0.0, cellHiHz = 0.0;
-    bool any() const { return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty(); }
+    // A haze floor (spectral slot): per channel and time-frequency cell, the most the haze rule took out of the song
+    // there (magnitude; frames x bins of a transform of hazeFft points, hop hazeFft / 4). The change is credited
+    // up to that in every cell. May be combined with cells and bandsHz (those look at what is left).
+    std::shared_ptr<const std::vector<std::vector<float>>> hazeAllowed;
+    std::size_t hazeFft = 0;
+    bool any() const { return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty() || hazeAllowed; }
 };
+
+// The most the haze rule took out of each cell of each channel: |song| x (1 - the rule's gain). Null when the floor
+// does not fit the song (it was found in another buffer).
+std::shared_ptr<const std::vector<std::vector<float>>> hazeAllowance(const AudioBuffer& y, const clean::HazeFloor& floor, double maxCutDb) {
+    const std::size_t n = floor.fftSize, hop = n / 4, bins = n / 2 + 1;
+    if (!floor.found || n == 0 || maxCutDb <= 0.0 || bins != floor.bins || stft::frameCount(y.frames(), n, hop) != floor.frames) return nullptr;
+    const std::size_t frames = floor.frames;
+    // the magnitude field the chain saw: the mean of the channels' magnitudes
+    clean::Field mag(frames, bins, 0.0);
+    const double per = 1.0 / static_cast<double>(std::max(1, y.channels()));
+    for (int c = 0; c < y.channels(); ++c)
+        stft::forEachFrame(y.channel(c), n, hop, [&](std::size_t fr, const std::vector<std::complex<double>>& X) {
+            if (fr >= frames) return;
+            for (std::size_t k = 0; k < bins; ++k) mag.at(fr, k) += per * std::abs(X[k]);
+        });
+    const clean::Field g = clean::hazeFloorGains(mag, floor, maxCutDb);
+    mag = clean::Field();
+    auto out = std::make_shared<std::vector<std::vector<float>>>(static_cast<std::size_t>(y.channels()));
+    for (int c = 0; c < y.channels(); ++c) {
+        auto& a = (*out)[static_cast<std::size_t>(c)];
+        a.assign(frames * bins, 0.0f);
+        stft::forEachFrame(y.channel(c), n, hop, [&](std::size_t fr, const std::vector<std::complex<double>>& X) {
+            if (fr >= frames) return;
+            for (std::size_t k = floor.binLo; k < floor.binHi; ++k) a[fr * bins + k] = static_cast<float>(std::abs(X[k]) * (1.0 - g.at(fr, k)));
+        });
+    }
+    return out;
+}
 
 Footprint footprintFor(const std::string& id, const DetectionResult& approved, std::size_t N, double fs) {
     Footprint f;
@@ -450,6 +497,11 @@ std::string fixedResonanceSummary(const DetectionResult& approved, double kept) 
                       get(k + "_end_s"), kept * get(k + "_cut_db"));
         out += b;
     }
+    if (get("haze_floor_found") > 0.0 && get("haze_floor_max_cut_db") > 0.0) {
+        std::snprintf(b, sizeof b, "; haze floor from %.1f to %.1f kHz (%.0f dB under the song) turned down by up to %.1f dB", get("haze_floor_lo_hz") / 1000.0,
+                      get("haze_floor_hi_hz") / 1000.0, -get("haze_floor_level_db_re_song"), kept * get("haze_floor_max_cut_db"));
+        out += b;
+    }
     if (const int sn = static_cast<int>(get("sibilants_turned_down")); sn > 0) {
         std::snprintf(b, sizeof b, "; %d S sound(s) over the line turned down, the loudest by %.1f dB", sn, kept * get("sibilant_largest_cut_db"));
         out += b;
@@ -467,6 +519,33 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
     }
     if (f.whole) return r;
     const std::size_t N = r.frames();
+    if (f.hazeAllowed) {
+        // In every cell: the change, by no more than the haze rule took out of the song there (phase kept).
+        const std::size_t n = f.hazeFft, hop = n / 4, bins = n / 2 + 1;
+        AudioBuffer inHaze(r.channels(), N, fs);
+        for (int c = 0; c < r.channels(); ++c) {
+            if (static_cast<std::size_t>(c) >= f.hazeAllowed->size()) break;
+            const auto& lim = (*f.hazeAllowed)[static_cast<std::size_t>(c)];
+            inHaze.channel(c) = stft::transform(r.channel(c), n, hop, [&](std::size_t fr, std::vector<std::complex<double>>& X) {
+                for (std::size_t k = 0; k < bins; ++k) {
+                    const double a = std::abs(X[k]);
+                    const double l = (fr * bins + k) < lim.size() ? static_cast<double>(lim[fr * bins + k]) : 0.0;
+                    if (a > l) X[k] *= a > 0.0 ? l / a : 0.0;
+                }
+            });
+        }
+        Footprint rest = f;
+        rest.hazeAllowed.reset();
+        if (!rest.any()) return inHaze;
+        // S sounds, fixed resonances and steady tones are looked for in what the haze rule did not take
+        AudioBuffer zero(r.channels(), N, fs), remainder = r;
+        for (int c = 0; c < r.channels(); ++c)
+            for (std::size_t i = 0; i < N; ++i) remainder.channel(c)[i] -= inHaze.channel(c)[i];
+        AudioBuffer more = explainedChange(zero, remainder, rest, fs);
+        for (int c = 0; c < r.channels(); ++c)
+            for (std::size_t i = 0; i < N; ++i) more.channel(c)[i] += inHaze.channel(c)[i];
+        return more;
+    }
     if (!f.cells.empty()) {
         // Frame fr of the transform covers samples [fr*hop - (n - hop), fr*hop + hop); it is inside when its middle is.
         const std::size_t n = 2048, hop = 512;
@@ -972,6 +1051,12 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
                 if (e.peakScore > 0.0) allowed.push_back({e.peakScore - 30.0, e.peakScore + 30.0}); // the fitted line +- the budget's main lobe
         // Try: full trajectory; protected regions restored; backed off. Judged cumulatively against the original.
         fp = (a.id == "glue") ? Footprint{} : footprintFor(a.id, run->approved, N, fs);
+        if (a.id == "spectral" && run->hazeFloor && run->hazeCutDb > 0.0) {
+            // A haze floor that was found in the gaps of the song and turned down: what that rule took out of each
+            // cell is the repair. Everything else the spectral stages did is judged as before.
+            fp.hazeAllowed = hazeAllowance(y, *run->hazeFloor, run->hazeCutDb);
+            fp.hazeFft = run->hazeFloor->fftSize;
+        }
         if (a.id == "spectral" && !run->sibilantSpans.empty()) {
             // S sounds that stood over the de-esser's line and were turned down to it: the change inside them, in the
             // band the de-esser works in, is the repair

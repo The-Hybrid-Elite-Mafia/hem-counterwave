@@ -39,6 +39,8 @@ struct FieldF {
     float at(std::size_t f, std::size_t k) const { return v[f * bins + k]; }
 };
 
+struct HazeFloor; // HazeFloor.h: a haze floor found in the gaps of the song (repair list item 4)
+
 // Median-filter harmonic/percussive estimates (Fitzgerald 2010): H = median across time, P = median across frequency.
 struct Hpss {
     Field H, P;
@@ -58,10 +60,13 @@ struct StageStats {
 // (lowest ~150 ms-smoothed power over a ~2 s window, x2.5 bias). Energy near that floor is removed by spectral subtraction
 // (over-subtraction 1+strength, floor -12 dB x strength); anything clearly above it, clearly harmonic bins and tonal
 // peaks (a bin over 1.5x the median of its +-4 neighbours is partly, over 3x fully protected) pass.
+// Repair list item 4: where a haze floor was found in the gaps of the song (HazeFloor.h, passed in as 'floor'), its
+// own gain rule replaces the rule above in the cells it covers: at most floorMaxCutDb, loud cells untouched.
 // No static high-cut: a bin with no haze floor is untouched. Metallic shimmer: isolated sparkles well above the
 // harmonic and percussive estimates that die away within ~65 ms are cut by up to 12 dB, except within +-2 frames of a
 // broadband attack (150 Hz-4 kHz up 3 dB, or 1-3.5 kHz up 6 dB), so plucks and drum hits keep their bright start.
-Field shimmerHazeGains(const Field& mag, const Hpss& hp, double sampleRate, std::size_t fftSize, double strength, StageStats* st = nullptr);
+Field shimmerHazeGains(const Field& mag, const Hpss& hp, double sampleRate, std::size_t fftSize, double strength, StageStats* st = nullptr,
+                       const HazeFloor* floor = nullptr, double floorMaxCutDb = 0.0);
 
 // Stage 3. Per frame, 4.5-12 kHz band energy is compared to its own running median (about 1.4 s). A frame is a
 // sibilant when it exceeds that by thresholdDb, the band is noise rather than held partials (under 40% clearly

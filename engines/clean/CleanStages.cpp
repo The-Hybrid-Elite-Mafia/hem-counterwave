@@ -1,5 +1,7 @@
 #include "engines/clean/CleanStages.h"
 
+#include "engines/clean/HazeFloor.h"
+
 #include "engines/declick/ArInterpolators.h"
 
 #include <algorithm>
@@ -151,8 +153,12 @@ std::vector<double> runningMin(const std::vector<double>& x, std::size_t half) {
 }
 } // namespace
 
-Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t n, double strength, StageStats* st) {
+Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t n, double strength, StageStats* st, const HazeFloor* floor,
+                       double floorMaxCutDb) {
     Field g(mag.frames, mag.bins, 1.0);
+    // A haze floor found in the gaps of the song: its own gain rule, used below in the cells it covers.
+    const bool useFloor = floor && floor->found && floorMaxCutDb > 0.0 && floor->frames == mag.frames && floor->bins == mag.bins;
+    const Field hazeGain = useFloor ? hazeFloorGains(mag, *floor, floorMaxCutDb) : Field();
     const std::size_t k0 = hzToBin(2000.0, fs, n, mag.bins);
     const double hopSec = static_cast<double>(n) / 4.0 / fs; // the chain uses 75 % overlap
     const std::size_t half = std::max<std::size_t>(8, static_cast<std::size_t>(std::lround(1.0 / hopSec)));
@@ -252,6 +258,7 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t 
             const double decay = std::clamp((riseDb - 8.0) / 7.0, 0.0, 1.0);
             const double protect = std::max({hw, std::clamp(-d, 0.0, 1.0), tonal.at(f, k), decay});
             double gain = 1.0 - w * steady[f] * (1.0 - protect) * (1.0 - std::sqrt(sub));
+            if (useFloor && floor->known(f, k)) gain = hazeGain.at(f, k);
             // Metallic shimmer: an isolated sparkle well above both the harmonic and percussive estimates that dies
             // away within ~65-85 ms (the start of a held note would still be at least half as strong by then).
             const double M = mag.at(f, k) + kEps, ref = std::max(H, Pp);

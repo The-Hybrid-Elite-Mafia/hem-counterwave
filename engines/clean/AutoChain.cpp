@@ -1,5 +1,7 @@
 #include "engines/clean/AutoChain.h"
 
+#include "engines/clean/HazeFloor.h"
+
 #include "engines/clean/ResonanceFit.h"
 #include "engines/clean/SteadyTone.h"
 
@@ -59,14 +61,18 @@ TfCache buildCache(const AudioBuffer& in) {
 }
 
 // Stages 2-4 at per-stage strengths (str[0..2] = stages 2, 3, 4). Returns the combined gain and per-stage gains.
+double hazeFloorCutDb(const ChainSettings& s, double stageStrength) {
+    return s.hazeFloorMaxCutDb * std::clamp(stageStrength * s.hazeFloorRatio, 0.0, 1.0);
+}
+
 Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double str[3], StageStats st[3], Field* each = nullptr,
-              std::vector<SibilantEvent>* sibilants = nullptr) {
+              std::vector<SibilantEvent>* sibilants = nullptr, const HazeFloor* haze = nullptr) {
     if (sibilants) sibilants->clear();
     Field total(c.mag.frames, c.mag.bins, 1.0);
     Field m = c.mag;
     for (int k = 0; k < 3; ++k) {
         if (!s.enableStage[k + 2] || str[k] <= 0.0) { st[k] = {}; if (each) each[k] = Field(c.mag.frames, c.mag.bins, 1.0); continue; }
-        Field g = k == 0 ? shimmerHazeGains(m, c.hp, fs, c.n, str[k], &st[k])
+        Field g = k == 0 ? shimmerHazeGains(m, c.hp, fs, c.n, str[k], &st[k], haze, haze ? hazeFloorCutDb(s, str[k]) : 0.0)
                 : k == 1 ? (s.sibilanceLineDb > 0.0
                                 ? sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k], s.sibilanceLineRatio,
                                                  s.sibilanceLineMaxCutDb, s.sibilanceShaped, 0.0, 0.0, 0.0, s.sibilanceLineDb, sibilants)
@@ -137,14 +143,17 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
     bool tfBypassed = !(anyTf && base > 0.0);
     Field finalEach[3];
     std::vector<SibilantEvent> sibilantEvents; // stage 3, "line" rule: what the last attempt turned down
+    HazeFloor hazeFloor;                       // stage 2: a haze floor found in the gaps (found = false: none)
     std::optional<TfCache> keptCache;
     if (!tfBypassed) {
         keptCache.emplace(buildCache(in));
         const TfCache& cache = *keptCache;
+        // Stage 2: a haze floor in the gaps of the song, found once on the input
+        if (s.hazeFloor && s.enableStage[2] && str[0] > 0.0) hazeFloor = findHazeFloor(cache.mag, fs, cache.n);
         const DifferenceProbe probe(in);
         for (int step = 0;; ++step) {
             Field each[3];
-            const Field g = tfGains(cache, fs, s, str, st, each, &sibilantEvents);
+            const Field g = tfGains(cache, fs, s, str, st, each, &sibilantEvents, hazeFloor.found ? &hazeFloor : nullptr);
             tfOut = applyGains(cache, in, g);
             auto chk = probe.check(tfOut, s.vocalBodyLimitDb, s.transientLimitDb);
             r.checks.push_back(chk);
@@ -190,6 +199,20 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
                 break;
             }
         }
+    }
+    // Stage 2: the haze floor that was found, and how far the last attempt turned it down
+    if (hazeFloor.found) {
+        const bool used = !tfBypassed && s.enableStage[2] && str[0] > 0.0;
+        r.haze = {true, hazeFloor.loHz, hazeFloor.hiHz, hazeFloor.levelDb, hazeFloor.openShare, used ? hazeFloorCutDb(s, str[0]) : 0.0, nullptr};
+        if (used) r.haze.floor = std::make_shared<const HazeFloor>(hazeFloor);
+        char b[260];
+        if (used)
+            std::snprintf(b, sizeof b, "Stage 2: a haze floor from %.1f to %.1f kHz, %.0f dB under the song, was found in the gaps (open %.0f%% of the time) and turned down by up to %.1f dB.",
+                          hazeFloor.loHz / 1000.0, hazeFloor.hiHz / 1000.0, -hazeFloor.levelDb, 100.0 * hazeFloor.openShare, r.haze.maxCutDb);
+        else
+            std::snprintf(b, sizeof b, "Stage 2: a haze floor from %.1f to %.1f kHz, %.0f dB under the song, was found but not treated (the stage was backed off).",
+                          hazeFloor.loHz / 1000.0, hazeFloor.hiHz / 1000.0, -hazeFloor.levelDb);
+        r.notes.push_back(b);
     }
     // Stage 3, line rule: the sibilants the last attempt turned down, as stretches of the song (frame f covers
     // samples [f*hop - (n - hop), f*hop + hop)).
@@ -272,6 +295,13 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
             sr.status = "applied";
             sr.numbers = {{"strength", str[k - 2]}, {"mean_cut_db", st[k - 2].meanCutDb}, {"max_cut_db", st[k - 2].maxCutDb},
                           {"active_frame_fraction", st[k - 2].activeFraction}};
+        }
+        if (k == 2 && sr.status == "applied" && r.haze.found) {
+            sr.numbers.push_back({"haze_floor_lo_hz", r.haze.loHz});
+            sr.numbers.push_back({"haze_floor_hi_hz", r.haze.hiHz});
+            sr.numbers.push_back({"haze_floor_level_db_re_song", r.haze.levelDb});
+            sr.numbers.push_back({"haze_floor_open_share", r.haze.openShare});
+            sr.numbers.push_back({"haze_floor_max_cut_db", r.haze.maxCutDb});
         }
         if (k == 3 && sr.status == "applied" && s.sibilanceLineDb > 0.0) {
             double largest = 0.0;
@@ -415,6 +445,8 @@ ChainSettings presetSettings(Preset p) {
         s.sibilanceBurstCreditDb = 0.0; // v1.1.1: Gentle never turns a top-end band down past the limits
         s.sibilanceLineRatio = 1.0 / 0.6; // line rule: at the preset's strength a sibilant comes down to the line
         s.sibilanceLineMaxCutDb = 6.0;    // ... by at most 6 dB
+        s.hazeFloorMaxCutDb = 10.0;           // a haze floor found in the gaps comes down by at most 10 dB ...
+        s.hazeFloorRatio = 1.0 / (0.6 * 0.85); // ... at the preset's stage-2 strength
         s.resonanceThresholdDb = 8.0;
         s.declickK = 12.0;
     } else {
@@ -430,6 +462,8 @@ ChainSettings presetSettings(Preset p) {
         s.sibilanceBurstCreditDb = 2.0; // v1.1.1: Deep may go further on a song that really is full of harsh "s" sounds
         s.sibilanceLineRatio = 1.0;     // line rule: down to the line
         s.sibilanceLineMaxCutDb = 12.0; // ... by at most 12 dB
+        s.hazeFloorMaxCutDb = 12.0;     // a haze floor found in the gaps comes down by at most 12 dB
+        s.hazeFloorRatio = 1.0;
         s.resonanceThresholdDb = 7.0;
         s.declickK = 10.0;
     }

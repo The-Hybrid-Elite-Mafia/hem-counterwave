@@ -119,6 +119,106 @@ their method.
 **What the repair must do.** Remove the noise layer in the affected band only, keep hi-hats and S sounds (real
 transients and real air), work on a solo voice as well as a full mix, and change nothing below the affected band.
 
+Fizz (item 1) and shimmer (the other half of item 4) are not fixed yet. Haze is; see below.
+
+### Atmos Air Clean, haze (item 4): built
+
+**Published method (looked up).** Haze is a noise floor, so the method is the one for broadband noise: learn the
+floor's spectrum from stretches where only the floor sounds, then turn each time-frequency cell down by how far it
+stands over that floor. The restoration tools do the first step by hand ("learn" a noise profile from a few seconds
+of pure noise) or in an adaptive mode that follows a floor that moves [RX-dn][AU-dn] (product manuals; search summary
+only). The published automatic way to find the floor without being told where it lies open is minimum statistics:
+the lowest the smoothed power of a band gets within a window is the floor, corrected for the known bias of a minimum
+[M01] (abstract and summaries only; the bias formula of the paper was not read, the bias is measured on the song
+instead, see step 4). Cohen's IMCRA [C01][C03] adds a check that signal is absent before the minimum is trusted.
+The removal step is the decision-directed Wiener / log-spectral rule [EM84][EM85] in its two-step form [P06], the
+same code the steady-hiss engine uses.
+
+**What the repair must do.** Take the haze down by 3 dB or more of the error against the clean song (gate 7), in a
+full mix with drums; leave hits, S sounds and held notes at their level; and change nothing in a song without haze.
+
+**Where 1.3.1 fell short.** Stage 2 of the chain already had a haze rule: a running-minimum floor per bin, and a
+subtraction above it. Two guards inside the rule switch it off in any song with a hi-hat: a bin is only trusted
+when its level moves by less than 12 dB over two seconds, and every bin is kept for 150 ms after it rose. In the
+test mix (about 52 hat hits in 12 s) nothing is left to act on: the engine alone removed 0.00 / 0.02 / 0.20 dB at
+light / medium / heavy (mark 3 dB). Noise Phantom's finder does not take this haze either (it breathes and is
+band-limited). Measured ceiling with the true floor known and the same kind of gain: about 3.3 / 3.8 / 4.4 dB at
+a 7.2 dB cut, 4.0 / 4.7 / 5.5 dB at 12 dB. So 3 dB is within reach, but only with a floor that is found in the
+gaps between the hits.
+
+**What was built: a haze floor finder** (`engines/clean/HazeFloor.h`), used by stage 2 before the old rule.
+
+1. The spectrum from 2 kHz up is cut into bands 1.5 kHz wide, stepped by 0.75 kHz. The level of each band is read
+   frame by frame (43 ms frames, 11 ms apart).
+2. In every quarter second the quietest 40% of the frames give the floor. They must be level with each other
+   within 2.5 dB: a flat bottom. A hi-hat tail keeps falling; pooled noise holds its level.
+3. The floor must always be there: no more than 8 dB over the lowest level the band reaches within 3 s either
+   side, and at least -60 dB re the song in that band. A band counts when this holds for half of the song or more
+   and the band looks like noise in the frames on its floor (spectral flatness 0.42 or more; noise gives 0.56 to
+   0.76, the partials of a held note far less). The bands that count must run together over an octave or more and
+   add up to at least -45 dB and at most -12 dB re the song.
+4. The floor's spectrum, per bin, is the mean of the frames on the floor. Where a held voice sits in the band that
+   mean is floor plus voice, so the floor is read from the dips instead: the lowest the bin gets within half a
+   second either side (minimum statistics), scaled by how far the dips of pure noise lie under its mean; that
+   ratio is measured on the band of the same song that looks most like noise. A median across 17 bins drops a
+   partial that never moves. The floor's breathing is each band's floor track over time.
+5. Removal: the two-step rule [P06], with one addition of our own: the decision-directed estimate lags a frame
+   behind a drum hit and softened its first 40 ms, so it is never taken lower than the ratio read across the 13
+   bins around the cell in the same frame. A cell at the floor comes down by at most 10 dB (Gentle) or 12 dB
+   (Deep). **This depth is a sound choice and is the owner's call:** at the old Gentle stage depth (7.2 dB) light
+   haze came down 2.9 dB, a hair under the 3 dB mark.
+6. Where no floor is found, stage 2 does exactly what it did in 1.3.1 (tested: bit-identical).
+7. Safety checks (item 20): what the haze rule took out of each cell is credited as the repair, cell by cell, and
+   no more than that (`explainedChange`, `hazeAllowance` in `core/continuum/Continuum.cpp`). Everything else the
+   spectral stages did is judged as before. Before this, the checks cut light haze back to 70% and threw the
+   medium and heavy repair out ("stereo_corr": the haze is different in left and right, so taking it away changes
+   the stereo picture, which is the repair itself).
+
+**Result, QA gate 7, full mix, seed 31 (Linux; the Windows-order song gives the same numbers):**
+
+| haze | 1.3.1 engine alone | 1.3.1 with safety checks | now engine alone | now with safety checks |
+|---|---|---|---|---|
+| light (-36 dB) | 0.00 dB | 0.00 dB | 3.36 dB | 3.33 dB |
+| medium (-30 dB) | 0.02 dB | 0.00 dB | 4.01 dB | 4.01 dB |
+| heavy (-24 dB) | 0.20 dB | 0.16 dB | 4.77 dB | 4.77 dB |
+
+Music harm (drums, bass, tone, stereo; limit +0.5 dB): 0.004 / 0.018 / 0.061 dB. The undamaged original: no floor
+found, -400 dB (unchanged). The spectral slot's failed checks: 18 to 13; no check that passed now fails.
+First build, before the fixes below (seeds 7 and 1234): 3.23 / 4.04 / 4.82 and 3.26 / 3.97 / 4.76 dB.
+
+**What the new unit tests found and what was changed** (`tests/integration/test_haze_floor.cpp`, a held voice with
+a weak hi-hat every half second, haze at -36 / -30 / -24 dB):
+
+- The first build softened the hits: inside them the song ended 0.7 to 0.9 dB further from the clean one than the
+  hazy song was. Cause: the one-frame lag of the decision-directed estimate. With the across-frequency read of
+  step 5 the hits keep their level within 0.09 dB.
+- A song with noise in its first third only was read as haze (the song's own silence after it counted as a flat
+  floor). Now a band is only open where it holds at least -60 dB re the song; that song is left alone.
+- Where the held voice sat in the haze band (4 to 6.5 kHz) the floor read 5 to 6 dB too high: voice plus haze.
+  With the dips of step 4 the floor is within 0.3 dB of the true haze on average (mean error 0.65 to 0.77 dB while
+  the haze itself moves over 3 to 6 dB), and the repair there went from 1.3 to 3.3 dB (haze at -30 dB).
+- Final numbers on that song: error 2-18 kHz down 3.7 to 6.6 dB (1.3.1 stage: 0.0 to 3.3 dB); found level within
+  2 dB of the true one; change below 1.5 kHz under -87 dB re song.
+
+**Clean songs.** 130 songs without haze (the QA clean songs of seeds 31 and 7, the QA songs damaged by every other
+defect, 48 lab songs of 12 and 30 s): no floor found in any. Earlier prototype rules had found one in a clean held
+voice with a steady noise-like top band and in two warble-damaged songs; the per-frame flatness test and the level
+gates ended that.
+
+**Cost.** About 1 s more on a 3 minute song (45 to 46 s for stage 2 on this machine); no extra memory to speak of.
+
+**Known limits.**
+
+- A deliberate, steady noise bed (tape hiss, vinyl noise, rain, a held noise sweep) has the same statistics as
+  haze and is turned down like it. The same limit as Noise Phantom.
+- Haze that is covered by music for more than half of the song in every band is not found (lab "mix",
+  "plucked-string" and "hi-hats" songs with haze added: not found; they are left as 1.3.1 left them).
+- Haze that is there for only part of a song, or that is fainter than -45 dB re the song, is left alone. So is a
+  floor louder than -12 dB re the file: a file that is mostly noise (a noise or effects stem) is the sound itself.
+- Under a dense, low held note (partials closer than about 100 Hz apart, no vibrato) the floor cannot be seen
+  between the partials; the median of step 4 is then the only guard. Not measured.
+- Not judged by ear. All numbers are on made test songs; no real AI-generated song with haze has been through it.
+
 ## Item 2. Pop Surge (thumps, low-frequency pulses)
 
 **Published method (looked up).** A thump is a long low-frequency pulse added to the music. Godsill and Rayner separate
@@ -616,6 +716,13 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
 - [EM84][EM85] Y. Ephraim, D. Malah, MMSE short-time spectral amplitude / log-spectral amplitude estimators, IEEE
   Trans. ASSP 1984, 1985. https://malah.net.technion.ac.il/
 - [C01][C03] I. Cohen, OM-LSA and IMCRA noise estimation, 2001-2003. https://webee.technion.ac.il/people/IsraelCohen/
+- [M01] R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum statistics",
+  IEEE Trans. Speech and Audio Processing 9(5), 2001 (abstract and summaries only).
+  https://www.iks.rwth-aachen.de/publikationen/publications-detail//martin01c/
+- [RX-dn] iZotope RX, Spectral De-noise manual: learned noise profile, adaptive mode (search summary only).
+  https://s3.amazonaws.com/izotopedownloads/docs/rx9/en/spectral-de-noise/index.html
+- [AU-dn] Adobe Audition, noise reduction / "Capture Noise Print" (search summary only).
+  https://helpx.adobe.com/audition/using/noise-reduction-restoration-effects.html
 - [P06] C. Plapous, C. Marro, P. Scalart, "Improved signal-to-noise ratio estimation for speech enhancement" (two-step
   noise reduction), IEEE TASLP 2006. https://hal-univ-tlse3.archives-ouvertes.fr/INRIA/inria-00450766v1
 - [CMS] "Custom mid-side signals" for running a one-channel enhancer on stereo (Dolby), 2022.
