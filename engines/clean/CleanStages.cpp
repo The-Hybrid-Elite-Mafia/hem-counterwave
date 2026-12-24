@@ -272,6 +272,9 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t 
 
 namespace {
 
+// Line rule: where the middle of a sibilant's energy must lie at the earliest, as a share of its length.
+constexpr double kSibilantMiddle = 0.38;
+
 // v1.1.1 budget self-limit for the sibilance stage. The cut field g (only bins in [a, b) differ from 1) is scaled in dB
 // (g -> g^s, 0 <= s <= 1) so that, measured on the channel-linked magnitude:
 //   - in every 4 s phrase window, no 1/3-octave band between 4 and 16.5 kHz loses more than phraseLimitDb, and
@@ -405,7 +408,10 @@ void limitSibilanceToBudget(Field& g, const Field& mag, double fs, std::size_t n
 } // namespace
 
 Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n, double strength, double thresholdDb, StageStats* st,
-                     double ratio, double maxCutDb, bool shaped, double songLimitDb, double phraseLimitDb, double burstCreditDb) {
+                     double ratio, double maxCutDb, bool shaped, double songLimitDb, double phraseLimitDb, double burstCreditDb,
+                     double lineDb, std::vector<SibilantEvent>* events) {
+    if (events) events->clear();
+    const bool lineRule = lineDb > 0.0;
     Field g(mag.frames, mag.bins, 1.0);
     const std::size_t a = hzToBin(4000.0, fs, n, mag.bins), b = hzToBin(13000.0, fs, n, mag.bins);
     const std::size_t v0 = hzToBin(150.0, fs, n, mag.bins), v1 = hzToBin(1000.0, fs, n, mag.bins);
@@ -432,7 +438,50 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
         voiced[f] = et > 0.0 ? ev / et : 0.0;
         vlev[f] = 10.0 * std::log10(et + kEps);
     }
-    const auto onsets = attackOnsets(mag, fs, n);
+    // Line rule: the level of everything from 100 Hz to 4 kHz while the song is playing, and the line under it.
+    double lineLevelDb = 0.0;
+    std::vector<double> body, core, upper; // per frame: power below 4 kHz; power per bin in 5-10 kHz and in 13-16 kHz
+    double fileAll = 0.0, upperAll = 0.0;
+    bool topKnown = false;
+    std::size_t undecided = 0;
+    if (lineRule && mag.frames > 0) {
+        const std::size_t c0 = hzToBin(100.0, fs, n, mag.bins), c1 = hzToBin(4000.0, fs, n, mag.bins);
+        const std::size_t m0 = hzToBin(5000.0, fs, n, mag.bins), m1 = hzToBin(10000.0, fs, n, mag.bins);
+        const std::size_t t0 = hzToBin(13000.0, fs, n, mag.bins), t1 = hzToBin(16000.0, fs, n, mag.bins);
+        body.assign(mag.frames, 0.0);
+        core.assign(mag.frames, 0.0);
+        upper.assign(mag.frames, 0.0);
+        for (std::size_t f = 0; f < mag.frames; ++f) {
+            for (std::size_t k = c0; k < c1; ++k) body[f] += mag.at(f, k) * mag.at(f, k);
+            for (std::size_t k = m0; k < m1; ++k) core[f] += mag.at(f, k) * mag.at(f, k) / static_cast<double>(std::max<std::size_t>(1, m1 - m0));
+            // a file sampled too low to hold 13-16 kHz: no test (upper stays 0)
+            if (16000.0 < 0.5 * fs)
+                for (std::size_t k = t0; k < t1; ++k) upper[f] += mag.at(f, k) * mag.at(f, k) / static_cast<double>(std::max<std::size_t>(1, t1 - t0));
+            upperAll += upper[f] * static_cast<double>(t1 - t0);
+            for (std::size_t k = 0; k < mag.bins; ++k) fileAll += mag.at(f, k) * mag.at(f, k);
+        }
+        // The file has a top end: over the whole file, 13-16 kHz holds more than a hundred-millionth of the power
+        // (-80 dB re the file). A file low-passed under 13 kHz holds nothing there.
+        topKnown = upperAll > 1e-8 * fileAll;
+        std::vector<double> sorted = body;
+        std::sort(sorted.begin(), sorted.end());
+        const double loud = sorted[static_cast<std::size_t>(0.95 * static_cast<double>(mag.frames - 1))];
+        double sum = 0.0;
+        std::size_t playing = 0;
+        for (double v : body)
+            if (v > 0.01 * loud) { sum += v; ++playing; }
+        lineLevelDb = 10.0 * std::log10(sum / static_cast<double>(std::max<std::size_t>(1, playing)) + kEps) - lineDb;
+    }
+    auto onsets = attackOnsets(mag, fs, n);
+    // Line rule: a hit is a jump of something real below 4 kHz. attackOnsets measures the jump only, so the faint low
+    // skirt of a sibilant that starts out of silence reads as one. Here the level below 4 kHz at the jump must be
+    // within 30 dB of the body level and within 10 dB of the level in the sibilant band at that moment (a drum hit
+    // has at least as much below 4 kHz as above; a sibilant has next to nothing there).
+    if (lineRule) {
+        const double audible = std::pow(10.0, (lineLevelDb + lineDb - 30.0) / 10.0);
+        for (std::size_t f = 0; f < mag.frames; ++f)
+            if (onsets[f] && (body[f] < audible || body[f] < 0.1 * std::pow(10.0, edb[f] / 10.0))) onsets[f] = 0;
+    }
     // A voice must actually be there: the low-mid level has to be within 40 dB of its loudest point in the file, so
     // the faint low end of a hi-hat track cannot pass for a singer.
     const double vMax = mag.frames ? *std::max_element(vlev.begin(), vlev.end()) : 0.0;
@@ -449,8 +498,15 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
             if (vlev[i] < vMax - 40.0) vNear = std::min(vNear, 0.0);
         const bool isVoicedNearby = vNear > 0.7;
         const double excess = edb[f] - med - thresholdDb;
-        if (excess > 0.0 && harm[f] < 0.4 && isVoicedNearby) cut[f] = strength * std::min(maxCutDb, ratio * excess);
+        // Line rule: the voice is looked for around the whole sibilant below (a sibilant often stands in the breath
+        // before a phrase, with silence on one side).
+        if (lineRule) {
+            if (excess > 0.0 && harm[f] < 0.4) cut[f] = 1.0;
+        } else if (excess > 0.0 && harm[f] < 0.4 && isVoicedNearby) {
+            cut[f] = strength * std::min(maxCutDb, ratio * excess);
+        }
     }
+    const double hopSec = static_cast<double>(n / 4) / fs;
     // A sibilant is held for at least ~50 ms (5 frames). Shorter bursts are the noisy attack of a pluck, a pick or a
     // hi-hat and are left alone. So is a burst that starts within +-3 frames of a broadband attack (attackOnsets: a
     // struck string, a drum, a clap), whereas a sibilant only lights up the top.
@@ -467,8 +523,51 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
         for (std::size_t i = f; i < e; ++i) peakDb = std::max(peakDb, edb[i]);
         std::size_t plateau = 0;
         for (std::size_t i = f; i < e; ++i) plateau += edb[i] >= peakDb - 6.0;
-        if (e - f < 5 || attack || plateau < 4)
+        if (e - f < 5 || attack || plateau < 4) {
             for (std::size_t i = f; i < e; ++i) cut[i] = 0.0;
+        } else if (lineRule) {
+            // The whole sibilant against the line: its plateau (frames within 3 dB of its peak). Under the line, or
+            // too long to be a sibilant (a noise sweep, a wash): left alone.
+            double sum = 0.0;
+            std::size_t top = 0;
+            for (std::size_t i = f; i < e; ++i)
+                if (edb[i] >= peakDb - 3.0) { sum += std::pow(10.0, edb[i] / 10.0); ++top; }
+            const double over = 10.0 * std::log10(sum / static_cast<double>(std::max<std::size_t>(1, top)) + kEps) - lineLevelDb;
+            // a voice within a quarter of a second of it (sung frames: 150-1000 Hz mostly harmonic and not faint)
+            const auto reach = static_cast<std::size_t>(0.25 / hopSec);
+            bool voice = false;
+            for (std::size_t i = f >= reach ? f - reach : 0; i < std::min(mag.frames, e + reach) && !voice; ++i)
+                voice = voiced[i] > 0.7 && vlev[i] >= vMax - 40.0;
+            // It swells and holds: a struck sound (a hi-hat, a pick, a pluck) is loudest at its very start and dies
+            // away, so the middle of its energy lies early in the event; a sibilant's lies near the middle.
+            double e0 = 0.0, e1 = 0.0;
+            for (std::size_t i = f; i < e; ++i) {
+                const double p = std::pow(10.0, edb[i] / 10.0);
+                e0 += p;
+                e1 += p * (static_cast<double>(i - f) + 0.5);
+            }
+            const bool swells = e0 > 0.0 && e1 / e0 >= kSibilantMiddle * static_cast<double>(e - f);
+            const std::size_t lead = std::min<std::size_t>(4, f);
+            // Its hiss falls away above 12 kHz: per Hz, what the burst adds in 13-16 kHz is at least 10 dB under
+            // what it adds in 5-10 kHz. A sibilant is noise shaped by the mouth; a hi-hat or a cymbal is as strong up
+            // there as it is lower down.
+            double coreBefore = 0.0, coreIn = 0.0, topBefore = 0.0, topIn = 0.0;
+            for (std::size_t i = f - lead; i < f; ++i) {
+                coreBefore += core[i] / static_cast<double>(std::max<std::size_t>(1, lead));
+                topBefore += upper[i] / static_cast<double>(std::max<std::size_t>(1, lead));
+            }
+            for (std::size_t i = f; i < e; ++i) {
+                coreIn += core[i] / static_cast<double>(e - f);
+                topIn += upper[i] / static_cast<double>(e - f);
+            }
+            const bool fallsAway = topIn - topBefore < 0.1 * std::max(0.0, coreIn - coreBefore);
+            const bool sibilant = over > 0.0 && voice && swells && fallsAway && static_cast<double>(e - f) * hopSec <= 0.4;
+            // A file with nothing above 13 kHz cannot show that test either way: there an S is left alone and counted.
+            if (sibilant && !topKnown) ++undecided;
+            const double c = sibilant && topKnown ? std::clamp(strength * ratio, 0.0, 1.0) * std::min(maxCutDb, over) : 0.0;
+            for (std::size_t i = f; i < e; ++i) cut[i] = c;
+            if (c > 0.0 && events) events->push_back({f, e, over, c});
+        }
         f = e;
     }
     // A drum hit that lands inside a sibilant keeps its attack: no cut from 2 frames before to 4 frames after any
@@ -512,8 +611,9 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
             g.at(f, k) = dbToLin(-c * taper);
         }
     }
-    limitSibilanceToBudget(g, mag, fs, n, a, b, thresholdDb, songLimitDb, phraseLimitDb, std::max(0.0, burstCreditDb));
+    if (!lineRule) limitSibilanceToBudget(g, mag, fs, n, a, b, thresholdDb, songLimitDb, phraseLimitDb, std::max(0.0, burstCreditDb));
     fillStats(g, a, b, st);
+    if (st) st->undecidedSibilants = undecided;
     return g;
 }
 

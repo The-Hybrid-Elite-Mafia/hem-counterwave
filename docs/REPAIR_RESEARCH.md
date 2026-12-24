@@ -406,11 +406,97 @@ and do nothing when the stems do not bleed (item 19).
 
 ## Items 5, 18. Sibilance Zero (harsh S)
 
+**Status: built and tested, switched OFF on this branch until the owner says go** (see "Why it is off").
+
 **Published method (looked up).** Split-band or spectral de-essing: detect S sounds by the ratio of energy in the
 sibilant band to the whole voice, then turn down only that band, only while the S lasts, only by the excess. [M-de][AV]
+The patent literature states the detection rule the same way: a sibilant is too loud when its level stands too high
+against the long-term level of the non-sibilant voice, and the cut is the excess over that line. [SIB] (search
+summary only). Mixing practice agrees: a de-esser is set on the vocal track, with a threshold only the loud S
+crosses. [SOS-de] (search summary only)
 
 **What the repair must do.** Reduce an S that is too loud to the level of a natural S, leave natural S sounds alone
-(item 18), and find the voice inside a full mix.
+(item 18), and tell an S from a hi-hat or a cymbal.
+
+**Where 1.3.1 fell short.** Stage 3 of the chain marks every frame whose 4.5-12 kHz level stands 6 dB over that
+band's own running median, so every S counts, natural or not, and every one is shaved a little: a self-limit then
+holds the whole stage to 0.6 dB of loss per band over the song. Result: too-loud S sounds come down by 0.6 to
+1.5 dB on a vocal stem (mark 3 dB), and a clean song is changed all the same (-41.4 dB on a clean vocal stem,
+-58.6 dB on a clean mix; mark -60 dB). The safety checks keep all of it; the engine is the limit.
+
+**What was built: the "line" rule** (`engines/clean/CleanStages.h`, `sibilanceGains`, `lineDb > 0`).
+
+1. Body level: the mean power of everything from 100 Hz to 4 kHz over the frames within 20 dB of the song's loud
+   level. The line lies 8.5 dB under it.
+2. A sibilant is found by the 1.3.1 tests (noise-like, 50 ms or longer, holds a plateau, no drum hit at its start)
+   with these changes: at most 0.4 s long; a voice within a quarter of a second (was: within 85 ms, which threw out
+   an S in the breath before a phrase); a "drum hit" must be a jump of something real below 4 kHz (was: the faint
+   low skirt of an S starting out of silence read as a hit and threw out about a quarter of the S sounds in the
+   test voice).
+3. Two tests tell an S from a struck sound: it swells and holds (the middle of its energy lies at least 38% of the
+   way through it; a hi-hat or a pluck is loudest at its start), and its hiss falls away above 12 kHz (per Hz,
+   what the burst adds in 13-16 kHz is at least 10 dB under what it adds in 5-10 kHz; a cymbal is as strong up
+   there as lower down). A file with nothing above 13 kHz cannot show the second test: there every S is left alone
+   and the report says so.
+4. The sibilant is judged whole: its plateau level in 4.5-12 kHz against the line. Under the line: untouched,
+   exactly. Over the line: the whole S comes down by what it stands over, at most 6 dB (Gentle) or 12 dB (Deep).
+   The 0.6 dB self-limit is not used; the line is the limit.
+5. Safety checks: the chain reports each S it turned down (start, end, how far over the line, the cut), and
+   Continuum credits change inside those stretches in 4-13 kHz to the defect, the way it credits a click.
+
+**Result with the rule switched on** (gate 7, shared slot, safety checks on; Linux order; dB the S error drops):
+
+| | 1.3.1 | line rule, seed 31 | seed 7 | seed 1234 |
+|---|---|---|---|---|
+| vocal stem, light (S +4 dB) | 1.51 FAIL | **4.00** | 4.82 | 5.72 |
+| vocal stem, medium (+8 dB) | 0.87 FAIL | **10.45** | 9.89 | 8.81 |
+| vocal stem, heavy (+12 dB) | 0.59 FAIL | **7.86** | 7.02 | 6.02 |
+| full mix, light / medium / heavy | 0.27 / 0.24 / 0.62 FAIL | 0.00 / 0.00 / 0.00 FAIL | same | same |
+| clean vocal stem changes by | -41.4 dB FAIL | **-63.8 dB** | -64.7 | -64.5 |
+| clean full mix changes by | -58.6 dB FAIL | **-400 dB** (untouched) | -400 | -400 |
+
+Safety checks keep 100% on the stem. Heavy is under medium because Gentle stops at 6 dB per S and a heavy S stands
+8 to 12 dB over the line. The Windows-order song gives the same stem numbers (scratch copy, order forced).
+
+On clean songs, stage 3 alone with the rule on: 66 different clean songs (every clean test song of seeds 31, 7,
+1234, 99 and 18 lab songs: mix, plucked strings, hi-hats) - nothing turned down in 65; in one (the seed 99 vocal
+stem) three natural S sounds touch the line and move by under 0.05 dB (-74.3 dB re song).
+
+New unit tests (`tests/integration/test_sibilance_line.cpp`, 5 tests, lab voice with S sounds laid over sung
+notes): natural S untouched (-300 dB); loud S: 13 of 13 found, error down 6.5 / 11.3 / 8.5 dB Gentle and
+6.5 / 13.2 / 18.5 dB Deep for S sounds 6 / 10 / 14 dB too loud; clean mix, hi-hats, plucks and voice untouched; a
+file low-passed at 11 kHz left alone with the note; rule off = 1.3.1.
+
+**Why it is off.** In the test's full mix the rule finds nothing over the line, so it does nothing there. The
+three marks "at least 70% of the engine's own improvement survives the safety checks" (full mix, light, medium,
+heavy) passed in 1.3.1 because the old stage shaved 0.24 to 0.62 dB there and the checks kept it; with nothing
+done they read 0 and fail. Five marks that failed would pass (three vocal-stem repairs, both clean-song marks) and
+three that passed would fail. The branch rule is that a fix which breaks a passing mark is undone, so the presets
+keep `sibilanceLineDb = 0` (1.3.1 behaviour, bit for bit) and the rule waits for the owner's decision.
+
+**Test fairness (found on this branch, tests not changed).** In the test song (`gen::musicBed`) the lead vocal is
+19.7 dB under the mix (measured, seeds 31 and 7: drums -1.7, bass -5.8, keys -14.7, lead -19.7 dB re the mix). A
+natural S then sits about 28 dB under the mix and the heaviest "too loud" S about 16 dB under it, while the
+hi-hats reach -8 dB re the mix in the same band. The loudest damaged S is 7.5 dB quieter than the hats, so no
+rule that leaves hi-hats alone can call it too loud; the full-mix rows cannot be passed on this song by a
+de-esser that is safe on real mixes. A lead vocal normally sits near the top of a mix, not 20 dB under it.
+Raising the vocal in the test song means changing the test, which is the owner's call. Second point: on the vocal
+stem a natural S (-8 +/- 2 dB re the voice) and a "light" too-loud S (+4 dB) touch, so the light row only passes
+with the line set where this test voice needs it (8.5 dB); at 9.0 dB a first stand-alone version of the rule
+already moved the clean stem on 3 of 5 seeds.
+
+**Known limits.**
+- In a full mix only an S that stands over the level of the whole mix is turned down. Judging an S against the
+  voice inside a mix needs the voice separated first; not built.
+- The "falls away above 12 kHz" test was tuned on made S sounds (noise from 5 to 10 kHz). A real S that is
+  bright above 12 kHz, or a vocal with a strong air boost, would be read as a cymbal and left alone. A dull
+  cymbal or shaker (rolled-off top, but not cut off) that swells and holds could be read as an S.
+- A file with nothing above 13 kHz is left alone by this stage.
+- The 50 ms release of the cut reaches a little past the end of the S (measured -61 to -73 dB re song outside
+  the S sounds, 80 ms edge left out).
+
+**Not proven.** No real singer was tested: the repo holds no vocal recording long enough. Not judged by ear.
+Windows numbers come only with the first push that has the rule on.
 
 ## Item 7. Resonance Guard (ringing, whistles)
 
@@ -572,6 +658,10 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
 - [M-cep] MathWorks, "Cepstrum Analysis". https://www.mathworks.com/
 - [AV] Avid, "What is spectral de-essing". https://www.avid.com/
 - [iZ] iZotope, "How to find and fix resonant frequencies". https://www.izotope.com/
+- [SIB] "Sibilance detection and mitigation", US 10867620 (search summary only).
+  https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/10867620
+- [SOS-de] Sound On Sound, "Techniques for vocal de-essing" (search summary only).
+  https://www.soundonsound.com/techniques/techniques-vocal-de-essing
 - [D09] "Automated Equalization for Room Resonance Suppression", DAFx 2009 (search summary only).
   https://dafx.de/paper-archive/details/D6LuM-727vTaTBD4ftc-7Q
 - [FB] "Method and apparatus for suppressing acoustic feedback in an audio system", US 5717772 (search summary

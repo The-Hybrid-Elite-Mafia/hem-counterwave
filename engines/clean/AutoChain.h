@@ -30,6 +30,10 @@ namespace cw::clean {
 
 enum class Preset { GentleClean, DeepClean };
 
+// The line of the stage 3 "line" rule when it is switched on (ChainSettings::sibilanceLineDb): 8.5 dB under the
+// level of everything below 4 kHz.
+inline constexpr double kSibilanceLineDb = 8.5;
+
 struct ChainSettings {
     std::string presetName = "Gentle Clean";
     double strength = 0.6;               // 0..1, master strength for stages 1-4 (0 = exact bypass)
@@ -41,6 +45,15 @@ struct ChainSettings {
     double sibilanceSongLimitDb = 0.6;   // v1.1.1: largest whole-song loss of any 4-16.5 kHz band / the top end (0 = off)
     double sibilancePhraseLimitDb = 2.4; // v1.1.1: largest loss of any 4-16.5 kHz band in a 4 s phrase (0 = off)
     double sibilanceBurstCreditDb = 0.0; // v1.1.1: extra loss allowed when the band really is full of sibilant bursts
+    // Repair list items 5 and 18: the "line" rule of stage 3 (CleanStages.h). A sibilant is too loud when its level
+    // stands over a line this many dB under the level of everything below 4 kHz; it is turned down to the line and
+    // a sibilant under the line is left alone. 0 = the 1.3.1 rule (ratio, max cut and budget limits above).
+    // Built and tested but OFF until Steve says go: switched on (kSibilanceLineDb) it repairs a vocal stem and
+    // leaves clean songs untouched, and it also stops doing anything in the test's full mix, where three "70% of
+    // the repair survives" marks then read zero (docs/REPAIR_RESEARCH.md, items 5 and 18).
+    double sibilanceLineDb = 0.0;
+    double sibilanceLineRatio = 1.0;    // share of the excess that goes = min(1, stage strength x this)
+    double sibilanceLineMaxCutDb = 6.0; // largest cut of one sibilant
     double resonanceThresholdDb = 8.0;   // how far a peak must stand above its neighbours to count as ringing
     bool staticResonance = true;         // stage 4 also looks for a fixed resonance that is on for the whole song and
                                          // removes it with its exact inverse (ResonanceFit.h); cut = strength x boost
@@ -104,6 +117,13 @@ struct RemovedTone {
     double cutDb = 0.0;   // how much of that was taken out (stage strength x foundDb)
 };
 
+// A sibilant stage 3 found over the line and turned down (CleanStages.h, "line" rule).
+struct RemovedSibilant {
+    double startSec = 0.0, endSec = 0.0; // the stretch of the song its frames cover
+    double overLineDb = 0.0;             // how far it stood over the line
+    double cutDb = 0.0;                  // how far it was turned down
+};
+
 struct ChainReport {
     std::string preset;
     double requestedStrength = 0.0;
@@ -116,6 +136,7 @@ struct ChainReport {
     double outputPeakDbfs = -400.0;
     std::vector<RemovedResonance> staticResonances; // stage 4, fixed resonances removed (empty: none found)
     std::vector<RemovedTone> steadyTones;           // stage 4, steady tones turned down (empty: none found)
+    std::vector<RemovedSibilant> sibilants;         // stage 3, sibilants over the line turned down (empty: none)
     std::vector<std::string> notes;
 };
 

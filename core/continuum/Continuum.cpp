@@ -211,6 +211,7 @@ DetectionResult spectralDetect(const AudioBuffer& x, const AudioBuffer& cand, st
 
 struct SlotRun {
     DetectionResult detection, approved;
+    std::vector<std::pair<std::size_t, std::size_t>> sibilantSpans; // spectral slot: S sounds turned down, in samples
     AudioBuffer candidate; // only filled for the spectral slot during detection, and by process()
     bool haveCandidate = false;
 };
@@ -231,6 +232,19 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
             r.detection.diagnostics[n + "_q"] = chain.staticResonances[i].q;
             r.detection.diagnostics[n + "_found_db"] = chain.staticResonances[i].foundDb;
             r.detection.diagnostics[n + "_cut_db"] = chain.staticResonances[i].cutDb;
+        }
+        // S sounds the chain's stage 3 found over its line and turned down (CleanStages.h, "line" rule): counted
+        // here, and the guards credit the change inside them, in 4-13 kHz (explainedChange).
+        {
+            double largest = 0.0;
+            for (const auto& e : chain.sibilants) {
+                largest = std::max(largest, e.cutDb);
+                const auto a = static_cast<std::size_t>(std::max(0.0, e.startSec) * y.sampleRate());
+                const auto b = std::min(y.frames(), static_cast<std::size_t>(e.endSec * y.sampleRate()));
+                if (b > a) r.sibilantSpans.push_back({a, b});
+            }
+            r.detection.diagnostics["sibilants_turned_down"] = static_cast<double>(chain.sibilants.size());
+            r.detection.diagnostics["sibilant_largest_cut_db"] = largest;
         }
         r.detection.diagnostics["steady_tones"] = static_cast<double>(chain.steadyTones.size());
         for (std::size_t i = 0; i < chain.steadyTones.size(); ++i) {
@@ -333,7 +347,11 @@ struct Footprint {
     bool stationary = false; // a steady noise floor: the steady part of the change in each frequency bin
     bool diffuse = false;    // reverb: the change in time-frequency cells where left and right were decorrelated
     double diffuseLoHz = 0.0;
-    bool any() const { return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty(); }
+    // S sounds (spectral slot): the change inside these stretches of the song, between cellLoHz and cellHiHz only.
+    // May be combined with bandsHz (the rest of the change is then looked at for the bands).
+    std::vector<std::pair<std::size_t, std::size_t>> cells;
+    double cellLoHz = 0.0, cellHiHz = 0.0;
+    bool any() const { return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty(); }
 };
 
 Footprint footprintFor(const std::string& id, const DetectionResult& approved, std::size_t N, double fs) {
@@ -432,6 +450,10 @@ std::string fixedResonanceSummary(const DetectionResult& approved, double kept) 
                       get(k + "_end_s"), kept * get(k + "_cut_db"));
         out += b;
     }
+    if (const int sn = static_cast<int>(get("sibilants_turned_down")); sn > 0) {
+        std::snprintf(b, sizeof b, "; %d S sound(s) over the line turned down, the loudest by %.1f dB", sn, kept * get("sibilant_largest_cut_db"));
+        out += b;
+    }
     return out;
 }
 
@@ -445,6 +467,36 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
     }
     if (f.whole) return r;
     const std::size_t N = r.frames();
+    if (!f.cells.empty()) {
+        // Frame fr of the transform covers samples [fr*hop - (n - hop), fr*hop + hop); it is inside when its middle is.
+        const std::size_t n = 2048, hop = 512;
+        std::vector<unsigned char> inside(N / hop + 8, 0);
+        for (std::size_t fr = 0; fr < inside.size(); ++fr) {
+            const std::ptrdiff_t mid = static_cast<std::ptrdiff_t>(fr * hop) - static_cast<std::ptrdiff_t>(n - hop) + static_cast<std::ptrdiff_t>(n / 2);
+            for (const auto& [a, b] : f.cells)
+                if (mid >= static_cast<std::ptrdiff_t>(a) && mid < static_cast<std::ptrdiff_t>(b)) { inside[fr] = 1; break; }
+        }
+        const auto k0 = static_cast<std::size_t>(std::ceil(f.cellLoHz * static_cast<double>(n) / fs));
+        const auto k1 = std::min<std::size_t>(n / 2, static_cast<std::size_t>(std::floor(f.cellHiHz * static_cast<double>(n) / fs)));
+        AudioBuffer inCells(r.channels(), N, fs);
+        for (int c = 0; c < r.channels(); ++c)
+            inCells.channel(c) = stft::transform(r.channel(c), n, hop, [&](std::size_t fr, std::vector<std::complex<double>>& X) {
+                const bool in = fr < inside.size() && inside[fr];
+                for (std::size_t k = 0; k <= n / 2; ++k)
+                    if (!in || k < k0 || k > k1) X[k] = 0.0;
+            });
+        Footprint rest = f;
+        rest.cells.clear();
+        if (!rest.any()) return inCells;
+        // the bands (fixed resonances, steady tones) are looked for in what the cells did not take
+        AudioBuffer zero(r.channels(), N, fs), remainder = r;
+        for (int c = 0; c < r.channels(); ++c)
+            for (std::size_t i = 0; i < N; ++i) remainder.channel(c)[i] -= inCells.channel(c)[i];
+        AudioBuffer more = explainedChange(zero, remainder, rest, fs);
+        for (int c = 0; c < r.channels(); ++c)
+            for (std::size_t i = 0; i < N; ++i) more.channel(c)[i] += inCells.channel(c)[i];
+        return more;
+    }
     if (!f.spans.empty()) {
         // span weight 1 inside, 0.25 ms raised-cosine edges outside
         std::vector<double> m(N, 0.0);
@@ -920,6 +972,13 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
                 if (e.peakScore > 0.0) allowed.push_back({e.peakScore - 30.0, e.peakScore + 30.0}); // the fitted line +- the budget's main lobe
         // Try: full trajectory; protected regions restored; backed off. Judged cumulatively against the original.
         fp = (a.id == "glue") ? Footprint{} : footprintFor(a.id, run->approved, N, fs);
+        if (a.id == "spectral" && !run->sibilantSpans.empty()) {
+            // S sounds that stood over the de-esser's line and were turned down to it: the change inside them, in the
+            // band the de-esser works in, is the repair
+            fp.cells = run->sibilantSpans;
+            fp.cellLoHz = 4000.0;
+            fp.cellHiHz = 13000.0;
+        }
         fullRatio = 0.0;
         AudioBuffer tryOut = weighted(y, *cand, w, 1.0);
         const double proposedE = diffEnergy(tryOut, y); // what the engine proposed, before any guard

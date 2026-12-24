@@ -59,15 +59,20 @@ TfCache buildCache(const AudioBuffer& in) {
 }
 
 // Stages 2-4 at per-stage strengths (str[0..2] = stages 2, 3, 4). Returns the combined gain and per-stage gains.
-Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double str[3], StageStats st[3], Field* each = nullptr) {
+Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double str[3], StageStats st[3], Field* each = nullptr,
+              std::vector<SibilantEvent>* sibilants = nullptr) {
+    if (sibilants) sibilants->clear();
     Field total(c.mag.frames, c.mag.bins, 1.0);
     Field m = c.mag;
     for (int k = 0; k < 3; ++k) {
         if (!s.enableStage[k + 2] || str[k] <= 0.0) { st[k] = {}; if (each) each[k] = Field(c.mag.frames, c.mag.bins, 1.0); continue; }
         Field g = k == 0 ? shimmerHazeGains(m, c.hp, fs, c.n, str[k], &st[k])
-                : k == 1 ? sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k], s.sibilanceRatio,
-                                          s.sibilanceMaxCutDb, s.sibilanceShaped, s.sibilanceSongLimitDb, s.sibilancePhraseLimitDb,
-                                          s.sibilanceBurstCreditDb)
+                : k == 1 ? (s.sibilanceLineDb > 0.0
+                                ? sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k], s.sibilanceLineRatio,
+                                                 s.sibilanceLineMaxCutDb, s.sibilanceShaped, 0.0, 0.0, 0.0, s.sibilanceLineDb, sibilants)
+                                : sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k], s.sibilanceRatio,
+                                                 s.sibilanceMaxCutDb, s.sibilanceShaped, s.sibilanceSongLimitDb,
+                                                 s.sibilancePhraseLimitDb, s.sibilanceBurstCreditDb))
                          : resonanceGains(m, fs, c.n, str[k], s.resonanceThresholdDb, &st[k]);
         for (std::size_t i = 0; i < m.v.size(); ++i) { m.v[i] *= g.v[i]; total.v[i] *= g.v[i]; }
         if (each) each[k] = std::move(g);
@@ -131,6 +136,7 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
     const bool anyTf = s.enableStage[2] || s.enableStage[3] || s.enableStage[4];
     bool tfBypassed = !(anyTf && base > 0.0);
     Field finalEach[3];
+    std::vector<SibilantEvent> sibilantEvents; // stage 3, "line" rule: what the last attempt turned down
     std::optional<TfCache> keptCache;
     if (!tfBypassed) {
         keptCache.emplace(buildCache(in));
@@ -138,7 +144,7 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
         const DifferenceProbe probe(in);
         for (int step = 0;; ++step) {
             Field each[3];
-            const Field g = tfGains(cache, fs, s, str, st, each);
+            const Field g = tfGains(cache, fs, s, str, st, each, &sibilantEvents);
             tfOut = applyGains(cache, in, g);
             auto chk = probe.check(tfOut, s.vocalBodyLimitDb, s.transientLimitDb);
             r.checks.push_back(chk);
@@ -183,6 +189,30 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
                 r.notes.push_back("All of stages 2-4 backed off to zero; the audio passes through them unchanged.");
                 break;
             }
+        }
+    }
+    // Stage 3, line rule: the sibilants the last attempt turned down, as stretches of the song (frame f covers
+    // samples [f*hop - (n - hop), f*hop + hop)).
+    if (!tfBypassed && keptCache && str[1] > 0.0) {
+        const double hop = static_cast<double>(keptCache->n / 4), n = static_cast<double>(keptCache->n);
+        for (const auto& e : sibilantEvents) {
+            const double a = std::max(0.0, static_cast<double>(e.firstFrame) * hop - (n - hop));
+            const double b = std::min(static_cast<double>(in.frames()), static_cast<double>(e.endFrame) * hop);
+            if (b > a) r.sibilants.push_back({a / fs, b / fs, e.overLineDb, e.cutDb});
+        }
+        if (!r.sibilants.empty()) {
+            double largest = 0.0;
+            for (const auto& e : r.sibilants) largest = std::max(largest, e.cutDb);
+            char b[200];
+            std::snprintf(b, sizeof b, "Stage 3: %zu S sound(s) stood over the line (%.1f dB under the level below 4 kHz) and were turned down, the loudest by %.1f dB.",
+                          r.sibilants.size(), s.sibilanceLineDb, largest);
+            r.notes.push_back(b);
+        }
+        if (st[1].undecidedSibilants > 0) {
+            char b[240];
+            std::snprintf(b, sizeof b, "Stage 3: %zu S sound(s) stood over the line but were left alone: this file has nothing above 13 kHz, so an S cannot be told from a cymbal here.",
+                          st[1].undecidedSibilants);
+            r.notes.push_back(b);
         }
     }
     // Stage 4, second part: a fixed resonance that is on for the whole song (ResonanceFit.h). Found on the input,
@@ -242,6 +272,14 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
             sr.status = "applied";
             sr.numbers = {{"strength", str[k - 2]}, {"mean_cut_db", st[k - 2].meanCutDb}, {"max_cut_db", st[k - 2].maxCutDb},
                           {"active_frame_fraction", st[k - 2].activeFraction}};
+        }
+        if (k == 3 && sr.status == "applied" && s.sibilanceLineDb > 0.0) {
+            double largest = 0.0;
+            for (const auto& e : r.sibilants) largest = std::max(largest, e.cutDb);
+            sr.numbers.push_back({"line_db_under_body_level", s.sibilanceLineDb});
+            sr.numbers.push_back({"sibilants_over_the_line", static_cast<double>(r.sibilants.size())});
+            sr.numbers.push_back({"sibilants_left_alone_no_top_end", static_cast<double>(st[1].undecidedSibilants)});
+            sr.numbers.push_back({"largest_sibilant_cut_db", largest});
         }
         if (k == 4 && staticApplied) {
             // these ran whatever happened to the frame-by-frame gains: say so, with their numbers
@@ -375,6 +413,8 @@ ChainSettings presetSettings(Preset p) {
         s.sibilanceMaxCutDb = 6.0;
         s.sibilanceShaped = true;
         s.sibilanceBurstCreditDb = 0.0; // v1.1.1: Gentle never turns a top-end band down past the limits
+        s.sibilanceLineRatio = 1.0 / 0.6; // line rule: at the preset's strength a sibilant comes down to the line
+        s.sibilanceLineMaxCutDb = 6.0;    // ... by at most 6 dB
         s.resonanceThresholdDb = 8.0;
         s.declickK = 12.0;
     } else {
@@ -388,6 +428,8 @@ ChainSettings presetSettings(Preset p) {
         s.sibilanceMaxCutDb = 5.0;
         s.sibilanceShaped = true;
         s.sibilanceBurstCreditDb = 2.0; // v1.1.1: Deep may go further on a song that really is full of harsh "s" sounds
+        s.sibilanceLineRatio = 1.0;     // line rule: down to the line
+        s.sibilanceLineMaxCutDb = 12.0; // ... by at most 12 dB
         s.resonanceThresholdDb = 7.0;
         s.declickK = 10.0;
     }

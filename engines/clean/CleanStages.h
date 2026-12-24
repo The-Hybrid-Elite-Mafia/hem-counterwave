@@ -49,6 +49,9 @@ struct StageStats {
     double meanCutDb = 0.0;     // average attenuation over the bins the stage is allowed to touch
     double maxCutDb = 0.0;
     double activeFraction = 0.0; // fraction of frames where the stage cut more than 1 dB anywhere
+    // Stage 3, line rule: sibilants over the line that were left alone because the file has nothing above 13 kHz, so
+    // they could not be told from a cymbal.
+    std::size_t undecidedSibilants = 0;
 };
 
 // Stage 2. Digital haze: above ~2 kHz (smooth 2-5 kHz onset) each bin's haze floor is tracked by minimum statistics
@@ -78,9 +81,38 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double sampleRate, std:
 // is the bursts themselves (the part of each cut bin more than thresholdDb above its usual level), so a really sibilant
 // song can still be fixed. A limit of 0 or less switches that check off.
 // ratio = 1, maxCutDb = 12, shaped = false and both limits 0 reproduce the pre-v1.0.1 behaviour exactly.
+//
+// "Line" rule (repair list items 5 and 18, docs/REPAIR_RESEARCH.md), used when lineDb > 0. The rule above asks only
+// whether a sibilant stands out of the top end around it, which every sibilant does, so it shaved the natural ones
+// too (a clean vocal changed by -41 dB) and its budget limit then kept it from doing much to the harsh ones (QA gate
+// 7: 0.6 to 1.5 dB). A sibilant is too loud next to the voice it belongs to, not next to the top end. So:
+//   - the "body level" is the level of everything from 100 Hz to 4 kHz while the song is playing (frames within
+//     20 dB of the song's loud frames);
+//   - the line sits lineDb under the body level;
+//   - a sibilant is found by the same tests as above, with these changes: it is at most 0.4 s long; the voice may be
+//     anywhere within a quarter of a second of it (a sibilant often stands in the breath before a phrase); a
+//     "broadband attack" must jump to a level within 30 dB of the body level and within 10 dB of the level in the
+//     sibilant band at that moment (the faint low skirt of a sibilant that starts out of silence is not a drum hit);
+//   - it swells and holds: the middle of its energy lies at least 38% of the way through it (a hi-hat, a pick or a
+//     pluck is loudest at its very start and dies away);
+//   - its hiss falls away above 12 kHz: per Hz, what the burst adds in 13-16 kHz is at least 10 dB under what it
+//     adds in 5-10 kHz (a hi-hat or a cymbal is as strong up there as lower down). A file with nothing above 13 kHz
+//     (13-16 kHz holds less than -80 dB of the whole file's power, or the sample rate is under 32 kHz) cannot show
+//     this either way: there every sibilant is left alone and counted (StageStats::undecidedSibilants);
+//   - it is judged as a whole: its plateau level in 4.5-12 kHz (the frames within 3 dB of its peak) against the
+//     line. Under the line it is left alone, exactly. Over the line the whole sibilant is turned down by its excess
+//     (at most maxCutDb), times min(1, strength x ratio);
+//   - the budget self-limit is not applied: what goes is the excess of a sibilant over the line and nothing else.
+// The sibilants that were turned down are listed in `events`.
+struct SibilantEvent {
+    std::size_t firstFrame = 0, endFrame = 0; // STFT frames [first, end)
+    double overLineDb = 0.0;                   // how far its plateau stood over the line
+    double cutDb = 0.0;                        // how far it was turned down
+};
 Field sibilanceGains(const Field& mag, const Hpss& hp, double sampleRate, std::size_t fftSize, double strength, double thresholdDb,
                      StageStats* st = nullptr, double ratio = 1.0, double maxCutDb = 12.0, bool shaped = false,
-                     double songLimitDb = 0.0, double phraseLimitDb = 0.0, double burstCreditDb = 0.0);
+                     double songLimitDb = 0.0, double phraseLimitDb = 0.0, double burstCreditDb = 0.0, double lineDb = 0.0,
+                     std::vector<SibilantEvent>* events = nullptr);
 
 // Stage 4. Between 2 and 12 kHz, a spectral peak that stands thresholdDb above every other peak within +-1/3 octave each side
 // and 15 dB above the local median is flagged. Only a bin (+-1 bin) flagged in at least half of the surrounding
