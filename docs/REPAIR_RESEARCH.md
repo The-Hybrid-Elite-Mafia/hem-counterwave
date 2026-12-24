@@ -22,6 +22,78 @@ the order forced reproduces the Windows numbers exactly on Linux; the click, cra
 this branch are checked in both orders before they are pushed. Making the two runs draw the same song means changing
 the tests, which is the owner's call.
 
+## Where the work stands (2026-12-24): done, half done, next
+
+Read this first. Work stopped here on the owner's word; no new repair is to be started until he says so.
+"Passes" = every check of that repair in the damage test set (gate 7) passes on GitHub's Windows run with the marks
+unchanged. Nothing on this branch has been judged by ear.
+
+Last Windows run read in full: commit 0715225, **84 failed checks** (gate 1: 8, gate 2: 4, gate 5: 9, gate 7: 61,
+gate 8: 2). The run of the Transient Forge commit (0e10840, run 51635011222): GitHub's Linux half is read (78 failed:
+gate 1: 8, gate 2: 4, gate 5: 8, gate 7: 56, gate 8: 2); its Windows half had not finished when this was written.
+
+### Done: in the app, tested, pushed
+
+| order | repair (list item) | Windows, gate 7 |
+|---|---|---|
+| 1 | Hum Null (8) | passes, 30 of 30 checks |
+| 2 | Noise Phantom (3), switched on with the owner's OK | passes, 20 of 20 |
+| 3 | Pop Surge (2) | passes, 20 of 20 |
+| 4 | Crackle Matrix (9, 17) | passes, 20 of 20 |
+| 5 | Clip Rebuild (10) | passes, 10 of 10 |
+| 6 | Codec Recovery (13) | passes, 10 of 10 |
+| 7 | Resonance Guard, ringing and whistles (7) | passes, 20 of 20 |
+| 8 | Atmos Air Clean, the haze half (4) | passes, 10 of 10 |
+| 9 | Sibilance Zero on a vocal stem, clean song untouched (5, 18), line rule on with the owner's OK | stem and clean checks pass; full mix: see half done |
+| 10 | Label test (gate 8) given a song that really cannot be repaired | the two checks run again and fail, as they should: the app bug is real (see "waiting") |
+| 11 | Transient Forge (12) and the drum-hit part of the safety checks (20) | **Windows not read yet.** Linux, own machine and GitHub: all 10 checks pass, 4.19 / 4.13 / 3.87 dB; three more test songs 4.2 to 4.9 dB; unit set 246 cases, 25,551 checks, 0 failed |
+
+### Half done
+
+| repair (list item) | where it stands | checks still failing on Windows |
+|---|---|---|
+| Stem bleed removal (15, 19) | **Next in line.** Cause found. Fix proven in a scratch build only; one false alarm that does harm still to be closed. No app code changed. Full notes and build plan in its section. | 4 |
+| Impulse Zero (11) | Passes on Linux (light 3.37 dB). On Windows the light case reads 2.09 dB: the two runs draw different clicks. | 1 |
+| Sibilance Zero, full mix (5) | Reads 0.00 / 0.00 / 0.80 dB. In the test mix a hi-hat lands on most S sounds; needs an S finder that works under a hat. Not built. | 5 |
+| Atmos Air Clean, the shimmer half (4) | Looked at, not fixed. | 5 |
+| Fizz Eraser (1) | Not fixed. Light and medium are out of reach as the test is built (fairness finding 4). | 12 |
+| Space Reclaim (14) | Engine not changed. 5 of the 9 marks cannot be met on the test's measure even with the answer known (fairness finding 5). | 18 |
+| AUTO RESTORE on a clean song (16) | Cause found: the test song's voice has real clicks (fairness finding 6). App not changed. | 1 (gate 5) |
+| Safety checks (20) | Drum hits done. Warble, fizz, shimmer, vocal room open. | in the rows of those repairs |
+
+### Not started
+
+- Harmonic Integrity, warble (6): 12 checks fail.
+- Gate 2 and gate 5 leftovers not named above: fizz (3 checks), vocal room (3), warble (3), spectral repair 2.91 dB
+  (mark 3), click repair "70% kept" 0.45, stems clean bed -58.7 dB (mark -60).
+- Spectral Surgeon, Alias Guard, Dynamic Integrity (21-23): not built (gate 1: 7 "not built" rows and the gap-arbiter
+  check).
+- Windows installer (24): last, only after the repairs pass.
+
+### Next, in this order
+
+1. Read the Windows half of run 51635011222 (Transient Forge). If anything that passed at 0715225 now fails, undo
+   commit 0e10840.
+2. Stem bleed (15, 19): the four steps at the end of its section.
+3. Stage 2 (haze/shimmer) on a clean vocal stem: it changes it by -50.7 dB; find out why (part of 19, and shimmer, 4).
+4. Warble (6) together with its safety-check part (20).
+5. Safety checks for fizz, shimmer, vocal room (20).
+6. Impulse Zero on the Windows song (11); click repair's "70% kept" in gate 5.
+7. Spectral Surgeon, Alias Guard, Dynamic Integrity (21-23).
+8. Windows installer (24).
+
+### Waiting on the owner (none of these blocks step 2)
+
+1. **Test voice has clicks in it** (finding 6, item 16): OK to make the test voice smooth? One line in the song
+   maker; every test song changes a little, so every number moves a little.
+2. **Windows and Linux test different songs** (top of this file): OK to make them draw the same one?
+3. **Space Reclaim**: keep the measure and accept that 5 of 9 marks cannot be met, or measure the room in the gaps and
+   tails where the dry sound is quiet (same 3 dB mark)?
+4. **Fizz test**: light and medium cannot be reached unless the test's fizz is changed or a real fizzy song is used.
+5. **"Restored" when nothing was repaired** (gate 8, 2 checks): real bug, not on the list. Fix it?
+6. **Sibilance on a full mix**: build the S finder that works under a hat, or leave it as a stem repair?
+7. **Haze depth** is a sound choice: Gentle takes a haze floor down by up to 10 dB, Deep by up to 12 dB.
+
 ---
 
 ## Item 8. Hum Null (mains hum)
@@ -622,14 +694,164 @@ the direct-to-reverberant ratio. [L01][H07]
 **What the repair must do.** Estimate the decay from the material, subtract only the predicted late tail, keep the
 direct sound and early part, and work on a vocal stem as well as a full mix.
 
+### Space Reclaim (item 14): not fixed; most of the test's marks are out of reach (owner's call)
+
+**What 1.3.1 does on the test (Linux, seed 31).** The engine alone scores 0.00 to 0.15 dB on all nine cases (three
+materials, three room sizes). At the light level it does not offer a repair at all.
+
+**Test fairness, finding 5.** The gate measures the whole waveform error against the dry original (after matching
+loudness) and asks for a 3 dB drop. A room remover of the published kind [L01][H07], and the commercial tools that
+work the same way, turns the level down where the room is louder than the music. It cannot remove room sound that
+lies under a note that is still playing, and the measure counts that part in full. With the truth known (the best
+gain for every time-frequency cell, 2048-point frames), the most such a repair can score on the gate's own measure:
+
+| material | light (0.8 s, -10 dB) | medium (1.2 s, -5 dB) | heavy (2 s, 0 dB) |
+|---|---|---|---|
+| vocal stem | 2.47 dB | 2.66 dB | 3.15 dB |
+| drum stem | 3.39 dB | 7.16 dB | 6.95 dB |
+| full mix | 2.68 dB | 4.46 dB | 5.03 dB |
+
+(If both channels must get the same gain, which keeps the stereo image: 1.7 to 2.8 dB on the first five, 3.5 to 6.2
+on the rest.) A repair that has to guess reaches a part of that; this engine's own lab test reaches about 40% of its
+ideal mask. So vocal stem light and medium and full mix light cannot be passed by any repair of this kind, vocal stem
+heavy and drum stem light only by a perfect one, and four cases (drum stem medium and heavy, full mix medium and
+heavy) have real room.
+
+**The other published method was tried and is not safe for music.** Delayed linear prediction (WPE, [N10]) predicts
+the room from the signal's own past and subtracts it, so it can also take away room that lies under a note. Tried
+outside the app (1024-point frames, 32 ms delay, 213 ms filter, both channels, 3 passes): it made the error WORSE on
+seven of nine cases (by 0.5 to 7.1 dB), gained 0.3 to 0.6 dB on two, and changed the DRY original by -5.9 dB (mix),
+-7.8 dB (vocal) and -17.7 dB (drums) re the song. A held note and a repeating drum pattern are predictable from their
+own past, so the method removes them with the room. It is built for speech.
+
+**Not changed.** The engine is exactly as in 1.3.1. Possible ways on, for the owner to choose: (a) keep the measure
+and accept that five of nine marks cannot be met; (b) measure the room where it is heard, in the gaps and tails where
+the dry original is quiet, and keep the 3 dB mark there; then rebuild the estimator against that. Nothing is claimed
+for item 14.
+
 ## Items 15, 19. Stem bleed removal
 
-**Published method (looked up).** Multi-microphone leakage reduction with a Wiener filter per stem built from the
-other stems' power spectra and an estimated leakage matrix (Kokkinis; Pratzlich's kernel version; Seipel and Lerch's
-spectral-subtraction version). [K12][S18]
+**Published method (looked up).** Two families.
+
+- *By level.* A Wiener filter per stem built from the other stems' power spectra and an estimated leakage matrix
+  (Kokkinis; Pratzlich's kernel version; Seipel and Lerch's spectral-subtraction version). It turns a cell down by as
+  much as the leak is estimated to hold. [K12][P15][S18]
+- *By reference.* Learn the fixed relationship between the track the bleed comes from and the track it leaked into,
+  then subtract the source through that relationship. Clifford and Reiss do it with adaptive filters and a delay
+  estimate [CR11] (search summary only). iZotope RX De-bleed is described the same way from the user's side: two
+  tracks aligned to within a few milliseconds, "Learn" finds the general relationship between them, then the bleed is
+  taken out [RXDB] (manual page, read through a search summary).
 
 **What the repair must do.** Estimate how much of each other stem leaks into this one, remove that much and no more,
-and do nothing when the stems do not bleed (item 19).
+and do nothing when the stems do not bleed (item 19). Where the leak is a fixed copy of a stem that is loaded, take
+the copy itself out instead of turning the voice down with it.
+
+### Status: HALF DONE. Cause found, fix proven in a scratch build only, NO app code changed (2026-12-24)
+
+**What the test does.** The vocal stem gets exact, time-aligned copies of the keys and the drum stems added at -24,
+-18 and -12 dB. All four stems then go through the stem session (Gentle Clean). Scored on the waveform error against
+the clean vocal stem.
+
+**Where 1.3.1 falls short (measured, Linux, test song seed 31).**
+
+| | light (-24 dB) | medium (-18 dB) | heavy (-12 dB) |
+|---|---|---|---|
+| bleed's error re the vocal stem | -5.9 dB | +0.1 dB | +6.1 dB |
+| bleed stage alone | 3.36 dB | 2.71 dB | 1.67 dB |
+| the four stages after it, alone | 0.00 dB | 0.00 dB | 0.00 dB |
+| whole session (the gate's number) | 3.36 | 2.71 | 1.66 |
+
+1.3.1 has the by-level family only. A gain per cell cannot take a leak out from under the voice, it can only turn
+the cell down, voice and all; and the stage is held back on purpose (leak estimate from the 5th percentile, capped,
+gain never under -18 dB). The more bleed, the less of it that method can reach.
+
+**Item 19 (changes clean audio) is not the bleed stage.** On a clean stem set the bleed stage changes the vocal stem
+by -357.9 dB: nothing. The -46.07 dB the check reads comes from the stages that run after it, each measured alone on
+the clean vocal stem: click repair -40.9 dB, haze/shimmer -49.4 dB, sibilance and resonance nothing. Bass, keys and
+drums stems are untouched (-86 dB or less).
+
+- The click repairs are the real clicks in the test's voice (fairness finding 6, item 16). With the smooth voice:
+  click repair changes nothing.
+- The haze/shimmer stage still changes the clean vocal stem by **-50.7 dB** with the smooth voice. That is the app,
+  not the test, and it is **not looked into yet**. The number is the same as before the haze work on this branch
+  (Windows read -46.07 at commit 7761b46 and at 0715225), so it was not caused here.
+
+So that check will not pass from a bleed fix alone. It needs the owner's call on the test voice and a look at
+stage 2 on a clean vocal stem.
+
+**The fix that was prototyped (scratch probe only).** A "fixed leak" step in front of the existing bleed stage, the
+by-reference family. For every pair of stems and every 1/3-octave band it learns one complex number over the whole
+song, c = sum(own x conj(other)) / sum(|other|^2), and subtracts c x other from the stem. The existing by-level stage
+then runs on what is left. A band is used only when all of this holds:
+
+1. cells: frames where the other stem is loud in that band (top 30%), bins where it is strong (the existing stage's
+   own rule); first estimate from the cells where this stem is no louder than the other, second estimate from the
+   cells where what is left after the first estimate is smaller than the modelled leak (this stem is quiet there);
+2. the song is cut into 1 s blocks dealt round-robin into 4 groups; every group must give the same c within 25%;
+3. in the quiet cells the leak must explain what is there: coherence at least 0.8;
+4. the leak must be there wherever the other stem is loud: at most 10% of those cells may hold less than half of it;
+5. c between -50 dB and -6 dB (above -6 dB it is the louder half of a shared part, not bleed);
+6. a neighbouring band must have passed 1-5 with a c within 50% of this one.
+
+Scratch numbers (Linux, seed 31, subtraction at full strength; "drop" is the gate's measure, mark 3 dB):
+
+| what was leaked | 1.3.1 | fixed-leak step + the existing stage |
+|---|---|---|
+| the test: keys + drums into the vocal, -24 / -18 / -12 dB | 3.36 / 2.71 / 1.67 dB | **16.00 / 25.52 / 23.14 dB** |
+| vocal into the drum stem, -12 dB | 2.77 dB | 41.36 dB |
+| keys into the vocal AND vocal into the keys, -18 dB: the vocal stem | 1.43 dB | 13.25 dB |
+| same case: the keys stem | 0.54 dB | 0.77 dB |
+| vocal into the keys, -18 dB: the keys stem | 0.51 dB | 0.78 dB |
+| same case: the clean vocal stem | untouched | untouched (bit for bit) |
+| clean stem set | untouched | untouched (bit for bit, 0 bands used) |
+
+The two weak rows are the same thing: under a sustained part that shares its notes with the leak (keys under a
+voice singing the same chords) the leak cannot be proven below about 1.3 kHz, so it is left to the old stage. Above
+that it was found exactly (-18.0 dB) and removed.
+
+**Why it is not in the app yet: a false alarm that does harm.** Scan of 144 stem sets with no bleed in them:
+
+| stem sets with no bleed | sets | sets with a false alarm | worst change to a stem |
+|---|---|---|---|
+| test beds, 6 songs x 4 tempos x 8 / 12 / 30 s | 72 | 0 | none |
+| the same played machine-tight (no human timing) | 24 | 0 | none |
+| every stem an exact one-bar loop | 24 | 6 | -101.9 dB (far under the -60 dB mark) |
+| two phase-locked drones an octave apart (110 Hz under a louder 220 Hz), never stopping | 24 | **24** | **-7.4 to -8.1 dB** |
+
+Two locked synth layers an octave apart are, in the maths, the same thing as a leak: the lower one really does hold a
+scaled copy of the upper one's partials. The step took those partials out of the lower layer. No bleed tool that only
+looks at the two signals can tell the difference from the shared partials alone (**guess**: RX De-bleed would do the
+same if asked; it is only run by hand). CounterWave runs this stage by itself in a preset, so it has to be stricter.
+
+**The rule designed to stop that (NOT tested yet).**
+
+7. *The leak must be heard alone.* A pair of stems is only accepted when there are moments (at least 0.25 s in all,
+   in at least two of the four groups) where the other stem plays and this stem holds almost nothing but the modelled
+   leak: after taking the model out of the whole frame, what is left is under a quarter of the leak. That is how an
+   engineer knows bleed: the drums are in the vocal track while the singer is not singing. Two layers that always play
+   together never give such a moment and are left alone. A sustained stem with real bleed is then left to the old
+   stage, which is the safe side.
+8. *A copy is not a stem with bleed.* If the proven leaks would explain more than 90% of a stem, nothing is
+   subtracted from it (the heavy test case is at about 80%).
+
+**To build next, in this order.**
+
+1. Add rules 7 and 8 to the scratch probe; rerun the table and the scan. The drone rows must read 0, the test rows
+   must stay over 3 dB at the Gentle preset. If they cannot both hold, stop and report.
+2. Put it in the app: new `engines/clean/FixedLeak.h/.cpp` (learn on 50%-overlap spectra held in single precision, so
+   the session's memory peak does not grow; subtract in time chunks from the untouched stems), one switch in
+   `ChainSettings`, called at the top of `applyStemBleed` in `engines/clean/AutoChain.cpp`. Subtract
+   strength x c x other (Gentle 0.6, Deep 1.0), so 0 stays an exact bypass. Report the level found through the
+   existing "estimated bleed from stem" numbers.
+3. Unit tests with a known clean original: the three test levels; a clean set (bit for bit); locked drones and octave
+   layers (bit for bit); a quiet copy of another stem (left alone); the reverse direction (clean stem untouched); a
+   leak with flipped polarity; a file shorter than 4 s (left alone).
+4. Whole unit set, gate 7 on four test songs, gates 0-6 and 8, then push and read Windows.
+
+**Known limits of the design (true even when built).** It needs the other stem loaded and sample-aligned: a leak
+with a delay of more than a fraction of a millisecond (microphone bleed) is not found and stays with the old stage.
+It assumes the leak is the same all song long; a leak that changes over time is only partly removed. Whether the
+bleed in AI-separated stems is a fixed copy at all is **not known**: no real stem set was tested. Not judged by ear.
 
 ## Items 5, 18. Sibilance Zero (harsh S)
 
@@ -867,6 +1089,41 @@ this is the hardest item on the list; published restoration work covers tape "wo
 **Requirement.** Every engine must abstain unless its own defect is proven. A clean song in gives the same song out
 (change at or below -60 dB).
 
+### Status: cause found, no app code changed. The test song is not clean (owner's call) (2026-12-24)
+
+**The check.** Gate 5 runs one-press AUTO RESTORE on the test's clean 30 s song. It reads -55.2 dB (mark -60 dB), the
+same on Linux and Windows.
+
+**What AUTO RESTORE does there (measured, Linux, scratch probe).** The scan proposes two repairs and nothing else:
+click repair (98 findings, 50 to repair) and crackle repair (527 findings, 15 to repair). Click repair alone changes
+the song by -55.4 dB, crackle repair alone by -68.6 dB. Every other module abstains.
+
+**Test-fairness finding 6: the test song's voice has real clicks in it.** All 50 click repairs sit in the lead voice
+(33) and the keys (16, next to the voice's steps in the mix), none at a drum hit. The voice maker
+(`tests/qa_harness/SignalGenerators.h`, the line `for (int h = 1; h * f0 < 5000.0; ++h)`) builds the voice from
+harmonics and stops at the last one under 5 kHz. The voice has vibrato, so its pitch moves, and the top harmonic
+crosses 5 kHz back and forth: it is switched on and off at full level in the middle of its wave, many times a second.
+Each switch is a small step in the waveform, which is what a click is. Checked by rebuilding the voice four ways:
+
+| lead voice, 30 s, alone | clicks the app would repair (two test songs) |
+|---|---|
+| as the test makes it | 82, 104 |
+| top harmonic fades in over the last 500 Hz, tone still jumps at note changes | 0, 0 |
+| tone glides at note changes, top harmonic still switched hard | 84, 102 |
+| both smooth | 0, 0 |
+
+With the top harmonic faded in (scratch copy of the song maker, nothing else changed) the clean song gets **0** click
+repairs and AUTO RESTORE changes it by **-70.0 dB**: the check passes with the app as it is. (Crackle repair still
+proposes 12 repairs there; they are the -70 dB.)
+
+**So.** On this check the app is doing its job: it finds real steps and repairs them. A real voice has no harmonics
+switched on mid-wave. The fix belongs in the song maker, one line, and it changes every test song a little, so every
+number on this branch would move slightly. That is a change to the tests and is the owner's call. Until then this
+check stays failing and is not touched. The same clicks are half of item 19 (below, stem bleed).
+
+**Not proven.** That nothing else in the test set moves for the worse with the smooth voice: only the checks named
+here were rerun on the scratch copy.
+
 ## Item 20. Safety checks
 
 **Done so far.** Drum hits (item 12, above): the change inside the smears the module found is credited as the repair.
@@ -937,12 +1194,21 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
   microphone applications", IEEE TASLP 2012. (dblp: KokkinisRM12)
 - [S18] F. Seipel, A. Lerch, "Multi-track crosstalk reduction using spectral subtraction", AES 2018.
   https://musicinformatics.gatech.edu/
+- [P15] T. Pratzlich, R. Bittner, A. Liutkus, M. Muller, "Kernel additive modeling for interference reduction in
+  multi-channel music recordings", ICASSP 2015 (search summary only). https://members.loria.fr/ALiutkus/kamir/
+- [CR11] A. Clifford, J. Reiss, "Microphone interference reduction in live sound", DAFx 2011 (search summary only).
+  https://dafx.de/paper-archive/details/8clJbpIDnpGeL9ePqKOcYQ
+- [RXDB] iZotope RX, De-bleed module, user manual (read through a search summary).
+  https://s3.amazonaws.com/izotopedownloads/docs/rx9/en/de-bleed/index.html
 - [E03] P. Esquef et al., "Removal of long pulses from audio signals using two-pass split-window filtering", AES.
   https://www.aes.org/e-lib/browse.cfm?elib=12221
 - [A20] Low-frequency pulse suppression, open paper. https://arxiv.org/abs/2005.14181
 - [P1] US20210366504A1, hum detection and removal. https://patents.google.com/patent/US20210366504A1
 - [P2] US11488619, hum removal. https://patents.google.com/patent/US11488619
 - [P3] US11373666, pre-echo post-processing. https://patents.google.com/patent/US11373666
+- [N10] T. Nakatani, T. Yoshioka, K. Kinoshita, M. Miyoshi, B.-H. Juang, "Speech dereverberation based on
+  variance-normalized delayed linear prediction", IEEE Trans. Audio, Speech, and Language Processing 18(7), 2010
+  (the method as commonly described; the paper itself was not re-read for this work).
 - [M-de] MathWorks, "Split-Band De-Essing". https://www.mathworks.com/
 - [M-cep] MathWorks, "Cepstrum Analysis". https://www.mathworks.com/
 - [AV] Avid, "What is spectral de-essing". https://www.avid.com/
