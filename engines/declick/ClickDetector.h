@@ -13,6 +13,10 @@
 //     and events whose peak is below -60 dBFS are dropped as inaudible.
 //  6. Candidates are padded, merged across short gaps, and anything longer than
 //     the maximum click length is reported as "long-transient" so the engine abstains.
+//  7. v1.4, stereo files (in the engine): the same detector, at 1.5 times the threshold, also runs on the side signal (L-R)/2.
+//     Centre-panned music (kick, snare, bass, lead vocal) cancels there, so a click that sits in ONE channel under a
+//     drum hit stands out against far less music. A side event is given to the channel that shows it; it counts only
+//     if that channel's own statistic reaches half the threshold and the other channel shows less than half of that.
 #include "core/audio/AudioBuffer.h"
 #include "core/engine/Engine.h"
 
@@ -31,8 +35,9 @@ struct DetectorConfig {
     double minEventPeak = 0.001;    // -60 dBFS: quieter events are inaudible and not reported
 };
 
-// Detect on one channel. Events get channel index 'ch'.
+// Detect on one channel. Events get channel index 'ch'. scoreOut, when given, receives the per-sample statistic
+// (the smaller of the normalised forward and backward errors) the events were cut from.
 std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, const DetectorConfig& cfg,
-                                        double* meanSigmaOut = nullptr);
+                                        double* meanSigmaOut = nullptr, std::vector<double>* scoreOut = nullptr);
 
 } // namespace cw::declick

@@ -159,6 +159,38 @@ tonal music. [G&R]
 not absolute), never flag drum attacks, and change nothing on a clean song. Item 17 (crackle changes clean audio) is
 the same threshold problem from the other side.
 
+**Impulse Zero, item 11: where 1.3.1 fell short (measured).** On the QA mix the quiet clicks it misses all sit 4-26 ms
+after a drum hit. There the drum's own crack is as unpredictable as the click: the click stands only 2-7 times above
+the music's prediction error in its channel, where the detector's bar is 8 and the app repairs from 12. With a perfect
+single-channel detector at the app's bar the light case tops out at 2.60 dB (mark 3.0): 4 of the 10 clicks, holding
+55% of the damage, are below it. Three things were tried and dropped because they also fired on clean music: a lower
+floor for the noise scale (46 false repairs on clean lab material), a burst statistic over 2-6 samples (clean song
+changed by -41 dB), and both together.
+
+**What was built.** For stereo files the same detector also runs on the side signal (L-R)/2, at 1.5 times the
+threshold (12, the level the app repairs from). Centre-panned music (kick, snare, bass, lead vocal) cancels there, so a
+click that sits in one channel stands 9-39 times above what is left. A side event is given to the channel that shows
+it and counts only if that channel's own statistic reaches half the threshold, the other channel shows less than half
+of that, and nothing was found there or within one model order of it already. Mono, dual-mono and multichannel files
+are untouched. Per-channel detection and the repair are unchanged.
+
+**Result (QA gate 7, Linux; marks unchanged).** Full mix light / medium / heavy: 2.50 / 7.95 / 11.33 dB before,
+**3.37 / 7.95 / 13.55 dB** now; clean song unchanged (-61.3 dB, as before). Four other random songs, light: 3.05 ->
+7.90, 4.48 -> 4.96, 3.92, 6.43 dB. On clean material the side look added nothing: 0 events on 5 clean QA songs, 16
+clean lab files and the 4 real clips.
+
+**Known and not fixed.** (1) On one unseen song (seed 1234, heavy) the check "70% of the engine's own improvement
+survives" went from 0.71 to 0.56 although the app's result got better (13.43 -> 14.54 dB): the bare engine repairs
+every click from 8 up and reached 26 dB, the app only repairs from 12 up and leaves three clicks scored 9.6-11.7.
+That gap is the app's own bar, not a guard cutting a repair. (2) A click the app leaves (8-12) stays in the model
+of a repair next to it; on that song one 9-sample repair 5 ms after such a click came out with more error than a
+click. Keeping those samples out of the model fixed that case (+1.6 dB) but cost 0.6 dB on two others, so it was
+not kept. Both belong to item 20. (3) Clicks that are the same in both channels, or sit under hard-panned music,
+gain nothing from the side look.
+
+**Not proven.** Not judged by ear. Real songs with hard-panned percussion were not tested: a hard-panned hit shows in
+the side signal as strongly as in its own channel, where it is judged by the same bar as before.
+
 ## Item 10. Clip Rebuild (clipping)
 
 **Published method (looked up).** A-SPADE / S-SPADE: the clipped samples are unknown but bounded (above the clip level

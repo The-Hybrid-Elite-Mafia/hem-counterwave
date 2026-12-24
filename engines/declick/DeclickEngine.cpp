@@ -36,7 +36,8 @@ EngineCapabilities DeclickEngine::capabilities() const {
     c.id = "cw.declick";
     c.name = "CounterWave Declick";
     c.version = "0.1.0";
-    c.algorithm = "Burg AR(p) forward+backward prediction-error detection with robust MAD scaling; "
+    c.algorithm = "Burg AR(p) forward+backward prediction-error detection with robust MAD scaling, on each channel and, "
+                  "for stereo, on the side signal (single-channel clicks under centre-panned music); "
                   "zero-crossing tick-train fingerprint (Artifact Genome HEM-AG-0001) with tone-phase locking statistics; "
                   "stereo-coincident burst protection; "
                   "LSAR (Janssen 1986) or forward/backward AR extrapolation for reconstruction, or a per-gap holdout "
@@ -99,9 +100,12 @@ DetectionResult DeclickEngine::detect(const AudioBuffer& inRaw) const {
     //    events inside the same region, so the whole tick train is repaired, not only the loudest ticks.
     std::vector<DetectedEvent> all;
     std::size_t zcRegions = 0, zcTicks = 0, replaced = 0;
+    const bool stereo = in.channels() == 2;
+    std::vector<std::vector<double>> own(stereo ? 2 : 0);                           // each channel's own click statistic
+    std::vector<std::vector<std::pair<std::size_t, std::size_t>>> zcSpans(static_cast<std::size_t>(in.channels()));
     for (int c = 0; c < in.channels(); ++c) {
         double sigma = 0.0;
-        auto ev = detectClicks(in.channel(c), c, cfg, &sigma);
+        auto ev = detectClicks(in.channel(c), c, cfg, &sigma, stereo ? &own[static_cast<std::size_t>(c)] : nullptr);
         r.diagnostics["ch" + std::to_string(c) + "_mean_residual_sigma"] = sigma;
         auto zc = detectZeroCrossTicks(in.channel(c), c, fs);
         for (std::size_t k = 0; k < zc.regions.size(); ++k) {
@@ -121,8 +125,50 @@ DetectionResult DeclickEngine::detect(const AudioBuffer& inRaw) const {
             all.push_back(e);
         }
         for (auto e : zc.events) { e.genomeId = "HEM-AG-0001"; all.push_back(e); }
+        for (const auto& g : zc.regions) zcSpans[static_cast<std::size_t>(c)].emplace_back(g.start, g.end);
         zcRegions += zc.regions.size();
         zcTicks += zc.events.size();
+    }
+
+    // 2b. v1.4 (repairs, item 11): clicks hidden under centre-panned music. Measured on the QA mix: a quiet click
+    //     7-26 ms after a drum hit stands only 2-7 times above the drum's own prediction error in its channel (the
+    //     bar is 8, the app repairs from 12), so it was never found; in the side signal (L-R)/2 the drum cancels and
+    //     the same click stands 9-39 times above what is left. The detector, its threshold and the repair are the
+    //     same. A side event is given to the channel that shows it, and counts only if (a) that channel's own
+    //     statistic reaches half the threshold there, (b) the other channel shows less than half of that (a click in
+    //     ONE channel; anything in both is judged by the per-channel detector alone), (c) nothing was found there
+    //     or right beside it already. Mono, dual-mono (silent side) and multichannel files are untouched by this.
+    //     This second look gets a stricter bar than the first: 1.5 times the threshold (12 at the default 8), which
+    //     is also the level from which the app repairs a click at all. So everything it adds is repaired by the app
+    //     too, and nothing between 8 and 12 is added that only the bare engine would act on.
+    DetectorConfig sideCfg = cfg;
+    sideCfg.thresholdK = 1.5 * cfg.thresholdK;
+    std::size_t sideClicks = 0;
+    if (stereo && own[0].size() == in.frames() && own[1].size() == in.frames()) {
+        std::vector<double> side(in.frames());
+        const auto& L = in.channel(0);
+        const auto& R = in.channel(1);
+        for (std::size_t n = 0; n < side.size(); ++n) side[n] = 0.5 * (L[n] - R[n]);
+        for (auto e : detectClicks(side, 0, sideCfg)) {
+            if (e.kind != "click") continue;
+            double m[2] = {0.0, 0.0};
+            for (std::size_t c = 0; c < 2; ++c)
+                for (std::size_t k = e.start; k < std::min(side.size(), e.start + e.length); ++k) m[c] = std::max(m[c], own[c][k]);
+            const int c = m[0] >= m[1] ? 0 : 1;
+            if (m[c] < 0.5 * cfg.thresholdK || m[1 - c] > 0.5 * m[c]) continue;
+            // (c): not on, and not within one model order of, anything already found in either channel. A click
+            // disturbs the prediction error for arOrder samples on each side of itself, in its channel and so in the
+            // side signal; what the side signal shows that close to a known event is that event, not a new one.
+            bool taken = false;
+            for (const auto& o : all)
+                if (o.start < e.start + e.length + cfg.arOrder && e.start < o.start + o.length + cfg.arOrder) { taken = true; break; }
+            for (const auto& g : zcSpans[static_cast<std::size_t>(c)])
+                if (e.start < g.second && e.start + e.length > g.first) { taken = true; break; }
+            if (taken) continue;
+            e.channel = c;
+            all.push_back(e);
+            ++sideClicks;
+        }
     }
 
     // 3. Burst protection. A dense run of AR "click" events (>= 8 events, gaps <= 100 ms) that mostly
@@ -178,6 +224,7 @@ DetectionResult DeclickEngine::detect(const AudioBuffer& inRaw) const {
     r.diagnostics["zc_replaced_ar_events"] = static_cast<double>(replaced);
     r.diagnostics["protected_bursts"] = static_cast<double>(protectedBursts);
     r.diagnostics["protected_events"] = static_cast<double>(protectedEvents);
+    if (stereo) r.diagnostics["side_signal_clicks"] = static_cast<double>(sideClicks);
     return r;
 }
 

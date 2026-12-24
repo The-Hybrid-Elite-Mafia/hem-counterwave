@@ -43,7 +43,7 @@ static void localScale(const std::vector<double>& e, std::size_t from, std::size
 }
 
 std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, const DetectorConfig& cfg,
-                                        double* meanSigmaOut) {
+                                        double* meanSigmaOut, std::vector<double>* scoreOut) {
     const std::size_t N = x.size();
     const std::size_t p = cfg.arOrder;
     std::vector<double> score(N, 0.0); // min(normalised fwd, normalised bwd) error
@@ -125,6 +125,7 @@ std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, co
         }
     }
     if (meanSigmaOut) *meanSigmaOut = sigmaCount ? sigmaSum / static_cast<double>(sigmaCount) : 0.0;
+    if (scoreOut) *scoreOut = score;
 
     // Group candidates.
     std::vector<DetectedEvent> events;
