@@ -28,9 +28,10 @@ Read this first. Work stopped here on the owner's word; no new repair is to be s
 "Passes" = every check of that repair in the damage test set (gate 7) passes on GitHub's Windows run with the marks
 unchanged. Nothing on this branch has been judged by ear.
 
-Last Windows run read in full: commit 0715225, **84 failed checks** (gate 1: 8, gate 2: 4, gate 5: 9, gate 7: 61,
-gate 8: 2). The run of the Transient Forge commit (0e10840, run 51635011222): GitHub's Linux half is read (78 failed:
-gate 1: 8, gate 2: 4, gate 5: 8, gate 7: 56, gate 8: 2); its Windows half had not finished when this was written.
+Last Windows run read in full: commit 0e10840 (Transient Forge, run 51635011222), **80 failed checks** (gate 1: 8,
+gate 2: 4, gate 5: 9, gate 7: 57, gate 8: 2); the run before it, commit 0715225, had 84. GitHub's Linux half of the
+same run: 78 failed (gate 1: 8, gate 2: 4, gate 5: 8, gate 7: 56, gate 8: 2). The "checks still failing" columns
+below are from the Windows run of 0715225 for every repair except Transient Forge.
 
 ### Done: in the app, tested, pushed
 
@@ -46,12 +47,12 @@ gate 1: 8, gate 2: 4, gate 5: 8, gate 7: 56, gate 8: 2); its Windows half had no
 | 8 | Atmos Air Clean, the haze half (4) | passes, 10 of 10 |
 | 9 | Sibilance Zero on a vocal stem, clean song untouched (5, 18), line rule on with the owner's OK | stem and clean checks pass; full mix: see half done |
 | 10 | Label test (gate 8) given a song that really cannot be repaired | the two checks run again and fail, as they should: the app bug is real (see "waiting") |
-| 11 | Transient Forge (12) and the drum-hit part of the safety checks (20) | **Windows not read yet.** Linux, own machine and GitHub: all 10 checks pass, 4.19 / 4.13 / 3.87 dB; three more test songs 4.2 to 4.9 dB; unit set 246 cases, 25,551 checks, 0 failed |
 
 ### Half done
 
 | repair (list item) | where it stands | checks still failing on Windows |
 |---|---|---|
+| Transient Forge (12) and the drum-hit part of the safety checks (20) | In the app and pushed. Gate 7 passes on Windows and Linux: all 10 checks, 4.19 / 4.13 / 3.87 dB (was 0.00 / 3.65 / 0.68). **Not finished:** on Windows two of its three new unit tests fail: one voice in three still has its S sounds taken for smeared hits (clean voice changed by -34.3 dB when the module is switched on), and one light-smear song improves by 0.39 dB where the mark asks 0.5. See the end of item 12. | 0 in gate 7; 3 unit checks |
 | Stem bleed removal (15, 19) | **Next in line.** Cause found. Fix proven in a scratch build only; one false alarm that does harm still to be closed. No app code changed. Full notes and build plan in its section. | 4 |
 | Impulse Zero (11) | Passes on Linux (light 3.37 dB). On Windows the light case reads 2.09 dB: the two runs draw different clicks. | 1 |
 | Sibilance Zero, full mix (5) | Reads 0.00 / 0.00 / 0.80 dB. In the test mix a hi-hat lands on most S sounds; needs an S finder that works under a hat. Not built. | 5 |
@@ -72,8 +73,8 @@ gate 1: 8, gate 2: 4, gate 5: 8, gate 7: 56, gate 8: 2); its Windows half had no
 
 ### Next, in this order
 
-1. Read the Windows half of run 51635011222 (Transient Forge). If anything that passed at 0715225 now fails, undo
-   commit 0e10840.
+1. Transient Forge (12): close the hole the Windows unit tests found (sung S sounds taken for smeared hits), if the
+   owner says go. Nothing that used to pass broke, so the commit stays.
 2. Stem bleed (15, 19): the four steps at the end of its section.
 3. Stage 2 (haze/shimmer) on a clean vocal stem: it changes it by -50.7 dB; find out why (part of 19, and shimmer, 4).
 4. Warble (6) together with its safety-check part (20).
@@ -83,6 +84,10 @@ gate 1: 8, gate 2: 4, gate 5: 8, gate 7: 56, gate 8: 2); its Windows half had no
 8. Windows installer (24).
 
 ### Waiting on the owner (none of these blocks step 2)
+
+0. **Transient Forge unit tests on Windows** (end of item 12): fix the S-sound hole now, before stem bleed? And the
+   light-smear mark of 0.5 dB, written on the Linux songs, reads 0.39 dB on one Windows song: keep the mark and make
+   the repair reach it, or is that mark wrong?
 
 1. **Test voice has clicks in it** (finding 6, item 16): OK to make the test voice smooth? One line in the song
    maker; every test song changes a little, so every number moves a little.
@@ -661,6 +666,32 @@ in v1.3.1 and now.
   consonants all swell in alike could still read as smeared. The module is meant for drums and mixes.
 - The test's smear is made by a formula (each hit copied early through a noise kernel). No file smeared by a real
   codec or a real generator was tested. Not judged by ear.
+
+### Windows result (GitHub run 51635011222, commit 0e10840): the gate passes, two of the three new unit tests do not
+
+**Damage test set (gate 7), Windows.** All 10 Transient Forge checks pass: light / medium / heavy **4.19 / 4.13 /
+3.87 dB** (before: 0.00 / 3.65 / 0.68), 100% kept by the safety checks, clean song untouched (-400 dB), harm 0.00 to
+0.03 dB. Against the run before it: 0 checks that passed now fail, 4 that failed now pass. Failed checks in all
+84 -> 80 (gate 1: 8, gate 2: 4, gate 5: 9, gate 7: 57, gate 8: 2).
+
+**Unit set, Windows: 246 cases, 25,551 checks, 3 failed checks in 2 cases.** Both cases are new tests written with
+this repair; every older test passes. The unit-test songs are drawn with the standard library's random shapes, which
+differ between the Linux and the Windows compiler, so Windows tests other songs than Linux did (on Linux: 0 failed).
+
+1. `transient_forge_finds_a_light_smear_on_a_drum_stem`, second song: 16 of 30 smeared hits found, error before the
+   hits down by 0.39 dB. The mark written on the Linux songs asks for more than 0.5 dB (Linux read 0.88 and 2.15 dB;
+   the first Windows song reads 0.83 dB). The repair helps there, by less than the mark. The mark is left as it is.
+2. `transient_forge_leaves_sung_consonants_alone`, first song: **the module takes 22 sung S sounds for smeared hits
+   and changes the clean voice by -34.3 dB re song.** The other two songs: nothing found, untouched. This is a real
+   hole, not a test quirk: when a voice's S sounds happen to swell in alike, rule 2 ("smeared alike") lets them
+   through. 1.3.1 did the same on every test voice (-34 to -46 dB); this code does it on one of the six voices tried
+   across the two machines. The module only runs when it is switched on.
+
+**So Transient Forge is not finished.** Open: a rule that tells a sung S from a smeared drum hit by something other
+than how alike the swells are (first idea, **guess**: a drum hit is broadband at its peak and decays in tens of
+milliseconds, an S holds its level for 40 ms or more and has nothing under 3 kHz; an earlier decay rule was dropped
+because it shut out snares, so it needs care). Nothing was changed after this result: found in something already
+built, reported to the owner first.
 
 ## Item 13. Codec Recovery (echo / comb)
 
