@@ -23,7 +23,9 @@ constexpr double kHitMs = 50.0;             // hit energy = peak to 50 ms after
 constexpr double kEnhanceAfterMs = 5.0;     // enhancement lifts the attack up to 5 ms after the peak
 constexpr double kMinPercussiveDb = -6.0;   // the percussive part must hold at least a quarter of an onset's peak
 constexpr double kSameHitMs = 30.0;
-constexpr double kFrontTopRatio = 0.7;      // a hit's front is a jump that ends within 1.5 dB of its peak
+constexpr double kFrontTopRatio = 0.7;      // a hit's front is a jump that ends within 1.5 dB of its peak ...
+constexpr double kAttackJumpRatio = 20.0;   // ... or a jump of 13 dB in 1 ms
+constexpr double kAttackTopRatio = 0.25;    //     that ends within 6 dB of its peak
 constexpr double kAttackGuardMs = 0.5;     // the repair stops this much before the estimated hit start
 
 double toDb(double r) { return 10.0 * std::log10(std::max(r, kEps)); }
@@ -141,11 +143,11 @@ double meanOf(const std::vector<double>& e, std::size_t a, std::size_t b) {
     return b > a ? s / static_cast<double>(b - a) : 0.0;
 }
 
-// Going back from the peak, the rise lasts while the envelope stays above max(background + 3 dB, peak - 20 dB) and
+// Going back from the peak, the rise lasts while the envelope stays above max(background + 3 dB, peak + floorDb) and
 // keeps falling (going back): once the slow envelope (+-4 blocks, ~4.5 ms) climbs 3 dB above the lowest point seen so
 // far, that is an earlier hit's tail. The slow envelope rides over the deep random dips of a noise-like smear.
-std::size_t riseBlocks(const std::vector<double>& env, std::size_t i, double background, std::size_t maxBack) {
-    const double thr = std::max(background * std::pow(10.0, 0.3), env[i] * 0.01);
+std::size_t riseBlocks(const std::vector<double>& env, std::size_t i, double background, std::size_t maxBack, double floorDb) {
+    const double thr = std::max(background * std::pow(10.0, 0.3), env[i] * std::pow(10.0, floorDb / 10.0));
     auto slow = [&](std::size_t q) {
         double s = 0.0;
         int n = 0;
@@ -173,7 +175,7 @@ std::array<double, kBands> referenceRise(double fs, const TransientConfig& cfg) 
         const auto& e = env.percussive[b];
         const auto it = std::max_element(e.begin(), e.end());
         const std::size_t i = static_cast<std::size_t>(it - e.begin());
-        r[b] = static_cast<double>(riseBlocks(e, i, 0.0, msToBlocks(kMaxRiseMs, cfg))) * cfg.blockMs;
+        r[b] = static_cast<double>(riseBlocks(e, i, 0.0, msToBlocks(kMaxRiseMs, cfg), -20.0)) * cfg.blockMs; // reported only
     }
     return r;
 }
@@ -274,7 +276,7 @@ TransientProfile analyzeTransients(const AudioBuffer& in, const TransientEnvelop
             if (e[i] < B * std::pow(10.0, cfg.minPeakDb / 10.0)) continue;
             // a hit, not the start of a held note: the percussive part carries most of the peak
             if (pe[i] < e[i] * std::pow(10.0, kMinPercussiveDb / 10.0)) continue;
-            const std::size_t r = riseBlocks(e, i, B, maxBack);
+            const std::size_t r = riseBlocks(e, i, B, maxBack, cfg.riseFloorDb);
             Onset o;
             o.band = b;
             o.riseStart = (i - r) * blk;
@@ -302,8 +304,12 @@ TransientProfile analyzeTransients(const AudioBuffer& in, const TransientEnvelop
         std::size_t best = i;
         double bestStep = 0.0;
         for (std::size_t q = std::max(a, step); q <= i; ++q) {
-            if (e[q] < e[i] * kFrontTopRatio) continue; // the jump must reach close to the peak (a dip in the smear is not it)
             const double r = std::max(e[q], kEps) / std::max(e[q - step], kEps);
+            // The jump must reach close to the peak (a dip in the smear is not it), or be an attack beyond doubt:
+            // 13 dB in 1 ms, landing within 6 dB of the peak. A noise-like hit (a snare) can peak a few ms after it
+            // starts; over a light smear v1.3.1's rule alone then put the front inside the hit, and the hit's first
+            // millisecond was turned down.
+            if (e[q] < e[i] * kFrontTopRatio && !(r >= kAttackJumpRatio && e[q] >= e[i] * kAttackTopRatio)) continue;
             if (r > bestStep) { bestStep = r; best = q - step; }
         }
         front[n] = best * blk;
@@ -333,6 +339,34 @@ TransientProfile analyzeTransients(const AudioBuffer& in, const TransientEnvelop
         // A low band rises slower by nature (one cycle at its lower edge): below 200 Hz +10 ms, 200 Hz-2 kHz +5 ms.
         const double bandAllowMs = o.band == 0 ? 10.0 : (o.band == 1 ? 5.0 : 0.0);
         o.smeared = slowMs >= cfg.minSmearMs + bandAllowMs && growing && o.swellDb >= cfg.minSwellDb && o.preDbReHit >= cfg.minPreDb;
+    }
+    // Smear is a property of the song: in a band at least minSongShare of the onsets must read smeared, and at least
+    // minSongCount of them (a handful proves nothing). If only a few do, they are what was played, and nothing in
+    // that band counts.
+    // And the smear is the same on every hit (the same codec window, the same generator): the energy of the slow
+    // part re its hit lies within maxPreSpreadDb for the middle 80% of a band's smeared onsets. Sung consonants that
+    // swell in read "smeared" one by one, but they are all different (measured on the QA voices: 10 to 13 dB apart;
+    // smeared drums: under 3 dB).
+    std::array<std::size_t, kBands> smearedOnsets{};
+    std::array<std::vector<double>, kBands> pre;
+    for (const auto& o : p.list)
+        if (o.smeared) {
+            ++smearedOnsets[o.band];
+            pre[o.band].push_back(o.preDbReHit);
+        }
+    std::array<bool, kBands> sameOnEveryHit{};
+    for (std::size_t b = 0; b < kBands; ++b) {
+        auto& v = pre[b];
+        if (v.empty()) continue;
+        std::sort(v.begin(), v.end());
+        const double lo = v[v.size() / 10], hi = v[std::min(v.size() - 1, v.size() * 9 / 10)];
+        sameOnEveryHit[b] = hi - lo <= cfg.maxPreSpreadDb;
+    }
+    for (auto& o : p.list) {
+        const std::size_t have = smearedOnsets[o.band];
+        if (o.smeared && (have < cfg.minSongCount || static_cast<double>(have) < cfg.minSongShare * static_cast<double>(p.onsets[o.band]) ||
+                          !sameOnEveryHit[o.band]))
+            o.smeared = false;
         p.smeared[o.band] += o.smeared ? 1 : 0;
     }
     return p;

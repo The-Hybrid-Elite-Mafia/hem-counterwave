@@ -509,6 +509,87 @@ before it (pre-echo) and (b) restore the attack-to-body ratio with a short envel
 **What the repair must do.** Sharpen only hits that were smeared, by the amount they were smeared, and leave already
 sharp hits alone.
 
+**The patent in a little more detail (search summary only, the claims were not read in full).** [P3] finds where the
+transient is, reads how wide the pre-echo is from how the energy develops before it, and turns the pre-echo down with
+a ducking curve per frequency band that ends before the attack. Tonal parts are left alone. v1.3.1 already works this
+way (percussive part split off first, four bands, the swell before each hit turned down to the band's background,
+never deeper than 18 dB, never reaching the hit). The method was not the problem. Two numbers and the safety checks
+were.
+
+### What was wrong in 1.3.1 (measured, Linux, test song seed 31)
+
+| smear | found | engine alone | after the safety checks |
+|---|---|---|---|
+| light (-12 dB re the hit) | 0 hits | 0.00 dB | 0.00 dB |
+| medium (-6 dB) | yes | 3.65 dB | 3.65 dB |
+| heavy (0 dB) | yes | 3.73 dB | 0.68 dB (cut back to about 17%) |
+
+- **Light: not found.** The rise before a hit was followed back only to 20 dB under the hit's peak. A light smear sits
+  lower than that for most of its length, so its slow part read 3-5 ms (the rule needs 5) and its energy read -19 to
+  -23 dB re the hit (the rule needed -15).
+- **Heavy: found and repaired, then thrown out.** The safety checks judged the whole change against the damaged
+  input. Taking a loud smear away changes the level envelope in front of every hit, and that read as "voice
+  intelligibility" damage (0.0309 against a limit of 0.02) and too much sample change. The repair got no credit for
+  being inside the defect the module had found. This is the drum-hit part of item 20.
+
+### What was changed
+
+1. The rise is followed back to 35 dB under the peak (was 20), and a smear counts from -20 dB re the hit (was -15).
+2. **New rule, so the looser numbers do not touch clean music: smear is a property of the song.** A codec or a
+   generator smears every hit, and smears them alike. So in a band (a) at least half of the onsets must read smeared,
+   (b) at least six of them, and (c) they must be smeared alike: the energy of the swell re its hit lies within 6 dB
+   for the middle 80% of them. If not, they are taken for what was played (a flam, a ghost note, sung consonants that
+   swell in) and nothing in that band is touched. Measured on the QA songs: smeared drums are 1.6 to 3.0 dB apart,
+   sung consonants 10 to 13 dB apart.
+3. **Where the hit starts.** v1.3.1 takes the steepest 1 ms jump that ends within 1.5 dB of the peak. A noise-like hit
+   (a snare) can peak a few ms after it starts. Over a light smear that rule then put the start inside the hit on one
+   of 30 hits in a unit-test song, and the hit's first millisecond was turned down. A jump of 13 dB in 1 ms that ends
+   within 6 dB of the peak now also counts as the start.
+4. **Safety checks (item 20, drum hits).** The change inside the slow parts the module found (plus 1 ms each side) is
+   credited as the repair, the same way clicks, crackle, clipping and thumps already are. Everything outside is still
+   judged in full. If the spans add up to more than half the song the credit is dropped, as for the others.
+
+**Tried and dropped.** (a) "A hit dies away after its peak" (two versions, 20-40 ms and 50-80 ms after): a long
+noisy snare and a short sung S die away the same way, so it either threw out snares or let the S sounds through. (b) Moving the hit's start earlier whenever a 2 ms average showed a
+bigger step: cost about 1 dB on heavy smears (seed 31 heavy fell to 2.77 dB, under the mark). (c) Asking two bands to
+agree on the start: the test's smear is the same in every band, so it does not separate anything.
+
+### Numbers (Linux, whole chain with safety checks; marks unchanged: 3 dB, 70% kept, clean song -60 dB, harm +0.5 dB)
+
+| test song seed | light | medium | heavy |
+|---|---|---|---|
+| 31 (the gated one), 1.3.1 | 0.00 | 3.65 | 0.68 |
+| 31, now | 4.19 | 4.13 | 3.87 |
+| 7, now | 4.65 | 4.73 | 4.51 |
+| 1234, now | 4.78 | 4.92 | 4.89 |
+| 99, now | 4.53 | 4.57 | 4.20 |
+
+All of the engine's own improvement survives the safety checks at every level and seed (share 1.00). The undamaged
+song comes out untouched (-400 dB). Music harm 0.00 to 0.03 dB.
+
+**False alarms (scan of the clean and other-defect songs of the damage set, 210 songs per seed, Linux).**
+With v1.3.1's rules 107 onsets in 22 songs read as smeared at seed 31 (for example 13 of 37 onsets on the clean QA
+vocal stem). Now: 0 onsets in 0 songs at each of four seeds (31, 7, 1234, 99).
+
+**A clean voice (found while checking, not on the repair list).** v1.3.1's Transient Forge, switched on for a solo
+vocal stem, takes sung consonants that swell in for smeared hits and turns them down. Through the whole chain, safety
+checks included, the clean QA vocal stem came out changed at every seed tried: -36.9 dB re the song (seed 31), -46.2
+(7; the safety checks cut that one back in part), -34.2 (1234), -34.1 (99), with 22 to 42 findings. With rule 2 it is
+untouched at all four seeds (0 findings), and so are the same stems with S sounds made 8 and 12 dB too loud, and the
+eight other clean voices of the damage set. The module is off until switched on in the rack,
+in v1.3.1 and now.
+
+### Known limits
+
+- With the truth known, the best a level repair of this kind can reach on this test is about 7.5 to 8.9 dB. The module
+  reaches 3.9 to 4.9. 92% of the smear's error is above 6 kHz, and that is the band it repairs best.
+- A song where fewer than half the hits in a band are smeared, or fewer than six, or where the smear differs a lot
+  from hit to hit, is left alone (a short one-shot sample is never repaired). That is the price of rule 2.
+- Rule 2 was shaped on the QA voices and proven on them and on a separate unit-test voice. A real voice whose
+  consonants all swell in alike could still read as smeared. The module is meant for drums and mixes.
+- The test's smear is made by a formula (each hit copied early through a noise kernel). No file smeared by a real
+  codec or a real generator was tested. Not judged by ear.
+
 ## Item 13. Codec Recovery (echo / comb)
 
 **Published method (standard; looked up).** An echo `y[n] = x[n] + g x[n-D]` shows as a peak at lag D in the cepstrum.
@@ -787,6 +868,10 @@ this is the hardest item on the list; published restoration work covers tape "wo
 (change at or below -60 dB).
 
 ## Item 20. Safety checks
+
+**Done so far.** Drum hits (item 12, above): the change inside the smears the module found is credited as the repair.
+Clicks, crackle, clipping, thumps, hum, resonances, hiss, haze and S sounds already had their credit. Still open:
+warble, fizz, shimmer, vocal room.
 
 **Requirement.** The checks exist to stop a repair from harming music. They must judge the change *outside* the defect
 the engine proved, and credit the part inside it. A repair that only removes its proven defect must pass in full; a

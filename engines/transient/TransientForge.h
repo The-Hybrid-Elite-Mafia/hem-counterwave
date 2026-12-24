@@ -11,13 +11,19 @@
 //    percussive part.
 // 3. Onsets (whole-song envelope): a local maximum (+-40 ms) at least 15 dB above the background (median of 60-120 ms
 //    before), no more than 50 dB under the band's loudest hit, mostly percussive. Going back from the peak, the rise
-//    lasts while the envelope stays above max(background + 3 dB, peak - 20 dB) and keeps falling (an earlier hit's
-//    tail ends it). The hit's FRONT is the steepest 1 ms jump of the rise that ends within 1.5 dB of the peak (a smear
+//    lasts while the envelope stays above max(background + 3 dB, peak - 35 dB) and keeps falling (an earlier hit's
+//    tail ends it). (v1.3.1 stopped at peak - 20 dB and so saw only the last few ms of a light smear.) The hit's
+//    FRONT is the steepest 1 ms jump of the rise that ends within 1.5 dB of the peak, or that is an attack beyond
+//    doubt (13 dB in 1 ms, ending within 6 dB of the peak: a noise-like hit can peak a few ms after it starts) (a smear
 //    swells, the hit jumps); a hit starts at the earliest front of the same hit in any band (within 30 ms).
 // 4. Smeared: the slow part (rise start to 0.5 ms before the hit start) lasts at least min_smear_ms (default 5 ms;
 //    +5 ms in 200 Hz-2 kHz, +10 ms below 200 Hz, where one cycle alone takes that long), really swells (each third
-//    louder than the one before, the last at least 3 dB above the first) and holds at least -15 dB of the hit's energy
-//    (peak to 50 ms after).
+//    louder than the one before, the last at least 3 dB above the first) and holds at least -20 dB of the hit's energy
+//    (peak to 50 ms after). One more rule keeps it off sounds that are not smeared hits: smear is a property of
+//    the song (the codec or the generator did it to every hit), not of one hit. In a band at least half of the
+//    onsets must read smeared, at least six of them, and they must be smeared alike (the middle 80% of their
+//    pre-energies re the hit within 6 dB). If only a few do, or they are all different, they are taken for what
+//    was played (a flam, a ghost note, sung consonants that swell in) and nothing in that band is touched.
 // 5. Repair: inside the slow part only, the band is turned down to its background level there:
 //    gain^2 = background / envelope, floor = -reduction_db, raised to the strength. The hit itself and everything after
 //    it are untouched, so timing, groove and the hit's body are kept. Gains are <= 1: nothing is added and no new hit
@@ -47,7 +53,11 @@ struct TransientConfig {
     double rangeDb = 50.0;            // and be no more than this far below the band's loudest hit
     double minSmearMs = 5.0;          // slow part of the rise at least this long = smeared (+5 / +10 ms in the low bands)
     double minSwellDb = 3.0;          // the slow part must swell by this much (last third re first third)
-    double minPreDb = -15.0;          // energy of the slow part re the hit
+    double minPreDb = -20.0;          // energy of the slow part re the hit
+    double riseFloorDb = -35.0;       // a rise is followed back down to this far under its peak (and background + 3 dB)
+    double minSongShare = 0.5;        // at least this share of a band's onsets must read smeared, or none counts
+    std::size_t minSongCount = 6;     // ... and at least this many of them (a handful is not a pattern)
+    double maxPreSpreadDb = 6.0;      // ... all smeared alike: the middle 80% of their pre-energies lie this close
     double reductionDb = 18.0;        // deepest cut
 };
 TransientConfig configForRate(double sampleRate);

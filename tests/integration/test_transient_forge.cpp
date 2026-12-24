@@ -170,7 +170,131 @@ Scene makeScene(std::uint64_t seed) {
     s.hits = d.hits;
     return s;
 }
+// The same scene with the smear at a chosen level, on every hit or only on every `nth` hit (the hits do not overlap:
+// each lasts 0.2 s and they are 0.25 s apart, so a hit can be lifted out, smeared and put back).
+Scene makeSceneAt(std::uint64_t seed, double levelDb, std::size_t nth, double voiceGain = 0.5) {
+    Scene s;
+    const auto d = makeDrums(8.0, seed);
+    const auto voice = lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 8.0, seed + 7);
+    std::vector<double> vl = voice.channel(0), vr = voice.channel(1);
+    for (auto& v : vl) v *= voiceGain;
+    for (auto& v : vr) v *= voiceGain;
+    std::vector<double> some(d.mono.size(), 0.0), rest = d.mono;
+    const std::size_t len = static_cast<std::size_t>(0.2 * kFs);
+    for (std::size_t k = 0; k < d.hits.size(); k += nth)
+        for (std::size_t i = d.hits[k]; i < std::min(d.mono.size(), d.hits[k] + len); ++i) {
+            some[i] = d.mono[i];
+            rest[i] = 0.0;
+        }
+    const auto smeared = smear(some, 25.0, 10.0, levelDb, seed + 99);
+    std::vector<double> dirty(d.mono.size());
+    for (std::size_t i = 0; i < dirty.size(); ++i) dirty[i] = rest[i] + smeared[i];
+    s.clean = stereoOf(d.mono, vl, vr);
+    s.dirty = stereoOf(dirty, vl, vr);
+    s.hits = d.hits;
+    return s;
+}
 } // namespace
+
+// Repair list item 12: a LIGHT smear (-12 dB re the hit) was not found at all by v1.3.1, which followed a rise back
+// only to 20 dB under its peak and so saw the last few ms of it. Here on a drum stem (no voice over it).
+TEST(transient_forge_finds_a_light_smear_on_a_drum_stem) {
+    for (std::uint64_t seed : {11u, 23u}) {
+        auto s = makeSceneAt(seed, -12.0, 1, 0.0);
+        DetectionResult det;
+        const auto out = runEngine(s.dirty, 100.0, 0.0, &det);
+        const auto before = errorOf(s.clean, s.dirty, s.hits), after = errorOf(s.clean, out, s.hits);
+        const double songE = energy(s.clean);
+        std::size_t hitsFound = 0;
+        for (auto h : s.hits) {
+            bool f = false;
+            for (const auto& e : det.events)
+                if (e.channel == 0 && e.start <= h + static_cast<std::size_t>(0.002 * kFs) && e.start + static_cast<std::size_t>(0.04 * kFs) >= h) f = true;
+            hitsFound += f ? 1 : 0;
+        }
+        INFO("light smear, seed %llu: %zu of %zu smeared hits found; pre-hit error %.1f -> %.1f dB re song (%.2f dB); error elsewhere %.1f -> %.1f dB re song",
+             static_cast<unsigned long long>(seed), hitsFound, s.hits.size(), db(before.pre / songE), db(after.pre / songE),
+             db(after.pre / before.pre), db(before.rest / songE), db(after.rest / songE));
+        // measured when built: 20 / 22 of 30 found, -0.88 / -2.15 dB (v1.3.1: 0 of 30 found, 0.00 dB)
+        CHECK(hitsFound * 2 >= s.hits.size());                           // at least half of the smeared hits are found
+        CHECK(db(after.pre / before.pre) < -0.5);                        // the smear before the hits is reduced
+        CHECK(db(after.rest / songE) < db(before.rest / songE) + 0.05);  // nothing else gets worse (the hits keep their first ms)
+        CHECK(energy(out) <= energy(s.dirty));                           // nothing is added
+    }
+}
+
+// Smear is a property of the song. When only a few hits have a slow swell before them (here every 6th hit: the
+// swell could as well be a flam, a ghost note or a breath), they are what was played and nothing is touched.
+TEST(transient_forge_leaves_a_few_slow_attacks_alone) {
+    for (std::uint64_t seed : {11u, 23u}) {
+        auto s = makeSceneAt(seed, -6.0, 6);
+        DetectionResult det;
+        const auto out = runEngine(s.dirty, 100.0, 0.0, &det);
+        double change = 0.0;
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < out.frames(); ++i) change += (out.channel(c)[i] - s.dirty.channel(c)[i]) * (out.channel(c)[i] - s.dirty.channel(c)[i]);
+        INFO("every 6th hit swells in, seed %llu: %.0f onsets, %.0f called smeared, %zu events, change %.1f dB re song",
+             static_cast<unsigned long long>(seed), det.diagnostics["onsets"], det.diagnostics["smeared_onsets"], det.events.size(),
+             db(change / energy(s.dirty) + 1e-300));
+        CHECK(det.events.empty());
+        CHECK(change == 0.0);
+    }
+}
+
+// A voice, no drums: bright noise bursts that swell in (sung S and SH sounds), each with its own swell time, length
+// and level, over a held harmonic voice. One by one many of them read like a smeared hit. Together they do not: they
+// are all different, and a codec smears every hit alike. v1.3.1 turned them down; the engine must leave them alone.
+TEST(transient_forge_leaves_sung_consonants_alone) {
+    for (std::uint64_t seed : {5u, 17u, 29u}) {
+        const std::size_t n = static_cast<std::size_t>(10.0 * kFs);
+        const auto voice = lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 10.0, seed + 3);
+        std::mt19937_64 rng(seed);
+        std::uniform_real_distribution<double> u(0.0, 1.0);
+        std::normal_distribution<double> g(0.0, 1.0);
+        std::vector<double> ess(n, 0.0);
+        std::size_t t0 = static_cast<std::size_t>(0.3 * kFs);
+        int bursts = 0;
+        while (t0 + static_cast<std::size_t>(0.4 * kFs) < n) {
+            const double swellMs = 8.0 + 30.0 * u(rng), holdMs = 40.0 + 80.0 * u(rng), level = 0.08 * std::pow(10.0, (12.0 * u(rng) - 6.0) / 20.0);
+            const std::size_t a = static_cast<std::size_t>(swellMs * kFs / 1000.0), h = static_cast<std::size_t>(holdMs * kFs / 1000.0);
+            const std::size_t r = static_cast<std::size_t>(0.02 * kFs);
+            double prev = 0.0;
+            for (std::size_t i = 0; i < a + h + r; ++i) {
+                // swell: -30 dB up to the plateau, straight in dB; hold; 20 ms release
+                const double env = i < a ? std::pow(10.0, -1.5 * (1.0 - static_cast<double>(i) / static_cast<double>(a)))
+                                         : (i < a + h ? 1.0 : 1.0 - static_cast<double>(i - a - h) / static_cast<double>(r));
+                const double w = g(rng);
+                ess[t0 + i] += level * env * (w - prev); // first difference: bright noise
+                prev = w;
+            }
+            ++bursts;
+            t0 += a + h + r + static_cast<std::size_t>((0.12 + 0.3 * u(rng)) * kFs);
+        }
+        AudioBuffer in(2, n, kFs);
+        for (std::size_t i = 0; i < n; ++i) {
+            in.channel(0)[i] = 0.5 * voice.channel(0)[i] + ess[i];
+            in.channel(1)[i] = 0.5 * voice.channel(1)[i] + ess[i];
+        }
+        // one by one (the song-level rules switched off): how many would read smeared
+        auto loose = transient::configForRate(kFs);
+        loose.minSongShare = 0.0;
+        loose.minSongCount = 0;
+        loose.maxPreSpreadDb = 1e9;
+        const auto oneByOne = transient::analyzeTransients(in, transient::measureEnvelopes(in, loose), loose);
+        std::size_t single = 0;
+        for (auto v : oneByOne.smeared) single += v;
+        DetectionResult det;
+        const auto out = runEngine(in, 100.0, 0.0, &det);
+        double change = 0.0;
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < n; ++i) change += (out.channel(c)[i] - in.channel(c)[i]) * (out.channel(c)[i] - in.channel(c)[i]);
+        INFO("voice with %d swelling S sounds, seed %llu: one by one %zu onsets read smeared; the engine finds %zu, change %.1f dB re song",
+             bursts, static_cast<unsigned long long>(seed), single, det.events.size(), db(change / energy(in) + 1e-300));
+        CHECK(single >= 6);          // the test bites: without the song-level rules these would be turned down
+        CHECK(det.events.empty());
+        CHECK(change == 0.0);
+    }
+}
 
 TEST(transient_forge_reference_rise_is_short) {
     const auto cfg = transient::configForRate(kFs);

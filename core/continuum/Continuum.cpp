@@ -456,8 +456,11 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
         if (const auto* info = infoFor("dereverb")) f.diffuseLoHz = info->loHz;
         return f;
     }
-    if (id != "declick" && id != "decrackle" && id != "declip" && id != "dethump") return f;
-    const auto pad = static_cast<std::size_t>(std::ceil(0.00025 * fs)); // 0.25 ms: the repairs stay inside their events
+    if (id != "declick" && id != "decrackle" && id != "declip" && id != "dethump" && id != "transient") return f;
+    // 0.25 ms: the repairs stay inside their events. Transient Forge (smeared attacks): its only change is a gain
+    // that turns a band down to its background inside the slow part before a hit, eased in and out over one 0.5 ms
+    // block, so the change inside the approved slow parts (+1 ms) is the repair.
+    const auto pad = static_cast<std::size_t>(std::ceil((id == "transient" ? 0.001 : 0.00025) * fs));
     std::vector<std::pair<std::size_t, std::size_t>> raw;
     for (const auto& e : approved.events) {
         if (e.kind == "protected-transient" || e.kind == "zc-tick" || e.length == 0) continue;
