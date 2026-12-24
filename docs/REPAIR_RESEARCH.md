@@ -414,12 +414,87 @@ sibilant band to the whole voice, then turn down only that band, only while the 
 
 ## Item 7. Resonance Guard (ringing, whistles)
 
-**Published method (looked up for the product description; standard otherwise).** Compare the spectrum with its own
-smoothed envelope; narrow peaks that stand above the envelope and persist are resonances; turn each down by its excess
-with a narrow dynamic cut. [iZ]
+**Published method.** (a) *Product description:* compare the spectrum with its own smoothed envelope; narrow peaks
+that stand above the envelope and persist are resonances; turn each down by its excess with a narrow dynamic cut.
+[iZ] (b) *Search summary only, not read in full:* room resonances are suppressed by fitting a few high-Q peak filters
+to them, with the programme itself as the measuring signal [D09]; feedback suppressors find a narrow line that
+persists and place a notch on it [FB]. (c) *Standard:* a steady tone is followed from frame to frame by picking
+spectral peaks and linking each to the nearest peak of the next frame (sinusoidal analysis, McAulay and Quatieri
+1986) [MQ]. (d) *Standard filter theory:* a resonance `H = 1 + g*BP` is undone exactly by the peaking cut
+`1/H`, which has the same centre and width.
 
-**What the repair must do.** Cut a ringing peak by its excess, only while it rings, and leave sung and played notes
-(which are also narrow peaks, but move) alone.
+**What the repair must do.** Two different defects share this module. *Ringing* is a narrow boost that never moves
+and never goes away: find it, fit it, undo it. A *whistle* is one thin steady line added to the song for some
+seconds: follow it and take it out while it lasts. Sung and played notes are narrow peaks too, but they move, die
+away or come with partials, and must be left alone. A clean song must come out untouched.
+
+**Where 1.3.1 fell short (measured, QA gate 7, the same on Windows and Linux).** Stage 4 works frame by frame on
+43 ms frames 23 Hz wide, looks for one peak that stands alone, and may cut at most 12 dB.
+1. *Ringing:* in any single frame the resonance is hidden by whatever music passes through it. Engine alone 0.01 /
+   0.06 / 0.35 dB (light / medium / heavy); mark 3 dB.
+2. *Whistle:* the line is lost whenever the music has a louder peak within a third of an octave. Engine alone 2.40 /
+   5.07 / 5.22 dB.
+3. *Safety checks (item 20):* they had no way to know that this change was the defect. The whistle repair was backed
+   off to 35% and 25% and thrown out at heavy: 0.76 / 0.94 / 0.00 dB.
+
+**What was built** (stage 4 of the cleanup chain; `engines/clean/ResonanceFit.*`, `SteadyTone.*`).
+- *Ringing.* A resonance multiplies every frame of the song by the same curve, so it shows in any statistic of the
+  frames. The "floor spectrum" (per 1.5 Hz bin, the level exceeded in 80% of the frames) drops most notes and keeps
+  what is always there. Each bump of the floor spectrum over its own smoothed shape is fitted with a two-pole
+  resonance (centre, width, boost) and accepted only if it is 9 dB or more, 24 Hz or wider, Q 8-200, fits within
+  1.75 dB rms, has one top in the middle, is not one of a row of like bumps (partials of a note held all song), is
+  there in each quarter of the song and in its quietest moments, and sits in sound that is always there on both
+  sides (average level within 10 dB of floor level; measured 7.7-8.7 dB on full mixes, 11.5-26 dB on a bare voice).
+  It is removed with the exact inverse filter. Given the true numbers the inverse returns the song to -295 dB.
+- *Whistle.* 170 ms frames (6 Hz bins), peaks followed from frame to frame [MQ]; a followed line must stay within
+  0.6% of its own middle pitch and 9 dB of its own level. It is a whistle only if it lasts 3 s or more, stands 14 dB
+  over the sound around it, holds its level (80% of the time within 6 dB), is no more than 34 dB under the song, and
+  is not a partial of a held note (no held neighbours on any harmonic series it could belong to). Only the few bins
+  that hold the line are turned down, only while it lasts. Full songs only, never a single stem.
+- *Strength.* Gentle takes out 60% of what was found (in dB), Deep all of it, as for the rest of that chain.
+- *Safety checks.* The band of a fitted resonance (where its boost is 3 dB or more) and the band and time of a
+  followed tone are credited as explained change; everything outside is judged as before. The stage line in the
+  report names what was found and how far it was turned down.
+- The fitting rules and their numbers are this branch's own; they are justified only by the measurements below.
+
+**Result (QA gate 7, Gentle, seed 31, marks unchanged; identical in the Linux and the Windows song order).**
+
+| | 1.3.1 alone | 1.3.1 with safety checks | now alone | now with safety checks |
+|---|---|---|---|---|
+| ringing light / medium / heavy | 0.01 / 0.06 / 0.35 dB | 0.00 / 0.02 / 0.31 dB | 6.37 / 6.71 / 6.66 dB | 5.11 / 6.69 / 6.66 dB |
+| whistle light / medium / heavy | 2.40 / 5.07 / 5.22 dB | 0.76 / 0.94 / 0.00 dB | 21.36 / 25.98 / 29.63 dB | 21.37 / 25.99 / 29.63 dB |
+
+Share kept 0.80 / 1.00 / 1.00 (ringing) and 1.00 (whistle); 90-100% of the change is credited as the defect; music
+harm 0.000 dB; undamaged original untouched (-400 dB). All six cases pass every check (all six failed before).
+
+**False finds (the finders alone, final rules).** All 420 songs of the damage test on four random seeds, clean and
+damaged, every module: the 12 true ringings and the 12 true whistles are found and nothing else. 48 clean lab songs
+(4 kinds, 6 seeds, 12 s and 30 s) and 18 clean songs spliced from 1 s and 2 s lab pieces: nothing found. A held note with vibrato, a pure-sine tune,
+a 2 s whistle, a whistle at -45 dB: nothing found. Clean songs through stage 4: bit-identical with the new steps on
+or off.
+
+**How often it finds the defect on other material (lab songs, not the QA mix).**
+- Ringing (+12 and +24 dB at 2.4, 3.15 and 5.2 kHz, 72 songs): hi-hats 18 of 18, lab mix 9 of 18, plucked strings
+  alone 3 of 18, bare voice 0 of 18 (by design). On the lab mix at 3.15 kHz, 6 of 6: fitted boost within -3.7 to
+  +4.0 dB of the truth; error down 7.8-9.2 dB (Gentle), 16.1-19.4 dB (Deep).
+- Whistle (3 pitches, -26 and -14 dB, 144 lab songs): 115 found. On the lab mix: error down 5.1-5.8 / 10.9-11.6 /
+  17.4-17.9 dB at -26 / -20 / -14 dB (what is left is the music that shared the whistle's bins).
+
+**Known limits.**
+1. Ringing is only judged in a full mix. On a bare voice or a bare instrument it is left alone, because it cannot
+   be told from the instrument's own colour. It needs about 5.5 s of music.
+2. On sparse material it is often missed (see the counts above). One wrong fit in 180 damaged lab songs: plucked
+   strings alone with +24 dB at 5.2 kHz, where a string partial 230 Hz below was fitted instead (a 26 Hz wide cut
+   of 6.5 dB in Gentle).
+3. A resonant filter that was put on the whole song on purpose and never moves reads as ringing.
+4. A whistle must last 3 s. A pure sine note that is held 3 s or more with no partials (a synth whistle lead) reads
+   as a whistle and is turned down. A whistle exactly on a partial of a note held along with it is left alone.
+5. Haze, shimmer and sibilance share this chain and still fail as before (items 4, 5); nothing of theirs changed.
+
+**Not proven.** Not judged by ear. The test ringing is one two-pole resonance and the test whistle one sine with
+slight vibrato; no real recording with a known clean original was available for either. The four real Suno clips
+in the repo are 0.5-2.5 s long, too short for either finder to judge (ringing needs about 5.5 s, a whistle 3 s), so
+they say nothing here.
 
 ## Item 6. Harmonic Integrity (warble)
 
@@ -497,3 +572,10 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
 - [M-cep] MathWorks, "Cepstrum Analysis". https://www.mathworks.com/
 - [AV] Avid, "What is spectral de-essing". https://www.avid.com/
 - [iZ] iZotope, "How to find and fix resonant frequencies". https://www.izotope.com/
+- [D09] "Automated Equalization for Room Resonance Suppression", DAFx 2009 (search summary only).
+  https://dafx.de/paper-archive/details/D6LuM-727vTaTBD4ftc-7Q
+- [FB] "Method and apparatus for suppressing acoustic feedback in an audio system", US 5717772 (search summary
+  only). https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/5717772
+- [MQ] R. McAulay, T. Quatieri, sinusoidal analysis/synthesis (peak picking and frame-to-frame peak matching),
+  1986; MIT Lincoln Laboratory overview "Audio signal processing based on sinusoidal analysis/synthesis" (search
+  summary only). https://www.ll.mit.edu/r-d/publications/audio-signal-processing-based-sinusoidal-analysissynthesis
