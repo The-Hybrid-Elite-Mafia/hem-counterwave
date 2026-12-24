@@ -61,12 +61,12 @@ struct NoiseConfig {
     double steadyRatioDb = 4.5;   // ... and its 75th/25th level ratio (4-bin pooled) is noise-like (3 dB for pure noise)
     double stationaryFraction = 0.4;  // share of considered bins that must be confirmed to report a floor
     // v1.4 (repairs, item 3): a hiss floor under a full mix. See "hidden floor" in the header comment.
-    // SWITCHED OFF for now. With it on, hiss under a full mix is found and removed (QA gate 7, full mix: 0 -> 3.19 /
-    // 4.01 / 5.20 dB with the safety checks on) and the unit test denoise_removes_hiss_and_keeps_music fails on two
-    // lines that require the engine to do NOTHING on plucked strings + hiss and on a mix + loud hiss, where it now
-    // removes hiss and lowers the error by 3.3 and 3.8 dB. Whether those two lines change is the owner's call
-    // (docs/REPAIR_RESEARCH.md, item 3). Until then the engine behaves exactly as 1.3.1.
-    bool hiddenFloorSearch = false;
+    // ON by the owner's decision of 2026-12-24. Hiss under a full mix is found and removed (QA gate 7, full mix:
+    // 0 -> 3.19 / 4.01 / 5.20 dB with the safety checks on). The unit test denoise_removes_hiss_and_keeps_music used
+    // to require the engine to do NOTHING on plucked strings + hiss and on a mix + loud hiss; it now requires
+    // "nothing, or the error down by more than 3 dB" (the engine gets 3.3 and 3.8 dB there). Set to false for the
+    // exact 1.3.1 behaviour.
+    bool hiddenFloorSearch = true;
     double plateauTolDb = 0.3;        // a 1.5 kHz band's quietest moments must be as level as stationary noise, within this
     double hiddenCoverage = 0.7;      // share of the bands from the lowest such one up to 0.9 x Nyquist that must be so
     double hiddenMinOctaves = 1.0;    // ... over at least this many octaves

@@ -87,7 +87,8 @@ TEST(noise_tracker_bias_is_calibrated) {
 
 TEST(denoise_removes_hiss_and_keeps_music) {
     // expectConfirm: the hiss is exposed (the music leaves gaps where it can be heard and measured). Where it is hidden
-    // in a denser layer the engine must abstain and leave the audio untouched: the lab plucks ring continuously, and the
+    // in a denser layer the engine must abstain and leave the audio untouched, or (v1.4, hidden-floor search) find it
+    // and lower the error by more than 3 dB: the lab plucks ring continuously, and the
     // lab mix carries a continuous 16th-note hi-hat bed whose troughs are themselves steady noise (measured: even a hiss
     // only 10 dB below the music is confirmed in just 25% of the bins). Separating hiss from a hi-hat bed is a known
     // limit of this engine.
@@ -113,12 +114,22 @@ TEST(denoise_removes_hiss_and_keeps_music) {
         if (!cs.expectConfirm) {
             AudioBuffer out;
             auto r = e.process(dirty, det, out);
-            INFO("%-15s %s hiss %.0f dB re music (true floor %.1f dBFS): hidden, engine abstained (%zu confirmed, exposed "
-                 "%.2f), %llu samples changed",
+            // v1.4 (owner's decision, 2026-12-24): with the hidden-floor search on, the engine may now find this hiss.
+            // It must then either leave the audio untouched, as before, or really remove hiss: the error against the
+            // clean original, measured on what the engine put out, down by more than 3 dB. Acting for less is a fail.
+            double errIn = 0, errOut = 0;
+            const bool haveOut = out.channels() == dirty.channels() && out.frames() == dirty.frames();
+            for (int c = 0; c < 2; ++c) {
+                errIn += diffEnergy(dirty.channel(c), clean.channel(c));
+                errOut += haveOut ? diffEnergy(out.channel(c), clean.channel(c)) : diffEnergy(dirty.channel(c), clean.channel(c));
+            }
+            const double gainDb = db(errIn / std::max(errOut, 1e-300));
+            INFO("%-15s %s hiss %.0f dB re music (true floor %.1f dBFS): hidden; %zu confirmed, exposed %.2f, %llu samples "
+                 "changed, error against the clean original down %.2f dB",
                  name(cs.m), cs.pink ? "pink " : "white", cs.levelDb, trueFloor, confirmed, det.diagnostics.at("exposed_fraction_ch0"),
-                 static_cast<unsigned long long>(r ? r->samplesModified : 0));
-            CHECK(confirmed == 0);
-            CHECK(r.has_value() && r->samplesModified == 0);
+                 static_cast<unsigned long long>(r ? r->samplesModified : 0), gainDb);
+            CHECK(confirmed == 0 || gainDb > 3.0);
+            CHECK(r.has_value() && (r->samplesModified == 0 || gainDb > 3.0));
             continue;
         }
         CHECK(confirmed == 2);
