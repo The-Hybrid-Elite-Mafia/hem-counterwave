@@ -40,7 +40,7 @@ music does not. [P1][P2][G&R]
 **Where 1.3.1 fell short.** It tested each line on its own in short windows, so a 60 Hz fundamental under a bass line or
 an 808 never passed, and light hum showed only its 180 Hz line. A hum that dropped out was not found at all.
 
-**Result (v1.4, built to the six points above; GitHub Windows and Linux builds, QA gate 7, safety checks on).**
+**Result (this branch, built to the six points above; GitHub Windows and Linux builds, QA gate 7, safety checks on).**
 Full mix light / medium / heavy: 0.35 / 1.26 / 21.34 dB before, 27.77 / 36.16 / 41.23 dB after. Under an 808 tuned
 around 60 Hz (new test): 9.12 / 20.32 / 26.56 dB. Hum that drops out and comes back (new test): 6.35 / 17.20 / 28.91
 dB. Clean songs untouched. Nothing that passed before fails. Not judged by ear; test songs are synthetic.
@@ -62,7 +62,7 @@ three levels). The minimum tracker follows the troughs between hi-hat hits, whic
 hiss level, the engine's gain rule (decision-directed, alpha 0.98) still removed only about 2 dB in a mix: it holds
 the gain open for half a second after every drum hit.
 
-**What was built (v1.4; switched on by the owner on 2026-12-24, see the end of this section).**
+**What was built (this branch; switched on by the owner on 2026-12-24, see the end of this section).**
 1. *Finding the hiss in the gaps.* Pooled over a band 1.5 kHz wide, steady noise holds its level from frame to frame
    within a fraction of a dB. A band whose quietest 30% of frames are that level (a plateau) has an exposed steady
    floor; the troughs between hi-hat hits keep decaying and spread far wider (measured: plateau 0.7-0.9 dB, clean music

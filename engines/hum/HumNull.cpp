@@ -243,7 +243,7 @@ std::vector<double> combSpacings(const std::vector<double>& x, double sr, double
 } // namespace
 
 
-// ---------------------------------------------------------------- v1.4: coherent, noise-weighted mains-hum model
+// ---------------------------------------------------------------- repair list, item 8: coherent, noise-weighted mains-hum model
 //
 // Method (harmonic sinusoidal model, as in the power-line interference and audio restoration literature): mains hum is
 // a set of lines at exact multiples of one fundamental that hold their amplitude and phase for many seconds; music near
@@ -1051,7 +1051,7 @@ HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig&
             out.tones.resize(before);
         }
     }
-    // v1.4: the coherent, noise-weighted mains test finds members the window-by-window line test cannot see (the
+    // Repair list: the coherent, noise-weighted mains test finds members the window-by-window line test cannot see (the
     // fundamental under a bass line, light hum under a full mix). When it proves a 50 / 60 Hz family, that family is
     // the hum family; its members join the list.
     if (const MainsFamily fam = findMainsFamily(x, sr, cfg); fam.f0 > 0.0) {

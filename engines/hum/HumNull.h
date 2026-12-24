@@ -23,7 +23,7 @@
 // "steady-tone", or "steady-tone-masked" (report only) when they sit more than 30 dB under the music in their
 // 1/3 octave in the quieter windows.
 //
-// v1.4 (repairs, item 8): mains hum is also searched directly. Each of the first three harmonics of 50 and 60 Hz is
+// Repair list, item 8: mains hum is also searched directly. Each of the first three harmonics of 50 and 60 Hz is
 // taken to complex baseband and averaged coherently over up to 24 s at a time, every moment weighted by the inverse of
 // the music power around the line then (the gaps between bass notes count most). A line that stands 14 dB clear of the
 // floor right around it (a fraction of a hertz either side) seeds a family; further harmonics join at 10 dB, or (once
@@ -77,7 +77,7 @@ struct HumConfig {
     double memberSteadiness = 0.9;  // family members without a line of their own need a steadier phase
     double minToneDbfs = -120.0;    // quieter tones (rounding lines of synthetic signals) are reported only
     double maskedBelowDb = -30.0;   // lone steady tones this far under the music in their 1/3 octave: report only
-    double mainsSearchHz = 0.3;     // v1.4 mains test: a fundamental within +-0.3 Hz of 50 / 60 Hz ...
+    double mainsSearchHz = 0.3;     // mains test (repair list, item 8): a fundamental within +-0.3 Hz of 50 / 60 Hz ...
     double mainsSeedDb = 14.0;      // ... whose 1st, 2nd or 3rd harmonic stands 14 dB clear of the floor right around it
                                     //     (a fraction of a hertz either side) in the noise-weighted long-term spectrum
                                     //     (the seed), and
@@ -126,7 +126,7 @@ bool steadyCombNeighbour(const std::vector<double>& x, double sampleRate, double
 // With search = false the frequency is held at exactly h x f1 (lone steady tones, measured to ~0.01 Hz).
 std::vector<double> subtractLocked(const std::vector<double>& x, double sampleRate, double f1, const std::vector<int>& harmonics,
                                    const HumConfig& cfg, std::vector<double>* removed = nullptr, bool search = true);
-// v1.4: mains hum lines. Each line (at its own frequency, re-measured within +-searchHz) is taken to baseband and its
+// Repair list: mains hum lines. Each line (at its own frequency, re-measured within +-searchHz) is taken to baseband and its
 // complex amplitude fitted over time by noise-weighted least squares: one value where the hum is steady, a slowly
 // moving one where it drifts, separate pieces where it steps (drops out, comes back), nothing where it is not
 // significant. The fitted lines are subtracted.

@@ -90,7 +90,7 @@ TEST(hum_family_found_and_nulled) {
                     foundCount += f ? 1 : 0;
                     for (std::size_t j = 0; j < x.size(); ++j) (f ? foundHum : missedHum)[j] += parts[static_cast<std::size_t>(i)][j];
                 }
-                // removed the way the engine removes a family (v1.4): the coherent test's family at exactly h x f0
+                // removed the way the engine removes a family (repair list): the coherent test's family at exactly h x f0
                 // with the shared phase wander followed; a line-by-line family with each line fitted on its own
                 std::vector<double> y;
                 if (an.familyLocked) {

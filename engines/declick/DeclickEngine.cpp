@@ -130,7 +130,7 @@ DetectionResult DeclickEngine::detect(const AudioBuffer& inRaw) const {
         zcTicks += zc.events.size();
     }
 
-    // 2b. v1.4 (repairs, item 11): clicks hidden under centre-panned music. Measured on the QA mix: a quiet click
+    // 2b. Repair list, item 11: clicks hidden under centre-panned music. Measured on the QA mix: a quiet click
     //     7-26 ms after a drum hit stands only 2-7 times above the drum's own prediction error in its channel (the
     //     bar is 8, the app repairs from 12), so it was never found; in the side signal (L-R)/2 the drum cancels and
     //     the same click stands 9-39 times above what is left. The detector, its threshold and the repair are the

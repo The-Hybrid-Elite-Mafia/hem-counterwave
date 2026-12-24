@@ -95,7 +95,7 @@ CombEstimate estimateComb(const std::vector<double>& x, double sr, const CombCon
         if (energy[f] > eGate && energy[f] > 0.0) active.push_back(f);
     if (active.size() < 8) return est;
 
-    // v1.4 (repairs, item 13): the MEDIAN over the loud frames, not the mean. A comb shows its full a/2 only in
+    // Repair list, item 13: the MEDIAN over the loud frames, not the mean. A comb shows its full a/2 only in
     // frames whose spectrum is dense (drums, noise, chords); in a frame of a few sparse partials the ripple is only
     // sampled at those partials and reads low, and a pitched note adds a large value of its own at its period. The
     // mean is dragged by both. Measured on the QA mix (3 seeds): a 0.15 / 0.3 / 0.6 comb read 0.12-0.13 / 0.25 /

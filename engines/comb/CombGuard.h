@@ -6,7 +6,7 @@
 //
 // 1. Real cepstrum of every frame (N = 4096 at 48 kHz, hop N/4): c = IFFT(ln |X|). A comb 1 + a z^-D adds a/2 at
 //    quefrency D in EVERY frame; notes move their pitch peaks around, so the median over the loud frames (energy
-//    above the 30th percentile) keeps only what is fixed. (v1.4: median, was mean. The mean read a comb 17-19% low on
+//    above the 30th percentile) keeps only what is fixed. (repair list, item 13: median, was mean. The mean read a comb 17-19% low on
 //    a full mix, because frames of a few sparse partials show the ripple only at those partials.)
 // 2. The smooth part of that cepstrum (spectral envelope) is removed with a 31-sample running median over
 //    0.05 .. 14 ms. Strength a = 2 x the excess at the peak (sign kept), delay refined by a parabola through the peak.

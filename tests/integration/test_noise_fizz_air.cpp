@@ -87,7 +87,7 @@ TEST(noise_tracker_bias_is_calibrated) {
 
 TEST(denoise_removes_hiss_and_keeps_music) {
     // expectConfirm: the hiss is exposed (the music leaves gaps where it can be heard and measured). Where it is hidden
-    // in a denser layer the engine must abstain and leave the audio untouched, or (v1.4, hidden-floor search) find it
+    // in a denser layer the engine must abstain and leave the audio untouched, or (repair list item 3, hidden-floor search) find it
     // and lower the error by more than 3 dB: the lab plucks ring continuously, and the
     // lab mix carries a continuous 16th-note hi-hat bed whose troughs are themselves steady noise (measured: even a hiss
     // only 10 dB below the music is confirmed in just 25% of the bins). Separating hiss from a hi-hat bed is a known
@@ -114,7 +114,7 @@ TEST(denoise_removes_hiss_and_keeps_music) {
         if (!cs.expectConfirm) {
             AudioBuffer out;
             auto r = e.process(dirty, det, out);
-            // v1.4 (owner's decision, 2026-12-24): with the hidden-floor search on, the engine may now find this hiss.
+            // repair list, item 3 (owner's decision, 2026-12-24): with the hidden-floor search on, the engine may now find this hiss.
             // It must then either leave the audio untouched, as before, or really remove hiss: the error against the
             // clean original, measured on what the engine put out, down by more than 3 dB. Acting for less is a fail.
             double errIn = 0, errOut = 0;

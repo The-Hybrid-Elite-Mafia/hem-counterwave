@@ -168,7 +168,7 @@ double quantileOf(const std::vector<float>& v, std::size_t from, std::size_t to,
 
 constexpr std::size_t kChunk = 16; // groups per chunk: 64 bins, about 1.5 kHz wide
 
-// v1.4: the level statistics of stationary Gaussian noise as this STFT sees it, measured once on white noise (not
+// Repair list: the level statistics of stationary Gaussian noise as this STFT sees it, measured once on white noise (not
 // assumed: neighbouring bins of a windowed frame are correlated, so these are not the textbook chi-square values).
 //   groupQ10:   a group's (kPool bins) 10th-percentile power over its mean
 //   chunk*:     quantiles of a chunk's (kChunk groups) pooled power over its mean
@@ -229,7 +229,7 @@ const TailCalib& calibratedTail(const NoiseConfig& cfg) {
     return cache.emplace(key, c).first->second;
 }
 
-// v1.4 (repairs, item 3): a stationary hiss floor under music that covers it most of the time. See Denoise.h.
+// Repair list, item 3: a stationary hiss floor under music that covers it most of the time. See Denoise.h.
 struct HiddenFloor {
     bool found = false;
     double fromHz = 0.0;
@@ -594,7 +594,7 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
         }
     p.exposedFraction = nConsidered ? static_cast<double>(nConfirmed) / static_cast<double>(nConsidered) : 0.0;
 
-    // v1.4 (repairs, item 3): not confirmed that way (music covers the floor most of the time): look for the floor in
+    // Repair list, item 3: not confirmed that way (music covers the floor most of the time): look for the floor in
     // each band's quietest moments. Found: that floor, constant over the song, replaces the tracked minimum, which in a
     // mix follows the troughs between drum hits, not the hiss.
     if (cfg.hiddenFloorSearch && p.exposedFraction < cfg.stationaryFraction && live.size() >= 8) {
@@ -724,7 +724,7 @@ NoiseProfile estimateNoise(const std::vector<double>& x, double sr, const NoiseC
 bool floorIsStationary(const NoiseProfile& p, const NoiseConfig& cfg) { return p.hiddenFloor || p.exposedFraction >= cfg.stationaryFraction; }
 
 namespace {
-// v1.4: the other channel's quietest level (10th percentile per group over the noise ratio) against a hidden floor
+// Repair list: the other channel's quietest level (10th percentile per group over the noise ratio) against a hidden floor
 // found in one channel only, median over that floor's confirmed bins, in dB. Far below 0: the other channel really is
 // quieter there (hiss in one channel). Near or above 0: it has as much going on in its quietest moments but no plateau
 // was confirmed, so whether it carries the same hiss is not known.
@@ -916,7 +916,7 @@ DetectionResult DenoiseEngine::detect(const AudioBuffer& inRaw) const {
     r.diagnostics["noise_below_music_db"] = musicRms - noiseRms;
     if (cfg.hiddenFloorSearch)
         r.diagnostics["mid_side"] = in.channels() == 2 && planMidSide(in.channel(0), in.channel(1), profiles[0], profiles[1], in.sampleRate(), cfg).use ? 1.0 : 0.0;
-    // v1.4: a hidden floor confirmed in one channel of a stereo file only. Cleaned alone when the other channel really
+    // Repair list: a hidden floor confirmed in one channel of a stereo file only. Cleaned alone when the other channel really
     // is quieter there (hiss in one channel); when the other channel is as busy in its quietest moments, both may
     // carry the hiss and cleaning one side would leave the noise lopsided: not offered.
     if (in.channels() == 2 && !force && profiles[0].hiddenFloor != profiles[1].hiddenFloor) {
@@ -944,7 +944,7 @@ std::expected<ProcessReport, std::string> DenoiseEngine::process(const AudioBuff
     std::vector<unsigned char> approvedCh(static_cast<std::size_t>(in.channels()), 0);
     for (const auto& e : approved.events)
         if (e.kind == "noise-floor" && e.channel >= 0 && e.channel < in.channels()) approvedCh[static_cast<std::size_t>(e.channel)] = 1;
-    // v1.4: independent hiss of equal level in both channels under a mix is cleaned in mid and side (see Denoise.h)
+    // Repair list: independent hiss of equal level in both channels under a mix is cleaned in mid and side (see Denoise.h)
     if (in.channels() == 2 && approvedCh[0] && approvedCh[1]) {
         const auto pl = estimateNoise(in.channel(0), in.sampleRate(), cfg), pr = estimateNoise(in.channel(1), in.sampleRate(), cfg);
         const auto ms = planMidSide(in.channel(0), in.channel(1), pl, pr, in.sampleRate(), cfg);
