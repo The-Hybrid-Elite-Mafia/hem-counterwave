@@ -578,13 +578,15 @@ double tempoBpm(const Features& F, double near = 0.0) {
         if (r[L] > r[best]) best = L;
     if (r[best] <= 0.0) return 0.0;
     if (near <= 0.0) {
-        // v1.3.1: the original's beat must stand out of the onset autocorrelation (peak >= 1.5x its mean over the
-        // searched lags). A held note's vibrato / flutter gives a flat autocorrelation whose "best" lag is noise; any
-        // repair of that note then moved the "tempo" and was rejected for it.
+        // The original's beat must stand out of the onset autocorrelation: peak >= 2.5x its mean over the searched lags.
+        // A held note's vibrato / flutter gives a nearly flat autocorrelation whose "best" lag is noise; any repair of
+        // that note then moved the "tempo" and was rejected for it. Measured: held voices and pads without a beat 1.2 to
+        // 2.1, everything with a beat 3.0 to 19 (docs/REPAIR_RESEARCH.md, item 20). v1.3.1 had 1.5, which random
+        // flutter passed now and then.
         double mean = 0.0;
         for (std::size_t L = lmin; L <= lmax; ++L) mean += r[L];
         mean /= static_cast<double>(lmax - lmin + 1);
-        if (!(r[best] >= 1.5 * mean)) return 0.0;
+        if (!(r[best] >= 2.5 * mean)) return 0.0;
     }
     double shift = 0.0;
     const double den = r[best - 1] - 2.0 * r[best] + r[best + 1];

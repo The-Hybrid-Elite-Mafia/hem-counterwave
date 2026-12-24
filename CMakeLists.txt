@@ -305,6 +305,7 @@ add_executable(counterwave_tests
   tests/integration/test_ai_rebuild.cpp
   tests/integration/test_competition.cpp
   tests/integration/test_counterwave_core.cpp
+  tests/integration/test_dna_tempo.cpp
   tests/integration/test_musical_dna.cpp
   tests/integration/test_continuum.cpp
   tests/integration/test_budget.cpp

@@ -1231,8 +1231,8 @@ version that drags the band along: 3 of 3 refused in a band (and kept on the sol
 | voice in a band, before | 0.28 | 0.39 | 0.00 |
 | voice in a band, now | 6.44 | 6.84 | 6.82 |
 
-Three more songs (seeds 7, 1234, 99): 17 of 18 cases pass at 5.95 to 6.96 dB. The other one (seed 1234, held voice, light)
-is refused because of a "tempo" the checks think they hear in a held note; see item 20.
+Three more songs (seeds 7, 1234, 99): 18 of 18 cases pass at 5.95 to 6.96 dB. One of them (seed 1234, held voice, light) was
+refused until the tempo check was fixed; see item 20.
 
 Clean material called warbled: 0 of 312 signals (2,592 notes): test songs, single stems, wide vibrato, slides, breathy
 voices, 2 and 4 singers in unison, octave and third doubles, detuned synths, stiff strings, hi-hats.
@@ -1289,8 +1289,17 @@ here were rerun on the scratch copy.
 ## Item 20. Safety checks
 
 **Done so far.** Drum hits (item 12, above): the change inside the smears the module found is credited as the repair.
-Clicks, crackle, clipping, thumps, hum, resonances, hiss, haze and S sounds already had their credit. Still open:
-warble, fizz, shimmer, vocal room.
+Clicks, crackle, clipping, thumps, hum, resonances, hiss, haze and S sounds already had their credit. Warble (item 6)
+is done. Still open: fizz, shimmer, vocal room.
+
+**Tempo check: it heard a beat in a held note (fixed 2026-12-24).** The check first asks whether the original has a beat:
+the best lag of the onset autocorrelation had to reach 1.5 times the mean. The random flutter of one held note passes
+that now and then; the "beat" is then a chance lag, any repair of the note moves it, and the repair is refused for
+changing the tempo by 9%. Measured best-lag-to-mean ratio: held notes 1.2 to 2.1 (24 signals); beds, drum and bass stems,
+hats, plucks and sung phrases with a beat 3.0 to 19. The bar is now 2.5. The check's limit is not changed. Three
+near-steady pad stems (ratio 1.5 to 1.7), whose "tempo" was not the song's tempo either, lose this check; timing and the attack checks
+still judge them. Proof: 16 of 24 held notes were said to have a beat before, 0 of 24 now; music at 0.96 or 1.04 times
+its speed is still refused, 6 of 6 (`tests/integration/test_dna_tempo.cpp`).
 
 **Requirement.** The checks exist to stop a repair from harming music. They must judge the change *outside* the defect
 the engine proved, and credit the part inside it. A repair that only removes its proven defect must pass in full; a
