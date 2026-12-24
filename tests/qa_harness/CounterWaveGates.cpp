@@ -580,9 +580,16 @@ void gate8Labels(Report& r, const std::filesystem::path& work) {
     };
     std::vector<Song> songs;
     songs.push_back({"clicks", "declick", caseFor("declick", 48000.0, 11).dirty, true}); // a real repair must still say so
-    // Gate 7's heavy whistle: found, then thrown out by the safety checks at every strength in v1.3.1
-    for (const auto& d : damageSpecs(48000.0, kDamageSeed))
-        if (d.module.find("whistle") != std::string::npos && d.level == "heavy") songs.push_back({"loud whistle", "spectral", d.make().c.dirty, false});
+    // A song that really cannot be repaired: the Gate 7 test mix clipped at 2% of its peak. Nearly every sample is
+    // flat-topped, so what the peaks were is gone and any rebuild is a guess. Clip Rebuild finds the clipping and
+    // proposes a rebuild, and the safety checks throw it out at every strength, so the song comes back unchanged.
+    // (Until Resonance Guard was repaired this was Gate 7's heavy whistle. That whistle is fixed now, so it no
+    // longer is a song where nothing gets repaired; it is still tested in Gate 7.)
+    {
+        Signal crushed = gen::musicBed(48000.0, 12.0, kDamageSeed, false, 132.0).mix;
+        gen::hardClip(crushed, 0.02);
+        songs.push_back({"clipped beyond repair", "declip", crushed, false});
+    }
     int nothingSeen = 0;
     for (const auto& sg : songs) {
         PlaybackEngine eng;
