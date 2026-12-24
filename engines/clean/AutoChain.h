@@ -54,6 +54,9 @@ struct ChainSettings {
     double sibilanceLineDb = kSibilanceLineDb;
     double sibilanceLineRatio = 1.0;    // share of the excess that goes = min(1, stage strength x this)
     double sibilanceLineMaxCutDb = 6.0; // largest cut of one sibilant
+    // Repair list items 15 and 19: before the level-based bleed rule, stage 1 looks for fixed leaks (FixedLeak.h: another
+    // loaded stem that sits in this one as a fixed copy) and subtracts stage strength x the leak. false = the 1.3.1 stage.
+    bool fixedLeak = true;
     // Repair list item 4: a haze floor found in the gaps of the song (HazeFloor.h) is turned down by the two-step
     // noise rule, by at most hazeFloorMaxCutDb x min(1, stage strength x hazeFloorRatio). false = the 1.3.1 stage.
     bool hazeFloor = true;
@@ -171,6 +174,8 @@ std::expected<std::vector<ChainReport>, std::string> runAutoChainStems(const std
 ChainReport runCleanupStages(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
                              residual::CorrectionLedger* ledger = nullptr);
 // Stage 1 in place across all stems. use[i] = false leaves stem i untouched and out of the bleed estimate (silent stems).
+// First the fixed leaks (ChainSettings::fixedLeak), learned from and subtracted against the stems as they came in; then
+// the level-based rule on what is left.
 // Memory: single-precision magnitudes of the active stems for one channel at a time plus one spectrogram and one gain field.
 // Returns per stem the estimated bleed from every other stem in dB (worst 1/3-octave band, -400 = none; empty = stage not run).
 std::expected<std::vector<std::vector<double>>, std::string> applyStemBleed(std::vector<AudioBuffer>& stems, const std::vector<bool>& use,

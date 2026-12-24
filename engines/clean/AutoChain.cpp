@@ -1,5 +1,6 @@
 #include "engines/clean/AutoChain.h"
 
+#include "engines/clean/FixedLeak.h"
 #include "engines/clean/HazeFloor.h"
 
 #include "engines/clean/ResonanceFit.h"
@@ -622,6 +623,23 @@ std::expected<std::vector<std::vector<double>>, std::string> applyStemBleed(std:
     const std::size_t n = fftSizeFor(fs);
     const double strength = std::clamp(s.strength, 0.0, 1.0);
     for (int ch = 0; ch < stems[0].channels(); ++ch) {
+        FixedLeaks leaks;
+        if (s.fixedLeak) {
+            std::vector<const std::vector<double>*> x;
+            for (const auto& st : stems) x.push_back(&st.channel(ch));
+            leaks = findFixedLeaks(x, use, fs, n);
+            // Every leak is made from the source stem as it came in, so work them all out before any stem changes.
+            std::vector<std::vector<double>> take(S);
+            for (std::size_t i = 0; i < leaks.into.size(); ++i)
+                for (const auto& l : leaks.into[i]) {
+                    auto y = leakSignal(stems[l.from].channel(ch), l, leaks.edges, fs, n);
+                    if (take[i].empty()) take[i] = std::move(y);
+                    else
+                        for (std::size_t k = 0; k < y.size(); ++k) take[i][k] += y[k];
+                }
+            for (std::size_t i = 0; i < S; ++i)
+                for (std::size_t k = 0; k < take[i].size(); ++k) stems[i].channel(ch)[k] -= strength * take[i][k];
+        }
         // Single-precision magnitudes of every active stem (about 4 bytes x 2 per sample per stem); spectra are
         // recomputed per stem when the gain is applied, so only one complex spectrogram exists at a time.
         std::vector<FieldF> mags(S);
@@ -636,7 +654,11 @@ std::expected<std::vector<std::vector<double>>, std::string> applyStemBleed(std:
         for (std::size_t i = 0; i < S; ++i) {
             if (!use[i]) continue;
             Field g = stemBleedGainFor(i, mags, use, fs, n, strength, &est);
-            if (ch == 0) bleedDb[i] = est;
+            if (ch == 0) {
+                bleedDb[i] = est;
+                if (s.fixedLeak)
+                    for (const auto& l : leaks.into[i]) bleedDb[i][l.from] = std::max(bleedDb[i][l.from], l.worstDb);
+            }
             auto sp = stft::analyze(stems[i].channel(ch), fs, n, n / 4);
             for (std::size_t k = 0; k < sp.X.size(); ++k) sp.X[k] *= g.v[k];
             stems[i].channel(ch) = stft::synthesize(sp);
