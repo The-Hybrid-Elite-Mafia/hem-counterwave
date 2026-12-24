@@ -49,10 +49,9 @@ struct ChainSettings {
     // Repair list items 5 and 18: the "line" rule of stage 3 (CleanStages.h). A sibilant is too loud when its level
     // stands over a line this many dB under the level of everything below 4 kHz; it is turned down to the line and
     // a sibilant under the line is left alone. 0 = the 1.3.1 rule (ratio, max cut and budget limits above).
-    // Built and tested but OFF until Steve says go: switched on (kSibilanceLineDb) it repairs a vocal stem and
-    // leaves clean songs untouched, and it also stops doing anything in the test's full mix, where three "70% of
-    // the repair survives" marks then read zero (docs/REPAIR_RESEARCH.md, items 5 and 18).
-    double sibilanceLineDb = 0.0;
+    // ON since the owner's go (2026-12-24): it repairs a vocal stem and leaves clean songs untouched
+    // (docs/REPAIR_RESEARCH.md, items 5 and 18).
+    double sibilanceLineDb = kSibilanceLineDb;
     double sibilanceLineRatio = 1.0;    // share of the excess that goes = min(1, stage strength x this)
     double sibilanceLineMaxCutDb = 6.0; // largest cut of one sibilant
     // Repair list item 4: a haze floor found in the gaps of the song (HazeFloor.h) is turned down by the two-step

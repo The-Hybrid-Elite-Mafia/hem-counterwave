@@ -119,7 +119,52 @@ their method.
 **What the repair must do.** Remove the noise layer in the affected band only, keep hi-hats and S sounds (real
 transients and real air), work on a solo voice as well as a full mix, and change nothing below the affected band.
 
-Fizz (item 1) and shimmer (the other half of item 4) are not fixed yet. Haze is; see below.
+Fizz (item 1) and shimmer (the other half of item 4) are not fixed. Haze is; see below.
+
+### Fizz Eraser (item 1): not fixed; the test's light and medium levels are out of reach (owner's call)
+
+**Published basis (looked up).** No published fix for "frame-rate band-energy flicker" was found. The nearest
+framework is modulation filtering: the level of each sub-band over time is itself filtered, here low-passed, and
+the carrier is kept [At03] (abstract only). Papers on neural vocoders confirm the kind of defect ("short-term
+fluctuation in high-frequency signals", metallic and hissing artifacts) but give no repair [SG21] (search summary
+only). The engine's own header says its hypothesis is "not yet confirmed on a Suno recording". That is still so.
+
+**What the test does.** `gen::addFizz` splits the song above 5 kHz into 1/3-octave bands with ordinary filters
+(band = high-pass minus the next high-pass) and gives each band a new random gain every 8 ms (2 / 4 / 8 dB
+standard deviation). Gate 7 then measures the waveform error against the clean song in 4-20 kHz.
+
+**Test fairness finding 4 (tests not changed).** Those band filters also turn the phase. A de-flicker can put the
+level of a band back; it cannot know the phase. Measured with the clean song known, the gain per band and frame
+that makes the waveform error smallest (least squares, up to +-12 dB, four transform sizes from 2.7 to 21 ms):
+
+| fizz | held voice, best possible | full mix, best possible | mark |
+|---|---|---|---|
+| light (2 dB) | 2.5 to 2.75 dB | 2.0 to 2.5 dB | 3 dB |
+| medium (4 dB) | 3.0 to 3.35 dB | 3.2 to 4.0 dB | 3 dB |
+| heavy (8 dB) | 6.8 to 7.1 dB | 8.5 to 9.3 dB | 3 dB |
+
+(seeds 31 and 7). So no level repair can pass the light rows, with the answer in hand; medium would need more
+than 90% of the best possible. Only heavy is open. A fair fizz test would flicker the level without turning the
+phase, or measure the level of the bands instead of the waveform. Changing the test is the owner's call.
+
+**Where 1.3.1 falls short.** It only lowers single upward spikes (a band-frame over both neighbours); flicker goes
+both ways. Full mix: nothing found at any level. Held voice: 0.00 / 1.37 / 0.47 dB with the engine alone.
+
+**What was tried (scratch probes only, nothing in the app).**
+
+- Even out each band's fast level against its own 80 ms median, both ways, keeping what all bands do together:
+  held voice 1.6 / 1.3 / 1.1 dB, full mix -0.4 / 0.3 / 0.9 dB.
+- The same without keeping the common part: heavy 3.8 dB (voice) and 6.6 dB (mix), but light fizz in the mix gets
+  8.9 dB WORSE, and a clean mix is changed by -35 dB re song: it flattens the hi-hats' own grain.
+- Step by step on the flicker's own 8 ms clock, clock given: no better (heavy 2.0 / 3.5 dB with a trust factor
+  read from the song; 3.5 / 6.7 dB without it, with the same harm to light and clean).
+- Why it cannot be told apart in a mix: the clean test mix already moves 7.0 dB from step to step in these bands
+  (hi-hats are noise bursts); with heavy fizz it is 8.4 dB. On the clock against off the clock: 1.031 (clean) and
+  1.037 (heavy fizz). There is nothing to hold on to. On the held voice heavy fizz does show (4.3 dB against 1.3).
+
+**Where this leaves item 1.** Not fixed, and not honestly fixable against this test at light and medium. What
+would move it: a real song with the fizz in it (so the defect is known and not guessed), or the owner's OK to
+make the test's fizz phase-neutral. Until then the engine is left exactly as it was.
 
 ### Atmos Air Clean, haze (item 4): built
 
@@ -184,7 +229,8 @@ gaps between the hits.
 
 Music harm (drums, bass, tone, stereo; limit +0.5 dB): 0.004 / 0.018 / 0.061 dB. The undamaged original: no floor
 found, -400 dB (unchanged). The spectral slot's failed checks: 18 to 13; no check that passed now fails.
-First build, before the fixes below (seeds 7 and 1234): 3.23 / 4.04 / 4.82 and 3.26 / 3.97 / 4.76 dB.
+Other seeds, final build, safety checks on: seed 7: 3.30 / 4.09 / 4.84 dB; seed 1234: 3.39 / 4.03 / 4.77 dB;
+seed 99: 3.40 / 4.06 / 4.81 dB. Failed checks in the spectral slot: 17 -> 12, 18 -> 13, 18 -> 13.
 
 **What the new unit tests found and what was changed** (`tests/integration/test_haze_floor.cpp`, a held voice with
 a weak hi-hat every half second, haze at -36 / -30 / -24 dB):
@@ -567,27 +613,54 @@ notes): natural S untouched (-300 dB); loud S: 13 of 13 found, error down 6.5 / 
 6.5 / 13.2 / 18.5 dB Deep for S sounds 6 / 10 / 14 dB too loud; clean mix, hi-hats, plucks and voice untouched; a
 file low-passed at 11 kHz left alone with the note; rule off = 1.3.1.
 
-**Why it is off.** In the test's full mix the rule finds nothing over the line, so it does nothing there. The
-three marks "at least 70% of the engine's own improvement survives the safety checks" (full mix, light, medium,
-heavy) passed in 1.3.1 because the old stage shaved 0.24 to 0.62 dB there and the checks kept it; with nothing
-done they read 0 and fail. Five marks that failed would pass (three vocal-stem repairs, both clean-song marks) and
-three that passed would fail. The branch rule is that a fix which breaks a passing mark is undone, so the presets
-keep `sibilanceLineDb = 0` (1.3.1 behaviour, bit for bit) and the rule waits for the owner's decision.
+**Switched on (owner's go, 2026-12-24).** "I work from stems, so the vocal stem is the one that matters, and a
+clean song has to come out untouched." The presets now ship with `sibilanceLineDb = kSibilanceLineDb` (8.5 dB).
+With it switched off the stage is still the 1.3.1 rule, bit for bit (unit test).
 
-**Test fairness (found on this branch, tests not changed).** In the test song (`gen::musicBed`) the lead vocal is
-19.7 dB under the mix (measured, seeds 31 and 7: drums -1.7, bass -5.8, keys -14.7, lead -19.7 dB re the mix). A
-natural S then sits about 28 dB under the mix and the heaviest "too loud" S about 16 dB under it, while the
-hi-hats reach -8 dB re the mix in the same band. The loudest damaged S is 7.5 dB quieter than the hats, so no
-rule that leaves hi-hats alone can call it too loud; the full-mix rows cannot be passed on this song by a
-de-esser that is safe on real mixes. A lead vocal normally sits near the top of a mix, not 20 dB under it.
-Raising the vocal in the test song means changing the test, which is the owner's call. Second point: on the vocal
-stem a natural S (-8 +/- 2 dB re the voice) and a "light" too-loud S (+4 dB) touch, so the light row only passes
-with the line set where this test voice needs it (8.5 dB); at 9.0 dB a first stand-alone version of the rule
-already moved the clean stem on 3 of 5 seeds.
+**The test song's vocal level (owner's instruction, same day; pass marks unchanged).** In the test bed
+(`gen::musicBed`) the lead vocal sat 19.7 dB under the mix (plain level; drums -1.7, bass -5.8, keys -14.7 dB re
+the mix). No finished song is mixed like that. For the Sibilance Zero full-mix rows only, the lead vocal is now
+put at the published normal level: **1 dB over everything else**, measured as the study measures it (A-weighted
+level of the lead vocal over that of the accompaniment, where the vocal is sung; stretches more than 20 dB under
+the vocal's loudest are left out). Source: Gerdes and Siedenburg, "Lead-vocal level in recordings of popular
+music 1946-2020", JASA Express Letters 3, 043201 (2023) [GS23]: about 5 dB in 1946, about 1 dB since around 1975
+(positive for country, rap and pop, around zero for rock, negative for metal).
+
+- By that measure the old test song read -5.8 dB (vocal under the band). Now +1.0 dB.
+- The vocal moved up 6.9 dB and everything else down 0.2 dB, so the song's level is the same. The S sounds
+  belong to the singer and moved with the vocal.
+- In plain level the vocal is now 12.8 dB under the whole mix (it was 19.7): this bed's bass and kick are heavy,
+  and A-weighting, like the ear, counts them for less.
+- The vocal-stem rows and every other row are bit for bit what they were.
+
+Gate 7, Sibilance rows, Linux, seed 31, safety checks on (dB the error drops; mark 3 dB):
+
+| | old song, rule off (1.3.1) | new song, rule off | new song, rule ON |
+|---|---|---|---|
+| vocal stem, light / medium / heavy | 1.51 / 0.87 / 0.59 | same | **4.00 / 10.45 / 7.86** |
+| full mix, light / medium / heavy | 0.27 / 0.24 / 0.62 | 0.41 / 1.58 / 0.98 | 0.00 / 0.00 / 0.80 |
+| clean vocal stem changes by | -41.4 dB FAIL | same | **-63.8 dB** |
+| clean full mix changes by | -58.6 dB FAIL | -47.7 dB FAIL | **-400 dB** (untouched) |
+
+So with the rule on: the stem passes at every level and both clean songs pass. The full mix still fails the 3 dB
+mark at every level, also with the vocal at a normal level, and two "70% of the repair survives" marks (light,
+medium) read zero because the rule does nothing there; heavy keeps its 70% mark. Spectral-slot failed checks on
+the new song: 13 (rule off) -> 10 (rule on). Why the mix is not repaired: see the first known limit below.
+
+**A thin margin on the stem (test fairness note, tests not changed).** On the vocal stem a natural S (-8 +/- 2 dB
+re the voice) and a "light" too-loud S (+4 dB) touch, so the light row only passes with the line set where this
+test voice needs it (8.5 dB); at 9.0 dB a first stand-alone version of the rule already moved the clean stem on 3
+of 5 seeds.
 
 **Known limits.**
-- In a full mix only an S that stands over the level of the whole mix is turned down. Judging an S against the
-  voice inside a mix needs the voice separated first; not built.
+- In a full mix only an S that stands over the level of the whole mix (everything from 100 Hz to 4 kHz, plain
+  level) is turned down. In the test mix the bass and kick set that level, so even the heaviest S only just
+  reaches the line. Judging an S against the voice inside a mix needs the voice separated first; not built.
+  Tried in a scratch copy, not kept: the same line against the A-weighted level (which counts bass for less,
+  as the ear and the study above do; 7.0 dB gives the same stem numbers and an untouched clean mix). In the
+  new test mix it reads 0.50 / 1.45 / 1.47 dB (stage alone), because only 5 to 7 of the 21 S sounds still
+  qualify: a hi-hat lands on or next to most of them, and the rule leaves anything with a hit on it alone.
+  Passing the mix rows needs an S finder that works with a hat on top of the S. That is not built.
 - The "falls away above 12 kHz" test was tuned on made S sounds (noise from 5 to 10 kHz). A real S that is
   bright above 12 kHz, or a vocal with a strong air boost, would be read as a cymbal and left alone. A dull
   cymbal or shaker (rolled-off top, but not cut off) that swells and holds could be read as an S.
@@ -596,7 +669,24 @@ already moved the clean stem on 3 of 5 seeds.
   the S sounds, 80 ms edge left out).
 
 **Not proven.** No real singer was tested: the repo holds no vocal recording long enough. Not judged by ear.
-Windows numbers come only with the first push that has the rule on.
+
+### Gate 8 label test: a song that really cannot be repaired (owner's instruction, 2026-12-24)
+
+The label test needs a song where a restore runs and nothing is really repaired (the song changes by -60 dB or
+less). It used gate 7's heavy whistle, which 1.3.1 found and then threw out. Resonance Guard now repairs that
+whistle, so the test met no such song and its two checks ("the app must not say Restored", "no file may be named
+_RESTORED") stopped running.
+
+New song: the gate 7 test mix clipped at 2% of its peak. Nearly every sample is flat-topped, so what the peaks
+were is gone and any rebuild is a guess. Clip Rebuild finds the clipping and proposes a rebuild; the safety checks
+throw it out at every strength ("it damaged the music at every strength"); the song comes back unchanged
+(-400 dB). Candidates that were tried and did not serve: clipped at 10% (rebuilt, -14 dB change), a 2 second
+whistle (partly removed), a file of nothing but noise (partly removed), a clean mix (Impulse Zero changes it by
+-62 dB). Clipped at 5% is thrown out as well; 2% was taken for margin.
+
+Result (Linux): the self-check passes again, and the two checks run again and **fail**: after a restore that
+changed nothing the app says "Restored. ... Removed: -400.0 dB re the song." and exports a file named
+`_RESTORED`. The marks are the same. The app bug is not on the repair list and is not fixed.
 
 ## Item 7. Resonance Guard (ringing, whistles)
 
@@ -723,6 +813,13 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
   https://s3.amazonaws.com/izotopedownloads/docs/rx9/en/spectral-de-noise/index.html
 - [AU-dn] Adobe Audition, noise reduction / "Capture Noise Print" (search summary only).
   https://helpx.adobe.com/audition/using/noise-reduction-restoration-effects.html
+- [At03] L. Atlas, "Modulation spectral filtering of speech", Eurospeech 2003 (abstract only).
+  https://www.isca-archive.org/eurospeech_2003/atlas03_eurospeech.html
+- [SG21] "SingGAN: Generative adversarial network for high-fidelity singing voice generation", 2021 (search summary
+  only: neural vocoders and short-term high-frequency fluctuation). https://arxiv.org/pdf/2110.07468
+- [GS23] K. Gerdes and K. Siedenburg, "Lead-vocal level in recordings of popular music 1946-2020", JASA Express
+  Letters 3, 043201 (2023), doi 10.1121/10.0017773 (press release and summaries read; the number used is the
+  paper's "around 1 dB since about 1975"). https://publishing.aip.org/publications/latest-content/lead-vocal-tracks-in-popular-music-go-quiet/
 - [P06] C. Plapous, C. Marro, P. Scalart, "Improved signal-to-noise ratio estimation for speech enhancement" (two-step
   noise reduction), IEEE TASLP 2006. https://hal-univ-tlse3.archives-ouvertes.fr/INRIA/inria-00450766v1
 - [CMS] "Custom mid-side signals" for running a one-channel enhancer on stereo (Dolby), 2022.

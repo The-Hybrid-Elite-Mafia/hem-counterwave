@@ -35,7 +35,7 @@ double changeDb(const AudioBuffer& out, const AudioBuffer& in) {
     return db(lab::bandEnergy(diff(out, in), 20.0, 20000.0) / lab::bandEnergy(in, 20.0, 20000.0));
 }
 
-// Stage 3 alone, with the line rule switched on (it is off in the presets until Steve says go).
+// Stage 3 alone, with the line rule switched on (as the presets ship).
 clean::ChainSettings stage3(clean::Preset p) {
     auto s = clean::presetSettings(p);
     for (int k = 1; k <= 5; ++k) s.enableStage[k] = (k == 3);
@@ -178,11 +178,12 @@ TEST(sibilance_line_leaves_a_file_with_no_top_end_alone) {
     }
 }
 
-// With the line switched off (sibilanceLineDb = 0, as the presets ship) stage 3 is the v1.3.1 rule.
+// The presets ship with the line switched on (the owner's go, 2026-12-24). With it switched off
+// (sibilanceLineDb = 0) stage 3 is still the v1.3.1 rule.
 TEST(sibilance_line_off_is_the_old_rule) {
     const auto s = sung(2026, 10.0, 8.0);
-    CHECK(clean::presetSettings(clean::Preset::GentleClean).sibilanceLineDb == 0.0);
-    CHECK(clean::presetSettings(clean::Preset::DeepClean).sibilanceLineDb == 0.0);
+    CHECK(clean::presetSettings(clean::Preset::GentleClean).sibilanceLineDb == clean::kSibilanceLineDb);
+    CHECK(clean::presetSettings(clean::Preset::DeepClean).sibilanceLineDb == clean::kSibilanceLineDb);
     auto st = stage3(clean::Preset::DeepClean);
     st.sibilanceLineDb = 0.0;
     AudioBuffer a, b;
