@@ -21,6 +21,29 @@
 //  7. Repair: joint least-squares AR interpolation (LSAR, Janssen et al. 1986) of ALL marked samples of a window
 //     at once, so neighbouring crackles do not corrupt each other's context. Every unmarked sample is returned
 //     bit-identical.
+//
+// Repair list, items 9 and 17 (docs/REPAIR_RESEARCH.md). Steps 2-4 above are the 1.3.1 test (CrackleConfig::
+// interpolationTest = false keeps it, bit for bit). The default is now:
+//  2'. The leave-out interpolation error. For every start t and width w = 1..maxBurst the samples [t, t+w) are
+//      treated as unknown and estimated from both sides (LSAR); the statistic is the whitened energy that estimate
+//      explains, against the larger of the local robust error level and what is left unexplained in the burst's own
+//      footprint (the next p + w error samples). An ADDED spike is inconsistent with the samples on both sides and
+//      explains its whole footprint; a drum hit or a voice pulse is the music's own excitation: the samples after it
+//      follow from it, so leaving it out and interpolating gives it back, and a noise burst leaves its footprint
+//      unexplained. Each extra sample of width must add burstPenalty to the statistic.
+//  3'. The strongest candidates are marked first; a candidate that touches a marked sample waits for the next pass.
+//  4'. Every pass works on the signal with everything marked so far REPAIRED (detection and interpolation iterated,
+//      Oudre 2015): a crackle left in the signal spreads through the prediction filter over the next p error samples
+//      and hides its neighbours, which is why 1.3.1 found 16-35% of dense crackle.
+//  6'. Stereo files (engine level): the same test also runs on the side signal (L-R)/2, where centre-panned music
+//      cancels. Every marked run, wherever it was found, is then filled in BOTH channels: it is crackle of one
+//      channel only if the fill removes at least ownerRatio times more energy there than in the other channel.
+//      Anything that shows in both channels is the music (a centre-panned hit, a voice pulse) and is left alone.
+//      Crackle that is identical in both channels is therefore left alone in a stereo file. A file that is not
+//      stereo has no second channel to prove anything with and is judged at 1.5 times the bar.
+//  8'. The 1.3.1 test still runs on files with two or more channels, for the report only: the dense
+//      stereo-coincident bursts it protects (rolls, strums, the real 153 s glitch) are listed as
+//      "protected-transient" exactly as before. Nothing it finds is repaired.
 #include "core/audio/AudioBuffer.h"
 #include "core/engine/Engine.h"
 
@@ -33,13 +56,19 @@
 namespace cw::decrackle {
 
 struct CrackleConfig {
-    double thresholdK = 5.0;          // local robust-sigma multiples
+    // local robust-sigma multiples. With the interpolation test, 8: on the QA mix, lab material and the real Suno
+    // excerpts 5 changed clean music by -53 dB re song, 6 by -61 dB, 8 changed 0-3 samples per song (1.3.1's test: 5.0)
+    double thresholdK = 8.0;
+    bool interpolationTest = true;    // false: the 1.3.1 single-sample forward/backward test (use thresholdK 5)
+    std::size_t maxBurst = 3;         // widest burst the interpolation test tries (samples)
+    double burstPenalty = 10.0;       // evidence (sigma squared) each extra sample of width must add
+    double ownerRatio = 9.0;          // stereo: fill energy in the owning channel over the other channel's
     std::size_t arOrder = 48;
     std::size_t blockSamples = 2048;
     std::size_t localSamples = 1024;  // span of the local median scale
     std::size_t maxRun = 6;           // longest crackle run (samples); longer is left to the click engine
     double maxDensity = 0.10;         // abstain from a block when more than this share of samples are crackle candidates
-    int passes = 3;
+    int passes = 4;                   // 1.3.1: 3
     std::size_t padSamples = 0;       // extra samples on each side of a detected run (hysteresis already follows the tail)
     double minEventPeak = 0.0003;     // -70 dBFS: crackle on samples quieter than this is not reported
 };
@@ -54,6 +83,9 @@ struct ChannelCrackle {
 
 // Detection only (the mask of what would be repaired).
 ChannelCrackle detectCrackle(const std::vector<double>& x, const CrackleConfig& cfg);
+// The joint LSAR estimate of every masked sample of x (block by block, as the repair does it); unmasked samples and
+// samples that cannot be estimated (file edges, a failed solve) are returned as they are.
+std::vector<double> fillMasked(const std::vector<double>& x, const std::vector<unsigned char>& mask, const CrackleConfig& cfg);
 // Detection + repair. 'out' gets x with every marked sample replaced by its joint LSAR estimate.
 ChannelCrackle decrackleChannel(const std::vector<double>& x, const CrackleConfig& cfg, std::vector<double>& out);
 

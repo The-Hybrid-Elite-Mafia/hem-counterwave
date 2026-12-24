@@ -134,6 +134,8 @@ TEST(crackle_removed_from_lab_music) {
              name(m), truth.size(), spec.minDbfs, spec.maxDbfs, 100.0 * hitRate, 100.0 * loudRate, red, marked);
         // Measured 2026-12-12: voice 48% / 6.7 dB, plucks 33% / 3.6 dB, mix 41% / 5.2 dB. Crackle below the music's
         // own unpredictable part (AR residual: voice -55, plucks up to -28, mix -33 dBFS) cannot be told from music.
+        // With the interpolation test (repair list, item 9): voice 89% / 14.9 dB, plucks 58% / 4.3 dB, mix 42% /
+        // 5.2 dB. The marks below are the 1.3.1 ones, unchanged.
         const double minRed = m == lab::Material::PluckedString ? 2.5 : 4.0;
         const double minHit = m == lab::Material::PluckedString ? 0.25 : 0.35;
         CHECK(red > minRed);
@@ -424,4 +426,145 @@ TEST(crackle_independent_per_channel_is_not_protected) {
     for (const auto& e : det.events) prot += e.kind == "protected-transient";
     INFO("independent crackle: %zu events, %zu protected", det.events.size(), prot);
     CHECK(prot * 10 <= det.events.size());
+}
+
+// ---------------------------------------------------------------- repair list, items 9 and 17 (Decrackle.h, 2'-8')
+
+namespace {
+struct CrackleScore { double hitRate = 0.0, errorDownDb = 0.0; std::size_t changed = 0; };
+
+// Runs one detector setting per channel and scores it against the known clean file.
+CrackleScore scoreChannels(const AudioBuffer& clean, const AudioBuffer& dirty, const std::vector<lab::InjectedDefect>& truth,
+                           const decrackle::CrackleConfig& cfg) {
+    AudioBuffer out = dirty;
+    CrackleScore sc;
+    for (int c = 0; c < dirty.channels(); ++c) sc.changed += decrackle::decrackleChannel(dirty.channel(c), cfg, out.channel(c)).samplesMarked;
+    std::size_t hit = 0;
+    for (const auto& d : truth) hit += out.channel(d.channel)[d.start] != dirty.channel(d.channel)[d.start];
+    sc.hitRate = static_cast<double>(hit) / static_cast<double>(std::max<std::size_t>(1, truth.size()));
+    sc.errorDownDb = db(sqErr(dirty, clean) / sqErr(out, clean));
+    return sc;
+}
+
+// Adds `count` spikes of 1-3 samples (a constant offset, random sign) to the listed channels, the SAME spike in each,
+// at least 20 ms apart and away from the file edges. Returns where they start and how long they are.
+std::vector<std::pair<std::size_t, std::size_t>> addSpikes(AudioBuffer& a, std::initializer_list<int> channels, std::size_t count,
+                                                           double amp, std::uint64_t seed) {
+    std::vector<std::pair<std::size_t, std::size_t>> at;
+    lab::Rng rng(seed);
+    const std::size_t n = a.frames(), step = (n - 9600) / count;
+    for (std::size_t k = 0; k < count; ++k) {
+        const std::size_t s = 4800 + k * step + static_cast<std::size_t>(rng.uniform() * static_cast<double>(step - 960));
+        const std::size_t len = 1 + static_cast<std::size_t>(rng.uniform() * 3.0);
+        const double v = rng.uniform() < 0.5 ? -amp : amp;
+        for (int c : channels)
+            for (std::size_t i = s; i < s + len; ++i) a.channel(c)[i] += v;
+        at.emplace_back(s, len);
+    }
+    return at;
+}
+} // namespace
+
+TEST(crackle_interpolation_test_finds_dense_crackle_the_single_sample_test_missed) {
+    // 500 crackles a second per channel on a voice. 1.3.1 asked ONE sample to look wrong from both directions, and a
+    // crackle left in the signal hides its neighbours for the next 48 samples of prediction error. Same file, both
+    // tests, each channel on its own (no stereo proof here).
+    const auto clean = lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 4.0, 81);
+    auto dirty = clean;
+    lab::CrackleSpec spec;
+    spec.perSecond = 500.0;
+    const auto truth = lab::injectCrackle(dirty, spec, 82);
+    decrackle::CrackleConfig old;
+    old.interpolationTest = false;
+    old.thresholdK = 5.0;
+    old.passes = 3;
+    const auto before = scoreChannels(clean, dirty, truth, old);
+    const auto now = scoreChannels(clean, dirty, truth, decrackle::CrackleConfig{});
+    INFO("500 crackles/s on a voice, %zu crackles: 1.3.1 test %.0f%% repaired, error down %.1f dB; interpolation test %.0f%%, %.1f dB",
+         truth.size(), 100.0 * before.hitRate, before.errorDownDb, 100.0 * now.hitRate, now.errorDownDb);
+    // Measured when written: 1.3.1 test 37% repaired / 5.5 dB, interpolation test 78% / 12.5 dB.
+    CHECK(now.hitRate > 0.70);
+    CHECK(now.hitRate > before.hitRate + 0.20);
+    CHECK(now.errorDownDb > before.errorDownDb + 3.0);
+}
+
+TEST(crackle_engine_repairs_one_channel_crackle_and_leaves_what_is_in_both_channels) {
+    // The stereo proof. 60 spikes in the left channel only (crackle) and 60 identical spikes in BOTH channels (what a
+    // centre-panned hit looks like to a one-channel detector). The first must be repaired, the second left alone.
+    for (auto m : {lab::Material::HarmonicVoice, lab::Material::Mix}) {
+        const auto clean = lab::makeCleanStereo(m, kFs, 4.0, 91);
+        auto dirty = clean;
+        const double amp = m == lab::Material::Mix ? 0.12 : 0.03;
+        const auto one = addSpikes(dirty, {0}, 60, amp, 92);
+        const auto both = addSpikes(dirty, {0, 1}, 60, amp, 93);
+        decrackle::DecrackleEngine e;
+        (void)e.configure(kFs, 2);
+        (void)e.setParameter("strength", 100.0);
+        e.setBypassed(false);
+        const auto det = e.detect(dirty);
+        AudioBuffer out;
+        (void)e.process(dirty, det, out);
+        std::size_t oneHit = 0, bothChanged = 0, rightChanged = 0;
+        for (const auto& [s, len] : one) oneHit += out.channel(0)[s] != dirty.channel(0)[s];
+        for (const auto& [s, len] : both)
+            for (int c = 0; c < 2; ++c)
+                for (std::size_t i = s; i < s + len; ++i) bothChanged += out.channel(c)[i] != dirty.channel(c)[i];
+        for (std::size_t i = 0; i < dirty.frames(); ++i) rightChanged += out.channel(1)[i] != dirty.channel(1)[i];
+        const double inBoth = det.diagnostics.count("runs_in_both_channels") ? det.diagnostics.at("runs_in_both_channels") : -1.0;
+        INFO("%-15s one-channel spikes repaired %zu of 60; samples changed at the 60 both-channel spikes %zu; right channel "
+             "samples changed %zu; runs judged to be in both channels %.0f",
+             name(m), oneHit, bothChanged, rightChanged, inBoth);
+        // Measured when written: voice 60 of 60 repaired, 6 other samples changed in the right channel; mix 34 of 60
+        // (its hi-hat noise hides the rest from any detector: only 30 of the 60 both-channel spikes were seen at
+        // all), 0 other samples. The point of the test is the middle line: nothing that is in both channels changes.
+        CHECK(oneHit >= (m == lab::Material::Mix ? 27u : 54u));
+        CHECK(bothChanged == 0);
+        CHECK(rightChanged <= 30);
+    }
+}
+
+TEST(crackle_engine_leaves_clean_stereo_and_mono_music_alone) {
+    // Item 17. The engine as the app runs it, on clean files: stereo, and the left channel as a mono file (judged at
+    // 1.5 times the bar, because one channel cannot prove anything).
+    for (auto m : {lab::Material::HarmonicVoice, lab::Material::PluckedString, lab::Material::HiHats, lab::Material::Mix}) {
+        const auto stereo = lab::makeCleanStereo(m, kFs, 6.0, 53);
+        AudioBuffer mono(1, stereo.frames(), kFs);
+        mono.channel(0) = stereo.channel(0);
+        const AudioBuffer* files[] = {&stereo, &mono};
+        for (const AudioBuffer* in : files) {
+            decrackle::DecrackleEngine e;
+            const auto out = runEngine(e, *in);
+            std::size_t changed = 0;
+            for (int c = 0; c < in->channels(); ++c)
+                for (std::size_t i = 0; i < in->frames(); ++i) changed += out.channel(c)[i] != in->channel(c)[i];
+            const double change = db(sqErr(out, *in) / energy(*in));
+            INFO("%-15s clean %s: %zu samples changed, change energy %.1f dB re music", name(m), in->channels() == 2 ? "stereo" : "mono  ",
+                 changed, change);
+            // Measured when written: stereo voice 3 samples / -68.7 dB, plucks 2 samples / -191 dB, hats and mix 0;
+            // mono voice 12 samples / -61.0 dB, the rest 0. (1.3.1, each channel on its own: voice 620 samples /
+            // -59.1 dB, mix 10 samples / -65.5 dB.) Stereo is held to the QA mark of -60 dB.
+            CHECK(change < (in->channels() == 2 ? -60.0 : -55.0));
+            CHECK(changed <= 30);
+        }
+    }
+}
+
+TEST(crackle_engine_mono_file_still_repaired) {
+    // The higher bar for a file that is not stereo must not switch the repair off.
+    const auto stereo = lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 4.0, 71);
+    AudioBuffer clean(1, stereo.frames(), kFs);
+    clean.channel(0) = stereo.channel(0);
+    auto dirty = clean;
+    lab::CrackleSpec spec;
+    spec.perSecond = 200.0;
+    const auto truth = lab::injectCrackle(dirty, spec, 72);
+    decrackle::DecrackleEngine e;
+    const auto out = runEngine(e, dirty);
+    std::size_t hit = 0;
+    for (const auto& d : truth) hit += out.channel(0)[d.start] != dirty.channel(0)[d.start];
+    const double red = db(sqErr(dirty, clean) / sqErr(out, clean));
+    INFO("mono voice, %zu crackles (200/s): %zu repaired, error down %.1f dB", truth.size(), hit, red);
+    // Measured when written: 631 of 855 repaired, error down 11.7 dB.
+    CHECK(red > 6.0);
+    CHECK(hit * 2 > truth.size());
 }

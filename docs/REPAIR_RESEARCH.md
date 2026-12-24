@@ -223,6 +223,80 @@ gain nothing from the side look.
 **Not proven.** Not judged by ear. Real songs with hard-panned percussion were not tested: a hard-panned hit shows in
 the side signal as strongly as in its own channel, where it is judged by the same bar as before.
 
+### Crackle Matrix, items 9 and 17
+
+**Published method.** (a) *Looked up, read in full:* Oudre's open reference implementation of the classic AR
+declicker flags samples whose prediction error is over K times the error level, notes that one bad sample spreads
+through the prediction filter over the next p error samples, and states that the whole process "is likely to provide
+better results when iterated several times", because the first model is fitted to the damaged signal. [O15]
+(b) *Abstracts only:* Niedzwiecki and Ciolek localise pulses by combining a forward-time and a backward-time
+detector [NC13], and later judge a sample by its prediction error together with its leave-one-out interpolation
+error, the difference between the sample and what its neighbours on both sides say it should be [NC17]. (c)
+*Standard:* the repair is the joint least-squares AR interpolation of Janssen et al. [J86], which 1.3.1 already uses.
+
+**What the repair must do.** Find 1-3 sample spikes also when there are hundreds a second, in a voice and in a full
+mix; never take a drum hit or a voice pulse for one; change nothing on a clean song.
+
+**Where 1.3.1 fell short (measured, QA gate 7).**
+1. *It never iterated on the repaired signal.* Later passes refitted the model but still measured the error on the
+   damaged signal, so every crackle went on hiding its neighbours. On the full mix 39% / 64% / 80% of the crackle
+   samples (light / medium / heavy) never became candidates at all. Fed the true crackle positions, its own repair
+   reaches 9.1 / 8.9 / 8.4 dB on the mix, so the 3 dB mark is fair and the loss was all in the finding.
+2. *It asked one single sample to look wrong from both directions.* A 2-3 sample crackle shows its start from one
+   side and its end from the other.
+3. *On a clean mix it took centre-panned drum hits for crackle* and "repaired" them: clean song changed by -54.3 dB
+   (mark -60). One channel alone cannot tell a hit from a spike.
+4. *The roll protection swallowed real crackle.* On the held voice with light crackle the detector also fired on
+   about 840 voice pulses per channel, the same in both channels; with those in the chain the whole file counted as
+   one "drum roll" and all 3142 events were protected: 0.00 dB.
+
+**What was built.**
+- *The test:* for every position and every width of 1-3 samples, leave those samples out, estimate them from both
+  sides, and ask how much of the surrounding prediction error that estimate explains. An added spike explains its
+  whole footprint. A drum hit or a voice pulse does not: the samples after it follow from it, so leaving it out and
+  interpolating gives it back; a noise burst leaves its footprint unexplained and is judged against that. Wider
+  bursts must earn each extra sample. (The leave-out idea is [NC17]; the footprint scale and the width rule are this
+  branch's own and are justified only by the measurements below.)
+- *Iterated as in [O15]:* each of 4 passes runs on the signal with everything found so far repaired, strongest
+  candidates first.
+- *Stereo proof (this branch's own):* the test also runs on the side signal (L-R)/2, where the centre of the mix
+  cancels. Every candidate, wherever it was found, is then filled in both channels and counts as crackle only if the
+  fill removes 9 times more energy in one channel than in the other. What shows in both channels is the music and is
+  left alone.
+- *Bar:* 8 at the control's default (5 changed the clean mix by -53 dB, 6 by -61 dB, 8 by 0-3 samples per song). A
+  file that is not stereo has no second channel to prove anything with and is judged at 12 (clean mono mix -63 dB;
+  1.3.1 -52 dB).
+- *The 1.3.1 test still runs, for the report only.* It is much the better finder of dense stereo bursts: 163 finds
+  inside the real corrupted 153.3-154.2 s (6 outside), 92 inside the real clean drum roll, where the new test finds 0
+  and 8. The bursts it protects are still listed as "protected-transient"; nothing it finds is repaired.
+
+**Result, engine alone, light / medium / heavy (marks unchanged; 4 random songs in each draw order).**
+
+| | 1.3.1 (seed 31, Windows) | now, Windows-order songs | now, Linux-order songs |
+|---|---|---|---|
+| held voice | 0.00 / 3.61 / 1.57 dB | 16.6-25.5 / 13.6-15.0 / 9.9-10.3 dB | 19.8-24.2 / 13.2-14.5 / 7.9-10.3 dB |
+| full mix | 3.80 / 1.84 / 1.03 dB | 8.0-8.3 / 7.0-7.4 / 6.0-6.1 dB | 8.0-8.5 / 7.0-7.4 / 6.0-6.1 dB |
+| clean voice | 6 samples changed | 0 samples | 0 samples |
+| clean mix | -54.3 dB | 0-9 samples, -70.5 dB at worst | the same |
+
+With the safety checks on (QA gate 7, Linux, seed 31): held voice 24.23 / 14.14 / 10.12 dB, full mix 8.14 / 7.21 /
+6.03 dB, all of it kept (share 1.00), music harm 0.000 dB, clean songs untouched: 0 of the Crackle Matrix checks
+fail (6 failed before). Real clips: drum roll 0 samples changed, drum hit 0, lead-in 8 samples (-83 dB), glitch clip 3
+samples (-79 dB, just after the corrupted part; 1.3.1 changed 0 there). Clean lab files: 0-22 samples, -68 dB at
+worst.
+
+**Speed (measured on a busy machine, so only the ratio counts).** One 8 s stereo song: 1.3.1 about 4 s to scan; now
+about 5-10 s, more the more crackle there is (the new test is quicker than the old one, but the old one still runs
+for the report). Mono files are quicker than before (0.3-1.5 s against 2 s).
+
+**Known limits.** (1) Crackle that is identical in both channels of a stereo file is left alone (it cannot be told
+from a centre-panned hit); a mono file is judged on its own at the higher bar. (2) In the full mix 18-30% of the
+crackles are still missed; they are the ones smaller than the music's own unpredictable part. (3) On the dense lab
+"mix" (hi-hat noise throughout) the gain is nil: 41% -> 42% of crackles repaired, 5.2 dB both.
+
+**Not proven.** Not judged by ear. The test crackle is 1-3 samples at one level per spike; real vinyl crackle, with
+ringing tails, was not tested, because the repo has no real crackled recording with a known clean original.
+
 ## Item 10. Clip Rebuild (clipping)
 
 **Published method (looked up).** A-SPADE / S-SPADE: the clipped samples are unknown but bounded (above the clip level
@@ -395,6 +469,14 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
 - [J86] A. Janssen, R. Veldhuis, L. Vries, "Adaptive interpolation of discrete-time signals that can be modeled as
   autoregressive processes", IEEE Trans. ASSP 1986.
   https://research.utwente.nl/en/publications/adaptive-interpolation-of-discrete-time-signals-that-can-be-model/
+- [O15] L. Oudre, "Automatic detection and removal of impulsive noise in audio signals", Image Processing On Line
+  5, 2015 (read in full). https://doi.org/10.5201/ipol.2015.64
+- [NC13] M. Niedzwiecki, M. Ciolek, "Elimination of impulsive disturbances from archive audio signals using
+  bidirectional processing", IEEE TASLP 2013 (abstract only).
+  https://mostwiedzy.pl/en/publication/elimination-of-impulsive-disturbances-from-archive-audio-signals-using-bidirectional-processing,123745-1
+- [NC17] M. Niedzwiecki, M. Ciolek, semi-causal and noncausal detection of impulsive disturbances (prediction errors
+  judged together with leave-one-out interpolation errors), 2017 (abstract only).
+  https://mostwiedzy.pl/en/publication/new-semi-causal-and-noncausal-techniques-for-detection-of-impulsive-disturbances-in-multivariate-sig,141122-1
 - [MR24] O. Mokry, P. Rajmic, "Regularized autoregressive modeling and its application to audio signal
   reconstruction", 2024. https://arxiv.org/pdf/2410.17790
 - [L01] K. Lebart, J. M. Boucher, P. Denbigh, "A new method based on spectral subtraction for speech dereverberation",
