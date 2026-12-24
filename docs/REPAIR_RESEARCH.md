@@ -48,12 +48,12 @@ below are from the Windows run of 0715225 for every repair except Transient Forg
 | 9 | Sibilance Zero on a vocal stem, clean song untouched (5, 18), line rule on with the owner's OK | stem and clean checks pass; full mix: see half done |
 | 10 | Label test (gate 8) given a song that really cannot be repaired | the two checks run again and fail, as they should: the app bug is real (see "waiting") |
 | 11 | Transient Forge (12) and the drum-hit part of the safety checks (20) | gate 7 passes, 10 of 10 (4.19 / 4.13 / 3.87 dB). The two unit tests that failed on Windows are fixed and pass in a scratch copy that makes the Windows songs on Linux; **the real Windows run of the fix is still to be read** |
+| 12 | Stem bleed removal (15) and the shimmer rule's harm to sung notes (part of 19, 4) | bleed 10.93 / 9.92 / 7.46 dB (was 3.36 / 2.71 / 1.66). **Local Linux; Windows still to be read.** The clean-vocal-stem check still fails until the test voice is settled |
 
 ### Half done
 
 | repair (list item) | where it stands | checks still failing on Windows |
 |---|---|---|
-| Stem bleed removal (15, 19) | **Next in line.** Cause found. Fix proven in a scratch build only; one false alarm that does harm still to be closed. No app code changed. Full notes and build plan in its section. | 4 |
 | Impulse Zero (11) | Passes on Linux (light 3.37 dB). On Windows the light case reads 2.09 dB: the two runs draw different clicks. | 1 |
 | Sibilance Zero, full mix (5) | Reads 0.00 / 0.00 / 0.80 dB. In the test mix a hi-hat lands on most S sounds; needs an S finder that works under a hat. Not built. | 5 |
 | Atmos Air Clean, the shimmer half (4) | Looked at, not fixed. | 5 |
@@ -74,8 +74,8 @@ below are from the Windows run of 0715225 for every repair except Transient Forg
 ### Next, in this order
 
 1. Transient Forge (12): read the Windows run of the fix.
-2. Stem bleed (15, 19): the four steps at the end of its section.
-3. Stage 2 (haze/shimmer) on a clean vocal stem: it changes it by -50.7 dB; find out why (part of 19, and shimmer, 4).
+2. Stem bleed (15, 19) and the shimmer rule: read the Windows run.
+3. Shimmer itself (the other half of 4): engine alone is far under the mark.
 4. Warble (6) together with its safety-check part (20).
 5. Safety checks for fizz, shimmer, vocal room (20).
 6. Impulse Zero on the Windows song (11); click repair's "70% kept" in gate 5.
@@ -336,6 +336,39 @@ gates ended that.
 - Under a dense, low held note (partials closer than about 100 Hz apart, no vibrato) the floor cannot be seen
   between the partials; the median of step 4 is then the only guard. Not measured.
 - Not judged by ear. All numbers are on made test songs; no real AI-generated song with haze has been through it.
+
+### Shimmer rule and sung vibrato (items 4 and 19): the harm is fixed, the shimmer repair is not (2026-12-24)
+
+**What was wrong.** Stage 2 cuts "metallic shimmer": a cell that stands well over its bin's usual level and is gone
+within about 65 ms. A harmonic of a sung note with vibrato does exactly that in its bin, because it moves on to the
+next one. So 1.3.1 cut the upper harmonics of any voice with vibrato. Clean sung notes, stage 2 alone, Gentle:
+
+| clean voice | 1.3.1 | now |
+|---|---|---|
+| A3, vibrato +-15 cents, 5 / 7 Hz | -40.2 / -39.3 dB | -114.0 / -102.2 dB |
+| A4, vibrato +-15 cents, 5 / 7 Hz | -33.8 / -31.3 dB | -108.0 / -103.7 dB |
+| A4, vibrato +-50 cents, 5 Hz | -31.3 dB | -74.7 dB |
+| slides of 4 semitones, A3 / A4 | -38.6 / -32.5 dB | -217.9 / -73.3 dB |
+| the gate's vocal stem | -49.4 dB | -67.6 dB |
+
+**Method (looked up).** Sinusoidal models follow a sound's partials by joining spectral peaks from frame to frame
+within a limited step in frequency; a track that finds no partner "dies" [MQ86] (read through later papers and a
+search summary). Vibrato is a known failure of the median-filter harmonic/percussive split this chain uses. Sung
+vibrato runs at about 4 to 7 Hz and up to about a semitone either way (search summary).
+
+**The fix.** Before a cell is cut, its peak is followed forwards and backwards. The next point is the strongest bin
+within the furthest a vibrato of a semitone at 7 Hz can move in one frame; the track ends when that falls under half
+of the cell. Eight frames together (85 ms) make it a harmonic, and it is left alone.
+
+**What it costs.** Shimmer removal in the gate, engine alone: 0.45 / 0.74 / 1.10 dB before, 0.37 / 0.65 / 1.01 now
+(mark 3 dB; failed before, fails now). On a voice: 0.27 / 0.89 before, 0.37 / 0.83 now. Haze unchanged.
+
+**Tried and dropped.** Asking instead whether the energy around the cell only moved: worse on both sides (voices -41
+to -60 dB, shimmer 0.02 dB).
+
+**Still open.** Very wide vibrato (+-50 cents fast, +-100 cents) on a bright voice is changed by -43 to -55 dB, as in
+1.3.1. That is the haze rule, not the shimmer rule: smeared harmonics are as flat as hiss in its window. A flatness
+guard was tried and does not tell them apart. Not a gate case; not judged by ear.
 
 ## Item 2. Pop Surge (thumps, low-frequency pulses)
 
@@ -801,7 +834,7 @@ for item 14.
 and do nothing when the stems do not bleed (item 19). Where the leak is a fixed copy of a stem that is loaded, take
 the copy itself out instead of turning the voice down with it.
 
-### Status: HALF DONE. Cause found, fix proven in a scratch build only, NO app code changed (2026-12-24)
+### Status: built and in the app (2026-12-24). Item 19's last check still fails, for another reason (below)
 
 **What the test does.** The vocal stem gets exact, time-aligned copies of the keys and the drum stems added at -24,
 -18 and -12 dB. All four stems then go through the stem session (Gentle Clean). Scored on the waveform error against
@@ -827,14 +860,10 @@ drums stems are untouched (-86 dB or less).
 
 - The click repairs are the real clicks in the test's voice (fairness finding 6, item 16). With the smooth voice:
   click repair changes nothing.
-- The haze/shimmer stage still changes the clean vocal stem by **-50.7 dB** with the smooth voice. That is the app,
-  not the test, and it is **not looked into yet**. The number is the same as before the haze work on this branch
-  (Windows read -46.07 at commit 7761b46 and at 0715225), so it was not caused here.
+- The haze/shimmer stage changed the clean vocal stem by **-50.7 dB** with the smooth voice. That was the app, not the
+  test, and as old as 1.3.1.
 
-So that check will not pass from a bleed fix alone. It needs the owner's call on the test voice and a look at
-stage 2 on a clean vocal stem.
-
-**The fix that was prototyped (scratch probe only).** A "fixed leak" step in front of the existing bleed stage, the
+**The fix.** A "fixed leak" step (`engines/clean/FixedLeak.h/.cpp`) in front of the existing bleed stage, the
 by-reference family. For every pair of stems and every 1/3-octave band it learns one complex number over the whole
 song, c = sum(own x conj(other)) / sum(|other|^2), and subtracts c x other from the stem. The existing by-level stage
 then runs on what is left. A band is used only when all of this holds:
@@ -848,7 +877,7 @@ then runs on what is left. A band is used only when all of this holds:
 5. c between -50 dB and -6 dB (above -6 dB it is the louder half of a shared part, not bleed);
 6. a neighbouring band must have passed 1-5 with a c within 50% of this one.
 
-Scratch numbers (Linux, seed 31, subtraction at full strength; "drop" is the gate's measure, mark 3 dB):
+Numbers of the first scratch version, rules 1-6 only (Linux, seed 31, subtraction at full strength; "drop" is the gate's measure, mark 3 dB):
 
 | what was leaked | 1.3.1 | fixed-leak step + the existing stage |
 |---|---|---|
@@ -864,7 +893,7 @@ The two weak rows are the same thing: under a sustained part that shares its not
 voice singing the same chords) the leak cannot be proven below about 1.3 kHz, so it is left to the old stage. Above
 that it was found exactly (-18.0 dB) and removed.
 
-**Why it is not in the app yet: a false alarm that does harm.** Scan of 144 stem sets with no bleed in them:
+**The false alarm that held it back.** Scan (first scratch version) of 144 stem sets with no bleed in them:
 
 | stem sets with no bleed | sets | sets with a false alarm | worst change to a stem |
 |---|---|---|---|
@@ -878,7 +907,7 @@ scaled copy of the upper one's partials. The step took those partials out of the
 looks at the two signals can tell the difference from the shared partials alone (**guess**: RX De-bleed would do the
 same if asked; it is only run by hand). CounterWave runs this stage by itself in a preset, so it has to be stricter.
 
-**The rule designed to stop that (NOT tested yet).**
+**The two rules that stop it.** For both, the proven c is carried over to the unproven bands from the nearest proven one.
 
 7. *The leak must be heard alone.* A pair of stems is only accepted when there are moments (at least 0.25 s in all,
    in at least two of the four groups) where the other stem plays and this stem holds almost nothing but the modelled
@@ -889,21 +918,40 @@ same if asked; it is only run by hand). CounterWave runs this stage by itself in
 8. *A copy is not a stem with bleed.* If the proven leaks would explain more than 90% of a stem, nothing is
    subtracted from it (the heavy test case is at about 80%).
 
-**To build next, in this order.**
+**One more step: the hidden bands.** Bands this stem's own sound hides all song long cannot pass rules 1-6 (the leak is
+under the voice there). They are read from the moments the leak is heard alone, and used only when they fit there
+(coherence 0.9) and agree with the nearest proven band within 50%.
 
-1. Add rules 7 and 8 to the scratch probe; rerun the table and the scan. The drone rows must read 0, the test rows
-   must stay over 3 dB at the Gentle preset. If they cannot both hold, stop and report.
-2. Put it in the app: new `engines/clean/FixedLeak.h/.cpp` (learn on 50%-overlap spectra held in single precision, so
-   the session's memory peak does not grow; subtract in time chunks from the untouched stems), one switch in
-   `ChainSettings`, called at the top of `applyStemBleed` in `engines/clean/AutoChain.cpp`. Subtract
-   strength x c x other (Gentle 0.6, Deep 1.0), so 0 stays an exact bypass. Report the level found through the
-   existing "estimated bleed from stem" numbers.
-3. Unit tests with a known clean original: the three test levels; a clean set (bit for bit); locked drones and octave
-   layers (bit for bit); a quiet copy of another stem (left alone); the reverse direction (clean stem untouched); a
-   leak with flipped polarity; a file shorter than 4 s (left alone).
-4. Whole unit set, gate 7 on four test songs, gates 0-6 and 8, then push and read Windows.
+**What the app does now.** The leak is worked out from the source stem as it came in and subtracted at stage strength
+(Gentle 0.6, Deep 1.0; 0 stays an exact bypass). The 1.3.1 by-level stage then runs on what is left. One switch,
+`ChainSettings::fixedLeak`; off = the 1.3.1 stage. The reported "estimated bleed" is the louder of the two readings.
+The session's memory plan did not have to change.
 
-**Known limits of the design (true even when built).** It needs the other stem loaded and sample-aligned: a leak
+| the gate's measure (mark 3 dB), whole stem session, Gentle | light | medium | heavy |
+|---|---|---|---|
+| 1.3.1, song 31 | 3.36 | 2.71 | 1.66 |
+| now, song 31 | **10.93** | **9.92** | **7.46** |
+| now, song 7 | 10.87 | 9.75 | 7.22 |
+| now, song 1234 | 10.90 | 9.86 | 7.34 |
+| now, song 99 | 10.90 | 9.84 | 7.36 |
+
+Gentle can reach 8 dB from the subtraction alone (60% taken out); the rest is the by-level stage. On Deep the unit
+test's error falls by 25 to 37 dB. All of the gate's engine improvement survives the safety checks (share kept 1.0),
+harm 0.00 dB.
+
+False alarms, scanned with the app's own code (songs with NO bleed: the test beds, machine-tight playing, exact
+loops, the locked drones, locked octave stabs that start and stop together, two layers 5 cents apart, a stem that is
+a quiet copy of another): **0 of 144 stem sets**. The drones that lost 7 to 8 dB to the first version are now left alone bit for bit.
+
+**The clean vocal stem (item 19).** Two things after the bleed stage changed it:
+
+- *Haze/shimmer, -49.4 dB: fixed, see "Shimmer rule and sung vibrato" under items 1 and 4.* Now -67.6 dB (smooth
+  voice: -84.0).
+- *Click repair, -40.9 dB: the real clicks in the test's voice* (fairness finding 6). Still there, so the gate's
+  check "undamaged original changes by no more than -60 dB" **still fails** (it reads -39 to -51 dB on the four songs). With the
+  smooth voice the whole chain reads -84.0 dB and it would pass. That needs the owner's OK for the test voice.
+
+**Known limits.** It needs the other stem loaded and sample-aligned: a leak
 with a delay of more than a fraction of a millisecond (microphone bleed) is not found and stays with the old stage.
 It assumes the leak is the same all song long; a leak that changes over time is only partly removed. Whether the
 bleed in AI-separated stems is a fixed copy at all is **not known**: no real stem set was tested. Not judged by ear.
@@ -1203,6 +1251,12 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
 - [EM84][EM85] Y. Ephraim, D. Malah, MMSE short-time spectral amplitude / log-spectral amplitude estimators, IEEE
   Trans. ASSP 1984, 1985. https://malah.net.technion.ac.il/
 - [C01][C03] I. Cohen, OM-LSA and IMCRA noise estimation, 2001-2003. https://webee.technion.ac.il/people/IsraelCohen/
+- [MQ86] R. J. McAulay, T. F. Quatieri, "Speech analysis/synthesis based on a sinusoidal representation", IEEE Trans.
+  ASSP 34(4), 1986, partial tracking; read through later papers: https://www.arxiv.org/pdf/1901.05044 and
+  https://ccrma.stanford.edu/%7Ejos/parshl/parshl.pdf (search summary only)
+- Sung vibrato, rate and depth (search summary only): https://pmc.ncbi.nlm.nih.gov/articles/PMC9510150 ,
+  https://pubmed.ncbi.nlm.nih.gov/15193655/ . Median-filter split and vibrato (search summary only):
+  https://asmp-eurasipjournals.springeropen.com/track/pdf/10.1186/s13636-014-0026-5
 - [M01] R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum statistics",
   IEEE Trans. Speech and Audio Processing 9(5), 2001 (abstract and summaries only).
   https://www.iks.rwth-aachen.de/publikationen/publications-detail//martin01c/

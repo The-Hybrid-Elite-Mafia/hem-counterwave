@@ -268,3 +268,59 @@ TEST(haze_floor_follows_the_breathing) {
         CHECK(err / static_cast<double>(std::max<std::size_t>(1, cnt)) < 1.0); // and the floor stays with it
     }
 }
+
+// Repair list items 4 and 19: the shimmer rule of stage 2 cuts short sparkles. A harmonic of a sung note with vibrato,
+// or of a slide, crosses a bin just as fast; 1.3.1 took it for a sparkle and changed clean sung notes by -31 to -41 dB.
+// Here clean voices go through stage 2 alone. Real shimmer on the same voice must still come off.
+TEST(shimmer_rule_leaves_sung_vibrato_and_slides_alone) {
+    struct Voice { const char* what; double f0, cents, rate, slide; };
+    const Voice voices[] = {{"light vibrato, A3", 220.0, 15.0, 5.0, 0.0}, {"light fast vibrato, A3", 220.0, 15.0, 7.0, 0.0},
+                            {"light vibrato, A4", 440.0, 15.0, 5.0, 0.0}, {"half-semitone vibrato, A4", 440.0, 50.0, 5.0, 0.0},
+                            {"slides of 4 semitones, A3", 220.0, 15.0, 5.5, 4.0}, {"slides of 4 semitones, A4", 440.0, 15.0, 5.5, 4.0}};
+    auto sing = [](const Voice& v, double seconds) {
+        AudioBuffer a(2, static_cast<std::size_t>(seconds * kFs), kFs);
+        const double top = 14000.0, pi2 = 6.283185307179586;
+        double phase = 0.0;
+        for (std::size_t i = 0; i < a.frames(); ++i) {
+            const double t = static_cast<double>(i) / kFs, phrase = std::fmod(t, 2.0), q = std::fmod(t, 1.0);
+            double st = v.cents / 100.0 * std::sin(pi2 * v.rate * t);
+            st += v.slide * (q < 0.2 ? q / 0.2 : q < 0.7 ? 1.0 : (1.0 - q) / 0.3);
+            const double f = v.f0 * std::pow(2.0, st / 12.0);
+            phase += pi2 * f / kFs;
+            if (phrase > 1.6) continue;
+            double y = 0.0;
+            for (int h = 1; h * v.f0 < top; ++h) // the top harmonic fades instead of switching
+                y += std::clamp((top - h * f) / 500.0, 0.0, 1.0) / std::pow(h, 1.2) * std::sin(h * phase + h * h);
+            a.channel(0)[i] = a.channel(1)[i] = 0.1 * std::min({1.0, phrase / 0.06, (1.6 - phrase) / 0.08}) * y;
+        }
+        return a;
+    };
+    auto s = clean::presetSettings(clean::Preset::GentleClean);
+    for (int k = 1; k <= 5; ++k) s.enableStage[static_cast<std::size_t>(k)] = k == 2;
+    auto energy = [](const AudioBuffer& a) {
+        double e = 0.0;
+        for (int c = 0; c < a.channels(); ++c)
+            for (double v : a.channel(c)) e += v * v;
+        return e;
+    };
+    for (const auto& v : voices) {
+        const auto x = sing(v, 6.0);
+        AudioBuffer y;
+        (void)clean::runCleanupStages(x, s, y, true, nullptr);
+        const double change = db(energy(diff(y, x)) / energy(x));
+        INFO("%s: clean voice changed by %.1f dB", v.what, change);
+        CHECK(change < -60.0);
+    }
+    const auto x = sing(voices[0], 8.0);
+    for (const auto& [level, floor] : {std::pair{-30.0, 0.25}, std::pair{-24.0, 0.6}}) { // measured 0.37 and 0.83 dB; 1.3.1: 0.27 and 0.89
+        const auto sparkle = lab::makeShimmer(x, level, 43);
+        auto dirty = x;
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < x.frames(); ++i) dirty.channel(c)[i] += sparkle.channel(c)[i];
+        AudioBuffer y;
+        (void)clean::runCleanupStages(dirty, s, y, true, nullptr);
+        const double drop = db(energy(diff(dirty, x)) / energy(diff(y, x)));
+        INFO("shimmer at %.0f dB on that voice: error down by %.2f dB", level, drop);
+        CHECK(drop > floor);
+    }
+}

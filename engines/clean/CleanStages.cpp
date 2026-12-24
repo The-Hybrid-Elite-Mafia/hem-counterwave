@@ -151,6 +151,31 @@ std::vector<double> runningMin(const std::vector<double>& x, std::size_t half) {
     for (std::size_t i = 0; i < n; ++i) out[i] = std::min(suf[i], pre[i + w - 1]); // window p[i .. i+w-1]
     return out;
 }
+
+// Is this cell part of a partial that moves? A sparkle is gone within ~65 ms wherever one looks; a harmonic of a sung
+// note with vibrato, or of a slide, is gone from its bin just as fast, but only because it went to the next one. So the
+// peak is followed from frame to frame, forwards and backwards, the way sinusoidal models join peaks into tracks
+// (McAulay & Quatieri 1986): the next point is the strongest bin within 'reach' of this one, and the track ends when
+// that falls under half of the cell. kPartialFrames frames together (~85 ms) make it a partial.
+bool onMovingPartial(const Field& mag, std::size_t f, std::size_t k, std::size_t reach) {
+    constexpr std::size_t kPartialFrames = 8;
+    const double least = 0.5 * mag.at(f, k);
+    std::size_t life = 0;
+    for (int dir : {1, -1}) {
+        std::size_t at = k;
+        for (std::size_t i = 1; i <= kPartialFrames; ++i) {
+            if (dir > 0 ? f + i >= mag.frames : f < i) break;
+            const std::size_t g = dir > 0 ? f + i : f - i;
+            std::size_t best = at;
+            for (std::size_t j = at >= reach ? at - reach : 0; j <= std::min(mag.bins - 1, at + reach); ++j)
+                if (mag.at(g, j) > mag.at(g, best)) best = j;
+            if (mag.at(g, best) < least) break;
+            at = best;
+            if (++life >= kPartialFrames) return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
 Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t n, double strength, StageStats* st, const HazeFloor* floor,
@@ -191,6 +216,8 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t 
     for (std::size_t k = k0; k < mag.bins; ++k) {
         const double hz = static_cast<double>(k) * fs / static_cast<double>(n);
         const double w = ramp(hz, 2000.0, 5000.0);
+        // How far a sung partial can move in one frame: vibrato of a semitone either way, 7 times a second.
+        const std::size_t reach = std::max<std::size_t>(2, static_cast<std::size_t>(std::ceil(2.0 * std::numbers::pi * 7.0 * 0.0595 * hopSec * static_cast<double>(k))));
         // Haze floor: minimum statistics (Martin 2001). Power is smoothed over ~150 ms, its minimum taken over a ~2 s
         // window and multiplied by 2.5, the measured mean-to-minimum ratio of stationary noise for these settings
         // (so N is about the mean haze power). Anything that lasts or recurs within 2 s at a higher level is music.
@@ -265,7 +292,7 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t 
             double later = 0.0;
             for (std::size_t g2 = f + 6; g2 <= f + 8 && g2 < mag.frames; ++g2) later = std::max(later, mag.at(g2, k));
             const double pwt = std::clamp(-d, 0.0, 1.0);
-            if (M > 2.0 * ref && pwt < 0.5 && later < 0.5 * M && !attack[f]) {
+            if (M > 2.0 * ref && pwt < 0.5 && later < 0.5 * M && !attack[f] && !onMovingPartial(mag, f, k, reach)) {
                 const double gs = 2.0 * ref / M;
                 gain *= 1.0 - strength * w * (1.0 - std::max(gs, dbToLin(-12.0)));
             }

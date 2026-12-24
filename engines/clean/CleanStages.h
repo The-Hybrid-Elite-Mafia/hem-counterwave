@@ -63,7 +63,8 @@ struct StageStats {
 // Repair list item 4: where a haze floor was found in the gaps of the song (HazeFloor.h, passed in as 'floor'), its
 // own gain rule replaces the rule above in the cells it covers: at most floorMaxCutDb, loud cells untouched.
 // No static high-cut: a bin with no haze floor is untouched. Metallic shimmer: isolated sparkles well above the
-// harmonic and percussive estimates that die away within ~65 ms are cut by up to 12 dB, except within +-2 frames of a
+// harmonic and percussive estimates that die away within ~65 ms are cut by up to 12 dB, except where the peak lives on in
+// the bins next to it (a harmonic of a sung vibrato or slide, followed from frame to frame) and within +-2 frames of a
 // broadband attack (150 Hz-4 kHz up 3 dB, or 1-3.5 kHz up 6 dB), so plucks and drum hits keep their bright start.
 Field shimmerHazeGains(const Field& mag, const Hpss& hp, double sampleRate, std::size_t fftSize, double strength, StageStats* st = nullptr,
                        const HazeFloor* floor = nullptr, double floorMaxCutDb = 0.0);
