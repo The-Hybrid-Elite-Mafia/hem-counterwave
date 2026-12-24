@@ -62,7 +62,7 @@ three levels). The minimum tracker follows the troughs between hi-hat hits, whic
 hiss level, the engine's gain rule (decision-directed, alpha 0.98) still removed only about 2 dB in a mix: it holds
 the gain open for half a second after every drum hit.
 
-**What was built (v1.4, in the code, switched off: see the open question).**
+**What was built (v1.4; switched on by the owner on 2026-12-24, see the end of this section).**
 1. *Finding the hiss in the gaps.* Pooled over a band 1.5 kHz wide, steady noise holds its level from frame to frame
    within a fraction of a dB. A band whose quietest 30% of frames are that level (a plateau) has an exposed steady
    floor; the troughs between hi-hat hits keep decaying and spread far wider (measured: plateau 0.7-0.9 dB, clean music
@@ -90,12 +90,12 @@ passes with little room (3.19 against a ceiling of 3.5); no blind hiss remover c
 the song) is left alone in a mix. Hiss about as loud as a continuous hi-hat bed cannot be told from it and is left
 alone. Pink hiss is found but less of it can be removed (2.0 / 2.5 / 3.1 dB), because most of it sits under the music.
 
-**Open question for the owner.** With the new finder on, one unit test (`denoise_removes_hiss_and_keeps_music`) fails
-on two lines. Those lines say the engine must do nothing on (a) plucked strings with hiss 30 dB down and (b) a mix
-with hiss 10 dB down, written when "separating hiss from a hi-hat bed is a known limit of this engine". The engine now
-removes hiss there and lowers the error against the clean original by 3.3 dB and 3.8 dB. The finder stays switched
-off (`hiddenFloorSearch = false`, one line) until the owner says whether those two lines may change to "do nothing, or
-lower the error by more than 3 dB".
+**Owner's decision (2026-12-24): switched on.** With the new finder on, one unit test
+(`denoise_removes_hiss_and_keeps_music`) failed on two lines. Those lines said the engine must do nothing on (a)
+plucked strings with hiss 30 dB down and (b) a mix with hiss 10 dB down, written when "separating hiss from a hi-hat
+bed is a known limit of this engine". The owner approved turning the finder on and changing those two lines to "do
+nothing, or lower the error against the clean original by more than 3 dB". The engine gets 3.30 dB and 3.80 dB there
+(and still does nothing on the mix with hiss 30 dB down). `hiddenFloorSearch = false` gives the exact 1.3.1 behaviour.
 
 ## Items 1, 4. Fizz Eraser, Atmos Air Clean (codec fizz, haze, shimmer)
 
@@ -117,6 +117,36 @@ none high-pass the music. [G&R][E03][A20]
 
 **What the repair must do.** Find each pulse, estimate its shape, subtract it, and leave kicks and 808s (which look
 alike but are music) alone.
+
+**Where 1.3.1 fell short (measured).** The detector is a matched filter in the whitened signal. It measures how
+unlikely a pattern is, not how big it is. On the QA full mix, which is very predictable, it fired on 217 events per
+channel in 12 s: nine in ten under -80 dBFS, the rest edges of synth waves and note changes. The roll protection
+(5 or more events in 0.5 s = a drum roll, leave alone) then protected everything, the real pulses too: "0 to repair".
+The clean-song check only passed because nothing was ever repaired. A second, smaller loss: only five pulse lengths
+were tried, and a template 10% off in length lines up with one end of the pulse and loses half the evidence.
+
+**What was built.** (1) Every candidate is fitted with the repair's own pulse model before it counts. A candidate
+whose bump is under 1% (-40 dB) of the music around it is dropped. (2) A candidate is a pulse only if the bump
+explains it and explains it clearly better than a level step (the alternative that fits a synth edge or a note
+change). Everything else is reported as protected and never touched. (3) A candidate that marks only one end of a
+long pulse gets a wider second fit and is moved onto the whole pulse. (4) The roll protection counts confirmed pulses
+only. (5) 25 pulse lengths instead of 5. No detection threshold was lowered (K stays 12): at 0.75 K the engine
+confirmed 1-2 false pulses per clean song, also on the real roll clip, so that was not kept.
+
+**Result (QA gate 7, Linux; marks unchanged).** Full mix light / medium / heavy: 0.00 / 0.10 / 0.00 dB before,
+**3.12 / 5.18 / 8.80 dB** now (mark 3.0), all kept by the guards, harm 0.00 / 0.06 / 0.24 dB (limit 0.5), clean song
+untouched. Held voice: 5.12 / 5.07 / 4.93 before, 6.15 / 8.20 / 7.37 now. On two other random songs (seeds 7 and
+1234) medium and heavy pass (4.25 / 7.72 and 3.16 / 6.46) and **light does not (2.43 and 2.06 dB)**. Reason, measured:
+at "light" the quietest pulses sit under the drums and score 4-7 where the bar is 12, even with the exact pulse shape;
+they are not separable from the music by this method without false alarms. Real clips in the repo (4 excerpts of one
+Suno song): no sample changed, drum roll 33 of 33 candidates rejected by the shape test.
+
+**Behaviour change to know about.** Pop Surge now removes only events that look like a smooth bump. A strong event of
+another shape (which 1.3.1 could fill by interpolation) is left alone and reported as protected.
+
+**Not proven.** Not judged by ear. The test pulses are ideal half-sines, the same on both channels; real thumps
+(plosives, edits, DC steps) have other shapes and were not tested, because the repo has no real recording with a known
+clean original.
 
 ## Items 11, 9. Impulse Zero, Crackle Matrix (clicks, crackle)
 
@@ -153,6 +183,21 @@ Estimate D and g, then apply the inverse filter `1 / (1 + g z^-D)`. [M-cep]
 
 **What the repair must do.** Detect a light echo (small g), estimate D and g well enough that the inverse filter
 cancels rather than adds an echo, and abstain when no echo peak stands out.
+
+**Where 1.3.1 fell short (measured).** The cepstrum was averaged over frames with a plain mean. On a full mix a few
+frames with a strong note at the same lag pull the mean down: the echo read 17-19% too small (0.15 read as
+0.124-0.131), which put the light echo just under the engine's own evidence bar (z 13.2-13.8, bar 15), so it did
+nothing. Medium and heavy were found but under-corrected.
+
+**What was built.** The mean over frames was replaced by the median at each lag, the standard robust average. No
+decision limit was changed. The echo now reads 0.134-0.139 / 0.284-0.293 / 0.587-0.596 for 0.15 / 0.3 / 0.6.
+
+**Result (QA gate 7, Linux; marks unchanged).** Full mix light / medium / heavy: 0.00 / 15.83 / 14.41 dB before,
+**21.40 / 25.76 / 32.95 dB** now, all kept, harm 0.00, clean song untouched. Seeds 7 and 1234 also pass
+(22.69 / 32.17 / 37.74 and 21.15 / 29.50 / 40.77). 315 clean test files: 0 false finds. Full unit set 220 of 220.
+
+**Not proven.** Not judged by ear. The test echo is one clean copy at a whole-sample delay; a real codec pre-echo or a
+double-tracked vocal is messier and was not tested.
 
 ## Item 14. Space Reclaim (vocal room / reverb)
 

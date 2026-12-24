@@ -14,6 +14,8 @@ PulseConfig configForRate(double sampleRate) {
     PulseConfig c;
     const double s = sampleRate > 0 ? sampleRate / 44100.0 : 1.0;
     for (auto& L : c.lengths) L = std::max<std::size_t>(2, static_cast<std::size_t>(std::lround(static_cast<double>(L) * s)));
+    std::sort(c.lengths.begin(), c.lengths.end());
+    c.lengths.erase(std::unique(c.lengths.begin(), c.lengths.end()), c.lengths.end());
     c.blockSamples = std::max<std::size_t>(8 * c.arOrder, static_cast<std::size_t>(2048.0 * s));
     return c;
 }
@@ -33,13 +35,39 @@ struct TemplateFit {
     double originalPower = 0.0;   // whitened power per sample over the pulse window as it is
     double residualPower = 0.0;   // whitened residual power per sample over the pulse window after subtraction
     double innovationPower = 0.0; // AR prediction-error power of the clean context
+    double explained = 0.0;       // whitened energy the fitted bump removes (total over the window)
+    double stepExplained = 0.0;   // whitened energy the best LEVEL STEP inside the span removes instead (v1.4)
 };
+
+// residual power allowed over the context innovation power for "the bump explains the pulse"
+constexpr double kTemplateFitK = 3.0;
+// v1.4 (repairs, item 2). A candidate is a pulse only if its fitted bump is at least this share of the rms level of
+// the 50 ms around it (-40 dB: a bump further down is masked by the music, and is not a pop), ...
+constexpr double kMinPulseRelRms = 0.01;
+// ... and the bump removes at least this many times the whitened energy a level step would. A square or saw edge, a
+// hard note-off or a new note starting is a step, not a bump: measured on the QA mix and lab material (3 seeds), no
+// music event of 2792 beat the step by more than 1.4 while fitting; 419 of 444 true pulses beat it by 2 or more.
+constexpr double kBumpOverStep = 2.0;
+// When the bump explains the event completely (what is left is at the music's own prediction error), a step that
+// explained it as well would score the same; a bump that is 1.2 times better is then already not a step. Short
+// pulses (8-20 samples) on bass-heavy music score 1.3-1.9 here, steps and synth edges 1.0 or less.
+constexpr double kBumpOverStepFullFit = 1.2;
+
+// The pulse test shared by detection and its wider second look.
+bool isPulseShaped(const TemplateFit& tf) {
+    if (!tf.ok) return false;
+    const bool excess = tf.originalPower > kTemplateFitK * tf.innovationPower;
+    const bool full = tf.residualPower <= kTemplateFitK * tf.innovationPower;
+    const bool most = full || tf.residualPower <= 0.5 * tf.originalPower;
+    return excess && ((full && tf.explained >= kBumpOverStepFullFit * tf.stepExplained) ||
+                      (most && tf.explained >= kBumpOverStep * tf.stepExplained));
+}
 
 // Least-squares fit of one half-sine bump inside x[start, start+len) in the AR-whitened domain. The AR model comes
 // from up to ctx clean samples on each side (other events masked out). Every bump length 3..len and every offset is
 // tried; the fit with the largest whitened energy reduction wins.
 TemplateFit fitPulseTemplate(const std::vector<double>& x, const std::vector<unsigned char>& mask, std::size_t start,
-                             std::size_t len, std::size_t p, std::size_t ctx) {
+                             std::size_t len, std::size_t p, std::size_t ctx, std::size_t maxBump = 0) {
     TemplateFit r;
     const std::size_t N = x.size();
     if (len < 3 || start < p + 8 || start + len + p + 8 > N) return r;
@@ -69,7 +97,8 @@ TemplateFit fitPulseTemplate(const std::vector<double>& x, const std::vector<uns
     double eTot = 0.0;
     for (std::size_t n = p; n < e.size(); ++n) eTot += e[n] * e[n];
     double bestRed = 0.0;
-    for (std::size_t L = 3; L <= len; ++L) {
+    const std::size_t Ltop = maxBump > 0 ? std::min(len, maxBump) : len;
+    for (std::size_t L = 3; L <= Ltop; ++L) {
         const auto d = halfSine(L);
         std::vector<double> h(L + p, 0.0);
         for (std::size_t k = 0; k <= p; ++k)
@@ -85,6 +114,23 @@ TemplateFit fitPulseTemplate(const std::vector<double>& x, const std::vector<uns
         }
     }
     if (r.length == 0) return r;
+    // The other explanation: a level step somewhere in the span, d[j] = 1 from the step on. Whitened, that is the
+    // running sum of the AR coefficients, cut at the end of the window.
+    {
+        std::vector<double> cs(p + 1);
+        double sum = 0.0;
+        for (std::size_t k = 0; k <= p; ++k) { sum += model.a[k]; cs[k] = sum; }
+        for (std::size_t off = 0; off <= len; ++off) {
+            double acc = 0.0, hn2 = 0.0;
+            for (std::size_t n = p + off; n < e.size(); ++n) {
+                const double h = cs[std::min(n - p - off, p)];
+                acc += e[n] * h;
+                hn2 += h * h;
+            }
+            if (hn2 > 0.0) r.stepExplained = std::max(r.stepExplained, acc * acc / hn2);
+        }
+    }
+    r.explained = bestRed;
     const double nW = static_cast<double>(e.size() - p);
     r.originalPower = eTot / nW;
     r.residualPower = std::max(0.0, eTot - bestRed) / nW;
@@ -297,6 +343,8 @@ std::vector<PulseEvent> detectPulses(const std::vector<double>& x, const PulseCo
         const auto y = decimate(x, D);
         std::vector<std::size_t> lens;
         for (auto L : longL) lens.push_back(L / D);
+        std::sort(lens.begin(), lens.end());
+        lens.erase(std::unique(lens.begin(), lens.end()), lens.end());
         PulseConfig dc = cfg;
         dc.blockSamples = std::max<std::size_t>(8 * cfg.arOrder, cfg.blockSamples / D * 2);
         dc.padSamples = 1;
@@ -386,26 +434,114 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
     DetectionResult r;
     r.engineId = "cw.dethump";
     const auto cfg = config();
-    for (int c = 0; c < in.channels(); ++c)
-        for (const auto& p : detectPulses(in.channel(c), cfg)) {
+    // v1.4 (repairs, item 2): every candidate of the matched filter is checked against the engine's own model before
+    // it is called a pulse. The matched filter measures how unlikely a sample pattern is, not how big it is: on a
+    // very predictable full mix it fired on 217 events per channel in 12 s, nine in ten of them under -80 dBFS, the
+    // rest the edges of synth waves and note changes. That flood tripped the roll protection below, which then
+    // protected every real pulse too (QA gate 7, full mix: nothing repaired). Now:
+    //   1. a candidate whose fitted bump is under 1% of the level around it is not an event at all;
+    //   2. a candidate is a "pulse" only if the bump explains it (same rule as the repair) AND explains it clearly
+    //      better than a level step (isPulseShaped); anything else is "protected-transient" and never repaired;
+    //   3. the roll protection below counts confirmed pulses only.
+    // The fit is the repair's own (same AR order and context), so what is called a pulse here is what the repair
+    // subtracts. A candidate that cannot be fitted (no clean music on either side: the file edge, or wedged between
+    // other candidates) cannot be shown to be a pulse and is protected.
+    const std::size_t fitP = static_cast<std::size_t>(std::lround(params_.at("ar_order") * std::max(1.0, sampleRate_ / 48000.0)));
+    const std::size_t fitCtx = std::max<std::size_t>(4 * fitP, toSamples(Milliseconds{params_.at("context_ms")}, Hertz{sampleRate_}));
+    const auto half = static_cast<std::size_t>(0.05 * in.sampleRate());
+    std::size_t inaudible = 0, notPulseShaped = 0;
+    for (int c = 0; c < in.channels(); ++c) {
+        const auto& x = in.channel(c);
+        std::vector<double> sq(x.size() + 1, 0.0);
+        for (std::size_t i = 0; i < x.size(); ++i) sq[i + 1] = sq[i] + x[i] * x[i];
+        auto levelAround = [&](std::size_t start, std::size_t length) {
+            const std::size_t a = start > half ? start - half : 0, b = std::min(x.size(), start + length + half);
+            return b > a ? std::sqrt((sq[b] - sq[a]) / static_cast<double>(b - a)) : 0.0;
+        };
+        std::vector<PulseEvent> cand;
+        std::vector<double> level;
+        for (const auto& p : detectPulses(x, cfg)) {
+            const double lv = levelAround(p.start, p.length);
+            // far under the limit already by the detector's own amplitude: not worth a fit
+            if (std::fabs(p.amplitude) < 0.1 * kMinPulseRelRms * lv) { ++inaudible; continue; }
+            cand.push_back(p);
+            level.push_back(lv);
+        }
+        std::vector<unsigned char> mask(x.size(), 0);
+        for (const auto& p : cand)
+            for (std::size_t k = p.start; k < std::min(x.size(), p.start + p.length); ++k) mask[k] = 1;
+        std::vector<DetectedEvent> found;
+        const std::size_t longest = cfg.lengths.empty() ? 0 : cfg.lengths.back() + cfg.lengths.back() / 2; // as refineFull
+        for (std::size_t i = 0; i < cand.size(); ++i) {
+            PulseEvent p = cand[i];
+            const TemplateFit tf = fitPulseTemplate(x, mask, p.start, p.length, fitP, fitCtx);
+            std::string kind = "pulse";
+            if (!isPulseShaped(tf) || std::fabs(tf.amplitude) < kMinPulseRelRms * level[i]) {
+                // Second look, wider. The matched filter often fires on ONE kink of a long pulse (its start or its
+                // end) and marks only that; the pulse itself then lies outside the marked span. Fit again over the
+                // span widened by the longest pulse on each side. Only a bump that passes the same test there
+                // counts, and the event is moved onto it.
+                kind = "protected-transient";
+                const std::size_t a = p.start > longest ? p.start - longest : 0;
+                const std::size_t b = std::min(x.size(), p.start + p.length + longest);
+                if (b > a + p.length) {
+                    const TemplateFit wide = fitPulseTemplate(x, mask, a, b - a, fitP, fitCtx, longest);
+                    if (isPulseShaped(wide) && std::fabs(wide.amplitude) >= kMinPulseRelRms * level[i]) {
+                        const std::size_t ext = cfg.padSamples + wide.length / 8;
+                        const std::size_t s0 = a + wide.offset;
+                        p.start = std::max(a, s0 > ext ? s0 - ext : 0);
+                        p.length = std::min(b, s0 + wide.length + ext) - p.start;
+                        p.templateLength = wide.length;
+                        p.amplitude = wide.amplitude;
+                        kind = "pulse";
+                    }
+                }
+                if (kind != "pulse") {
+                    // no pulse here. If even the best bump in the marked span is under 1% of the level around it,
+                    // there is nothing audible to report either: not an event.
+                    if (tf.ok && std::fabs(tf.amplitude) < kMinPulseRelRms * level[i]) { ++inaudible; continue; }
+                    ++notPulseShaped;
+                }
+            }
             DetectedEvent ev;
             ev.channel = c;
             ev.start = p.start;
             ev.length = p.length;
             ev.peakScore = p.score;
             ev.confidence = std::clamp(1.0 - cfg.thresholdK / p.score, 0.0, 1.0);
-            ev.kind = "pulse";
-            r.events.push_back(ev);
+            ev.kind = kind;
+            found.push_back(ev);
         }
+        // Two candidates can be the two kinks of one pulse: after the wider look both sit on the same bump. Keep one
+        // event per pulse, and drop a rejected candidate that lies inside a confirmed pulse (it is that pulse).
+        std::stable_sort(found.begin(), found.end(), [](const DetectedEvent& l, const DetectedEvent& m) { return l.start < m.start; });
+        std::vector<DetectedEvent> keep;
+        for (const auto& ev : found)
+            if (ev.kind == "pulse" && (keep.empty() || ev.start >= keep.back().start + keep.back().length)) keep.push_back(ev);
+        const std::size_t nPulses = keep.size();
+        for (const auto& ev : found) {
+            if (ev.kind == "pulse") continue;
+            bool onPulse = false;
+            for (std::size_t k = 0; k < nPulses && !onPulse; ++k)
+                onPulse = ev.start < keep[k].start + keep[k].length && keep[k].start < ev.start + ev.length;
+            if (!onPulse) keep.push_back(ev);
+        }
+        std::stable_sort(keep.begin(), keep.end(), [](const DetectedEvent& l, const DetectedEvent& m) { return l.start < m.start; });
+        r.events.insert(r.events.end(), keep.begin(), keep.end());
+    }
     // Roll protection: real thumps and pops are isolated. Five or more pulse events of one channel within 0.5 s are a
     // musical pattern (a hi-hat or snare roll, a fast picked figure). Found on a real Suno song on 2026-12-12: the
     // producer's clean 7.9-8.4 s roll in "FUCK YOUR INDUSTRY" fired 20 pulse events. Such clusters are reported as
-    // "protected-transient" and never repaired.
+    // "protected-transient" and never repaired. v1.4: the count is over CONFIRMED pulses. Before, every candidate
+    // counted, and on a busy mix the music's own events (already protected one by one, as not pulse-shaped) sat close
+    // enough to real pops to protect 9-20 of them per 12 s as well. The drum hits of a roll are not half-sine bumps:
+    // on the real roll above all 33 candidates are rejected by the shape test itself and no sample is changed; a
+    // run of five real bumps (unit test: a roll of 12) is still protected here.
     const auto win = static_cast<std::size_t>(0.5 * in.sampleRate());
     std::size_t protectedCount = 0;
     for (int c = 0; c < in.channels(); ++c) {
         std::vector<std::size_t> idx;
-        for (std::size_t i = 0; i < r.events.size(); ++i) if (r.events[i].channel == c) idx.push_back(i);
+        for (std::size_t i = 0; i < r.events.size(); ++i) if (r.events[i].channel == c && r.events[i].kind == "pulse") idx.push_back(i);
         std::vector<unsigned char> prot(idx.size(), 0);
         std::size_t lo = 0;
         for (std::size_t hi = 0; hi < idx.size(); ++hi) {
@@ -413,10 +549,13 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
             if (hi - lo + 1 >= 5) for (std::size_t k = lo; k <= hi; ++k) prot[k] = 1;
         }
         for (std::size_t k = 0; k < idx.size(); ++k)
-            if (prot[k]) { r.events[idx[k]].kind = "protected-transient"; ++protectedCount; }
+            if (prot[k]) r.events[idx[k]].kind = "protected-transient";
     }
+    for (const auto& ev : r.events) protectedCount += ev.kind == "protected-transient" ? 1 : 0;
     r.diagnostics["pulse_events"] = static_cast<double>(r.events.size() - protectedCount);
     r.diagnostics["protected_transients"] = static_cast<double>(protectedCount);
+    r.diagnostics["not_pulse_shaped"] = static_cast<double>(notPulseShaped);
+    r.diagnostics["candidates_below_audibility"] = static_cast<double>(inaudible);
     return r;
 }
 
@@ -433,7 +572,7 @@ std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuff
     // a fixed order, LSAR fills at 88.2/96 kHz made the pulses worse (harness Gate 3).
     const std::size_t p = static_cast<std::size_t>(std::lround(params_.at("ar_order") * std::max(1.0, sampleRate_ / 48000.0)));
     const std::size_t ctx = std::max<std::size_t>(4 * p, toSamples(Milliseconds{params_.at("context_ms")}, Hertz{sampleRate_}));
-    constexpr double cfg_templateFitK = 3.0; // residual power allowed over the context innovation power
+    constexpr double cfg_templateFitK = kTemplateFitK; // residual power allowed over the context innovation power
     std::uint64_t templateRepairs = 0;
     for (int c = 0; c < in.channels(); ++c) {
         const auto& x = in.channel(c);
