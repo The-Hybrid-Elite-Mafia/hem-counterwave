@@ -87,6 +87,54 @@ Sung sung(const Signal& lead, double excessDb, std::uint64_t seed) {
     return s;
 }
 
+// ---- the lead vocal at a normal level for a finished song (Sibilance Zero, full-mix rows only) ----
+// In the bed the lead vocal sits far under the band. That is fine as a backdrop for the other rows, but no finished
+// song is mixed like that, and a de-esser that is safe on real mixes cannot find its S sounds there. The published
+// measure and number: the lead-vocal-to-accompaniment ratio (A-weighted level of the lead vocal over that of
+// everything else, taken where the vocal is sung: stretches more than 20 dB under the vocal's loudest are left out)
+// of chart songs has stayed around +1 dB since about 1975. Gerdes and Siedenburg, "Lead-vocal level in recordings of
+// popular music 1946-2020", JASA Express Letters 3, 043201 (2023), doi 10.1121/10.0017773.
+constexpr double kNormalLeadToAccompanimentDb = 1.0;
+
+// A-weighting (IEC 61672) as a power gain; its +2 dB normalisation cancels in a ratio and is left out.
+double aWeightPower(double hz) {
+    const double f2 = hz * hz;
+    const double r = 12194.0 * 12194.0 * f2 * f2 /
+                     ((f2 + 20.6 * 20.6) * std::sqrt((f2 + 107.7 * 107.7) * (f2 + 737.9 * 737.9)) * (f2 + 12194.0 * 12194.0));
+    return r * r;
+}
+// A-weighted energy of every 4096-sample frame (hop 2048, Hann window), channels summed.
+std::vector<double> aWeightedFrames(const Signal& x) {
+    const std::size_t n = 4096, hop = 2048;
+    std::vector<double> win(n), weight(n / 2, 0.0), out;
+    for (std::size_t i = 0; i < n; ++i) win[i] = 0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i) / static_cast<double>(n));
+    for (std::size_t k = 1; k < n / 2; ++k) weight[k] = aWeightPower(static_cast<double>(k) * x.sampleRate / static_cast<double>(n));
+    std::vector<std::complex<double>> X(n);
+    for (std::size_t a = 0; a + n <= x.frames(); a += hop) {
+        double e = 0.0;
+        for (int c = 0; c < x.channels(); ++c) {
+            for (std::size_t i = 0; i < n; ++i) X[i] = win[i] * static_cast<double>(x[c][a + i]);
+            fft(X, false);
+            for (std::size_t k = 1; k < n / 2; ++k) e += weight[k] * std::norm(X[k]);
+        }
+        out.push_back(e);
+    }
+    return out;
+}
+// Lead-vocal-to-accompaniment ratio in dB, measured the way the paper above measures it.
+double leadToAccompanimentDb(const Signal& lead, const Signal& rest) {
+    const auto v = aWeightedFrames(lead), r = aWeightedFrames(rest);
+    double top = 0.0, sv = 0.0, sr = 0.0;
+    for (double e : v) top = std::max(top, e);
+    for (std::size_t i = 0; i < v.size() && i < r.size(); ++i)
+        if (v[i] >= 0.01 * top) { sv += v[i]; sr += r[i]; }
+    return dbPow(sv) - dbPow(sr);
+}
+void scaleSignal(Signal& x, double g) {
+    for (auto& c : x.ch)
+        for (float& v : c) v = static_cast<float>(g * v);
+}
+
 // ---- a resonance that rings when the music excites it (two-pole resonator, Q 60) ----
 void addRinging(Signal& x, double hz, double peakDb) {
     const double fs = x.sampleRate, w = 2.0 * kPi * hz / fs, al = std::sin(w) / (2.0 * 60.0), a0 = 1.0 + al;
@@ -264,12 +312,29 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
             v.push_back({"08 Sibilance Zero", "spectral", m ? "full mix" : "vocal stem", kLevels[l], [=] {
                              DamageCase d{"08 Sibilance Zero", "spectral", m ? "full mix" : "vocal stem", kLevels[l], {}, {}, {}};
                              const auto b = gen::musicBed(fs, 16.0, seed, false, 132.0);
-                             const Sung s = sung(b.stems[2], 4.0 + 4.0 * l, seed);
+                             Sung s = sung(b.stems[2], 4.0 + 4.0 * l, seed);
                              d.c.name = "S sounds " + std::to_string(4 + 4 * l) + " dB too loud";
-                             d.c.clean = s.voice;
                              if (m) {
-                                 for (std::size_t k : {0u, 1u, 3u}) addSignal(d.c.clean, b.stems[k]);
+                                 // Full mix: the lead vocal at a normal level for a finished song (see
+                                 // kNormalLeadToAccompanimentDb). The balance changes, the song's level does not;
+                                 // the S sounds belong to the singer and move with the vocal.
+                                 Signal rest = b.stems[0];
+                                 addSignal(rest, b.stems[1]);
+                                 addSignal(rest, b.stems[3]);
+                                 Signal before = s.voice;
+                                 addSignal(before, rest);
+                                 const double lift = std::pow(10.0, (kNormalLeadToAccompanimentDb - leadToAccompanimentDb(s.voice, rest)) / 20.0);
+                                 Signal after = s.voice;
+                                 scaleSignal(after, lift);
+                                 addSignal(after, rest);
+                                 const double keep = gen::rmsLinear(before) / std::max(gen::rmsLinear(after), 1e-300);
+                                 scaleSignal(s.voice, keep * lift);
+                                 scaleSignal(s.excess, keep * lift);
+                                 d.c.clean = s.voice;
+                                 addSignal(d.c.clean, rest, keep);
                                  d.hits = b.hits;
+                             } else {
+                                 d.c.clean = s.voice;
                              }
                              d.c.dirty = d.c.clean;
                              addSignal(d.c.dirty, s.excess);
