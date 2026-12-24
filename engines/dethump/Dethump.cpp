@@ -36,12 +36,12 @@ struct TemplateFit {
     double residualPower = 0.0;   // whitened residual power per sample over the pulse window after subtraction
     double innovationPower = 0.0; // AR prediction-error power of the clean context
     double explained = 0.0;       // whitened energy the fitted bump removes (total over the window)
-    double stepExplained = 0.0;   // whitened energy the best LEVEL STEP inside the span removes instead (v1.4)
+    double stepExplained = 0.0;   // whitened energy the best LEVEL STEP inside the span removes instead (repair list)
 };
 
 // residual power allowed over the context innovation power for "the bump explains the pulse"
 constexpr double kTemplateFitK = 3.0;
-// v1.4 (repairs, item 2). A candidate is a pulse only if its fitted bump is at least this share of the rms level of
+// Repair list, item 2. A candidate is a pulse only if its fitted bump is at least this share of the rms level of
 // the 50 ms around it (-40 dB: a bump further down is masked by the music, and is not a pop), ...
 constexpr double kMinPulseRelRms = 0.01;
 // ... and the bump removes at least this many times the whitened energy a level step would. A square or saw edge, a
@@ -53,6 +53,19 @@ constexpr double kBumpOverStep = 2.0;
 // pulses (8-20 samples) on bass-heavy music score 1.3-1.9 here, steps and synth edges 1.0 or less.
 constexpr double kBumpOverStepFullFit = 1.2;
 
+// Repair list, item 2: the second look under the detection bar (see detect()). A candidate that scores between this
+// share of the bar and the bar ...
+constexpr double kLowBarShare = 0.5;
+constexpr std::size_t kLowBarMinLength = 16; // template lengths the second look runs (the detector's decimated half)
+// ... is a pulse when the fitted bump, measured against the music's own prediction error right around it, stands this
+// many sigma out (total whitened energy the bump removes over the innovation power, square root) ...
+constexpr double kLowBarFitSigma = 8.0;
+// ... its height is at least this share of the rms level of the 50 ms before and after it (the louder side) ...
+constexpr double kLowBarRelLevel = 0.7;
+// ... and the quieter of those two sides is at least this share of the louder one (the music carries on at the same
+// level: a note or drum starting or stopping there is not a pop).
+constexpr double kLowBarSides = 0.5;
+
 // The pulse test shared by detection and its wider second look.
 bool isPulseShaped(const TemplateFit& tf) {
     if (!tf.ok) return false;
@@ -61,6 +74,17 @@ bool isPulseShaped(const TemplateFit& tf) {
     const bool most = full || tf.residualPower <= 0.5 * tf.originalPower;
     return excess && ((full && tf.explained >= kBumpOverStepFullFit * tf.stepExplained) ||
                       (most && tf.explained >= kBumpOverStep * tf.stepExplained));
+}
+
+// The bump explains the span completely and clearly better than a level step. Unlike isPulseShaped this does not ask
+// for the span's whitened power PER SAMPLE to stand out: a long, smooth pulse (20-64 samples) spreads its whitened
+// energy over the whole window and never does. What is asked instead (isStrongBump) is that the bump's TOTAL
+// whitened energy stands far out of the music's prediction error.
+bool isFullBump(const TemplateFit& tf) {
+    return tf.ok && tf.residualPower <= kTemplateFitK * tf.innovationPower && tf.explained >= kBumpOverStep * tf.stepExplained;
+}
+bool isStrongBump(const TemplateFit& tf) {
+    return tf.ok && tf.explained >= kLowBarFitSigma * kLowBarFitSigma * tf.innovationPower;
 }
 
 // Least-squares fit of one half-sine bump inside x[start, start+len) in the AR-whitened domain. The AR model comes
@@ -434,7 +458,7 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
     DetectionResult r;
     r.engineId = "cw.dethump";
     const auto cfg = config();
-    // v1.4 (repairs, item 2): every candidate of the matched filter is checked against the engine's own model before
+    // Repair list, item 2: every candidate of the matched filter is checked against the engine's own model before
     // it is called a pulse. The matched filter measures how unlikely a sample pattern is, not how big it is: on a
     // very predictable full mix it fired on 217 events per channel in 12 s, nine in ten of them under -80 dBFS, the
     // rest the edges of synth waves and note changes. That flood tripped the roll protection below, which then
@@ -449,7 +473,7 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
     const std::size_t fitP = static_cast<std::size_t>(std::lround(params_.at("ar_order") * std::max(1.0, sampleRate_ / 48000.0)));
     const std::size_t fitCtx = std::max<std::size_t>(4 * fitP, toSamples(Milliseconds{params_.at("context_ms")}, Hertz{sampleRate_}));
     const auto half = static_cast<std::size_t>(0.05 * in.sampleRate());
-    std::size_t inaudible = 0, notPulseShaped = 0;
+    std::size_t inaudible = 0, notPulseShaped = 0, secondLook = 0;
     for (int c = 0; c < in.channels(); ++c) {
         const auto& x = in.channel(c);
         std::vector<double> sq(x.size() + 1, 0.0);
@@ -460,7 +484,8 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
         };
         std::vector<PulseEvent> cand;
         std::vector<double> level;
-        for (const auto& p : detectPulses(x, cfg)) {
+        const auto mainAll = detectPulses(x, cfg);
+        for (const auto& p : mainAll) {
             const double lv = levelAround(p.start, p.length);
             // far under the limit already by the detector's own amplitude: not worth a fit
             if (std::fabs(p.amplitude) < 0.1 * kMinPulseRelRms * lv) { ++inaudible; continue; }
@@ -512,6 +537,70 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
             ev.kind = kind;
             found.push_back(ev);
         }
+        // Second look under the bar (repair list, item 2). Measured on the QA mix (the song the Windows build tests):
+        // the pops still missed were big ones (1 to 10 times the level of the music around them) that the matched
+        // filter scored at 6-12, under its bar of 12, because its noise scale is taken over a whole block and a drum
+        // hit in the block raises it. Fitted with the AR model of the 12 ms right around them, the same pops stand
+        // 8 to 40 sigma out. So the detector runs once more at half its bar, and a candidate it adds is a pulse only
+        // if ALL of this holds (isFullBump, isStrongBump and the two level rules above):
+        //   - the half-sine bump explains the span completely, and at least twice as well as a level step;
+        //   - the bump stands at least 8 sigma out of the music's own prediction error there;
+        //   - it is at least 0.7 times the rms level of the 50 ms before and after it (the louder side);
+        //   - the music is at a similar level on both sides (quieter side at least half the louder).
+        // Clean music under the same rule (QA mix, lab material, real Suno excerpts; numbers in
+        // docs/REPAIR_RESEARCH.md): no candidate reached 7 sigma at 0.5 times the level or more. Candidates that
+        // fail are not events at all (there are thousands per song, nearly all far under audibility).
+        {
+            PulseConfig low = cfg;
+            low.thresholdK = kLowBarShare * cfg.thresholdK;
+            // long templates only (the detector's low-passed, decimated half): every pop this look found in the
+            // measurements was 16 samples or longer, and the full-rate half at this bar costs five times the whole
+            // first look
+            std::erase_if(low.lengths, [](std::size_t L) { return L < kLowBarMinLength; });
+            auto rmsOf = [&](std::size_t a, std::size_t b) { return b > a ? std::sqrt((sq[b] - sq[a]) / static_cast<double>(b - a)) : 0.0; };
+            for (PulseEvent q : low.lengths.empty() ? std::vector<PulseEvent>{} : detectPulses(x, low)) {
+                bool onMain = false;
+                for (const auto& p : mainAll) {
+                    if (p.start >= q.start + q.length + 8) break; // sorted by start
+                    onMain = onMain || q.start < p.start + p.length + 8;
+                }
+                if (onMain) continue; // the first look has judged this spot already
+                std::vector<std::size_t> set;
+                for (std::size_t k = q.start; k < std::min(x.size(), q.start + q.length); ++k)
+                    if (!mask[k]) { mask[k] = 1; set.push_back(k); }
+                TemplateFit use = fitPulseTemplate(x, mask, q.start, q.length, fitP, fitCtx);
+                std::size_t base = q.start;
+                bool wideFit = false, ok = isFullBump(use);
+                const std::size_t a = q.start > longest ? q.start - longest : 0;
+                const std::size_t b = std::min(x.size(), q.start + q.length + longest);
+                if (!ok && b > a + q.length) {
+                    use = fitPulseTemplate(x, mask, a, b - a, fitP, fitCtx, longest);
+                    base = a;
+                    wideFit = true;
+                    ok = isFullBump(use);
+                }
+                for (auto k : set) mask[k] = 0;
+                if (!ok || !isStrongBump(use)) continue;
+                const std::size_t s0 = base + use.offset, s1 = std::min(x.size(), s0 + use.length);
+                const double before = rmsOf(s0 > half ? s0 - half : 0, s0), after = rmsOf(s1, std::min(x.size(), s1 + half));
+                const double loud = std::max(before, after), quiet = std::min(before, after);
+                if (!(loud > 0.0) || std::fabs(use.amplitude) < kLowBarRelLevel * loud || quiet < kLowBarSides * loud) continue;
+                if (wideFit) {
+                    const std::size_t ext = cfg.padSamples + use.length / 8;
+                    q.start = std::max(a, s0 > ext ? s0 - ext : 0);
+                    q.length = std::min(b, s0 + use.length + ext) - q.start;
+                }
+                DetectedEvent ev;
+                ev.channel = c;
+                ev.start = q.start;
+                ev.length = q.length;
+                ev.peakScore = q.score;
+                ev.confidence = std::clamp(1.0 - kLowBarFitSigma / std::sqrt(use.explained / use.innovationPower), 0.0, 1.0);
+                ev.kind = "pulse";
+                found.push_back(ev);
+                ++secondLook;
+            }
+        }
         // Two candidates can be the two kinks of one pulse: after the wider look both sit on the same bump. Keep one
         // event per pulse, and drop a rejected candidate that lies inside a confirmed pulse (it is that pulse).
         std::stable_sort(found.begin(), found.end(), [](const DetectedEvent& l, const DetectedEvent& m) { return l.start < m.start; });
@@ -532,7 +621,7 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
     // Roll protection: real thumps and pops are isolated. Five or more pulse events of one channel within 0.5 s are a
     // musical pattern (a hi-hat or snare roll, a fast picked figure). Found on a real Suno song on 2026-12-12: the
     // producer's clean 7.9-8.4 s roll in "FUCK YOUR INDUSTRY" fired 20 pulse events. Such clusters are reported as
-    // "protected-transient" and never repaired. v1.4: the count is over CONFIRMED pulses. Before, every candidate
+    // "protected-transient" and never repaired. Repair list: the count is over CONFIRMED pulses. Before, every candidate
     // counted, and on a busy mix the music's own events (already protected one by one, as not pulse-shaped) sat close
     // enough to real pops to protect 9-20 of them per 12 s as well. The drum hits of a roll are not half-sine bumps:
     // on the real roll above all 33 candidates are rejected by the shape test itself and no sample is changed; a
@@ -556,6 +645,7 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
     r.diagnostics["protected_transients"] = static_cast<double>(protectedCount);
     r.diagnostics["not_pulse_shaped"] = static_cast<double>(notPulseShaped);
     r.diagnostics["candidates_below_audibility"] = static_cast<double>(inaudible);
+    r.diagnostics["pulses_from_second_look"] = static_cast<double>(secondLook);
     return r;
 }
 
@@ -595,7 +685,9 @@ std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuff
             std::vector<double> fill;
             bool usedTemplate = false;
             const TemplateFit tf = fitPulseTemplate(x, mask, e.start, e.length, p, ctx);
-            if (tf.ok && tf.originalPower <= cfg_templateFitK * tf.innovationPower) {
+            // (Repair list, item 2: unless the bump as a whole stands far out, which is how a long, smooth pulse
+            // found by detect()'s second look shows; its energy per sample never stands out.)
+            if (tf.ok && tf.originalPower <= cfg_templateFitK * tf.innovationPower && !(isFullBump(tf) && isStrongBump(tf))) {
                 // the span is as predictable as the music around it: there is no pulse here to remove
                 ++rep.eventsSkipped;
                 rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": no energy above the music's own prediction error");

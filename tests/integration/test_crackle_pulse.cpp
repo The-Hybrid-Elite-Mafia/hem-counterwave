@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <iterator>
 #include <numbers>
+#include <vector>
 
 using namespace cw;
 
@@ -257,6 +258,66 @@ TEST(pulse_engine_leaves_clean_music_alone) {
         INFO("%-15s clean 10 s: %zu events (%zu not at a lab note change), change energy %.1f dB re music", name(m), evs, outside, change);
         CHECK(outside <= 2);
         CHECK(change < -50.0);
+    }
+}
+
+TEST(pulse_engine_second_look_finds_long_pops_scored_under_the_bar) {
+    // Repair list, item 2. Twelve long, smooth pops (36-60 samples) at 1.5 times the level of the music around them,
+    // on the lab hi-hats. The matched filter scores most of them under its bar of 12 (its noise scale is taken over a
+    // whole block, and the hats in the block raise it); the second look in detect() fits each weaker candidate with
+    // the music right around it and keeps the ones that stand 8 sigma out, are big against the music and sit in music
+    // of the same level on both sides. Measured on Linux/GCC, 2026-12-24: seed 61, 3 of 12 found by the first look and
+    // 9 by the second, error down 11.1 dB; seed 17, 4 and 7 (1 missed), error down 8.2 dB. Before the second look
+    // only the first-look ones were found. The marks sit at about half of what was measured.
+    for (const std::uint64_t seed : {std::uint64_t{61}, std::uint64_t{17}}) {
+        const auto clean = lab::makeCleanStereo(lab::Material::HiHats, kFs, 6.0, seed);
+        auto dirty = clean;
+        std::vector<std::size_t> at, len;
+        std::size_t i = 0;
+        for (double t = 0.45; t < 5.6; t += 0.43, ++i) {
+            const auto s = static_cast<std::size_t>(t * kFs);
+            const std::size_t L = 36 + 8 * (i % 4);
+            double sq = 0.0;
+            for (std::size_t k = s - 2400; k < s + L + 2400; ++k) sq += clean.channel(0)[k] * clean.channel(0)[k];
+            const double level = std::sqrt(sq / static_cast<double>(L + 4800));
+            const double amp = (i % 2 ? -1.0 : 1.0) * 1.5 * std::max(level, 0.01);
+            for (int c = 0; c < 2; ++c)
+                for (std::size_t k = 0; k < L; ++k)
+                    dirty.channel(c)[s + k] += amp * std::sin(std::numbers::pi * (static_cast<double>(k) + 0.5) / static_cast<double>(L));
+            at.push_back(s);
+            len.push_back(L);
+        }
+        dethump::DethumpEngine e;
+        (void)e.configure(kFs, 2);
+        (void)e.setParameter("strength", 100.0);
+        e.setBypassed(false);
+        const auto det = e.detect(dirty);
+        const double bar = e.parameter("sensitivity_k").value();
+        std::size_t first = 0, second = 0;
+        for (std::size_t j = 0; j < at.size(); ++j) {
+            const DetectedEvent* hit = nullptr;
+            for (const auto& ev : det.events)
+                if (ev.channel == 0 && ev.kind == "pulse" && ev.start < at[j] + len[j] && at[j] < ev.start + ev.length) hit = &ev;
+            if (hit) ++(hit->peakScore < bar ? second : first);
+        }
+        AudioBuffer out;
+        (void)e.process(dirty, det, out);
+        const double down = db(sqErr(dirty, clean) / sqErr(out, clean));
+        INFO("hi-hats seed %2llu: 12 long pops at 1.5 x the music's level: %zu found by the first look, %zu by the second "
+             "look (%.0f second-look events over both channels), error down %.2f dB",
+             static_cast<unsigned long long>(seed), first, second, det.diagnostics.at("pulses_from_second_look"), down);
+        CHECK(second >= 4);
+        CHECK(first + second >= 7);
+        CHECK(down > 4.0);
+    }
+    // clean music: the second look adds nothing
+    for (auto m : {lab::Material::HarmonicVoice, lab::Material::PluckedString, lab::Material::HiHats, lab::Material::Mix}) {
+        const auto clean = lab::makeCleanStereo(m, kFs, 6.0, 53);
+        dethump::DethumpEngine e;
+        (void)e.configure(kFs, 2);
+        const auto det = e.detect(clean);
+        INFO("%-15s clean 6 s: %.0f pulse(s) from the second look", name(m), det.diagnostics.at("pulses_from_second_look"));
+        CHECK(det.diagnostics.at("pulses_from_second_look") == 0.0);
     }
 }
 

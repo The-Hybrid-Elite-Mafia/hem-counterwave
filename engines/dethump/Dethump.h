@@ -15,7 +15,7 @@
 //     so the onset of a pluck, a kick or a hi-hat is judged against its own loud side and is not flagged.
 //  4. Local maxima above K become events [t-2, t+L+2]. Up to two passes, the second refits excluding the first
 //     pass's events.
-//  4b. v1.4: every candidate is then checked against the pulse model itself (the repair's own fit). A candidate whose
+//  4b. Repair list (item 2): every candidate is then checked against the pulse model itself (the repair's own fit). A candidate whose
 //     fitted bump is under 1% of the level around it is dropped (not audible, not a pop). A candidate is a "pulse" only
 //     if the bump explains it AND explains it clearly better than a level step (the edge of a square or saw wave, a
 //     hard note-off); otherwise it is a "protected-transient" and is never repaired. A candidate that marks only one
@@ -40,7 +40,7 @@ struct PulseConfig {
     double thresholdK = 12.0;           // matched-filter statistic threshold
     std::size_t arOrder = 32;
     std::size_t blockSamples = 2048;
-    // half-sine template lengths (samples at 44.1 kHz). v1.4: every length up to 14 and every fourth up to 64 (was
+    // half-sine template lengths (samples at 44.1 kHz). Repair list: every length up to 14 and every fourth up to 64 (was
     // 4, 8, 16, 32, 64). A smooth pulse shows in the whitened signal as two kinks, its start and its end; a template
     // 10% too long or short lines up with only one of them and loses half the evidence. Measured on the QA held
     // voice: 41 of 48 pulses found with five lengths, 46 of 48 with these.
