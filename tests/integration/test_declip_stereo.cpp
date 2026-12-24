@@ -139,6 +139,58 @@ TEST(declip_spade_beats_lsar_baseline) {
     }
 }
 
+TEST(declip_single_peaks_use_the_ar_model_where_the_music_is_not_tonal) {
+    // Repair list item 10. A clipped run of 1-2 samples is the tip of a sharp peak, where A-SPADE gains little.
+    // refineShortRuns() must: leave every unclipped sample and every longer run exactly as A-SPADE left them; keep
+    // each rebuilt sample between the clip value and 1.5x it; leave a held voice alone (tonal: A-SPADE is the better
+    // model there); improve plucks, hi-hats and the mix; and do nothing when switched off.
+    // Gates sit at about half of the gain measured on 2026-12-24 (printed by INFO).
+    const auto cfg = declip::configForRate(kFs);
+    for (auto m : {lab::Material::HarmonicVoice, lab::Material::PluckedString, lab::Material::HiHats, lab::Material::Mix}) {
+        for (double clipDb : {-3.0, -6.0}) {
+            const auto clean = lab::makeClean(m, kFs, 6.0, 92);
+            double peak = 0.0;
+            for (double v : clean) peak = std::max(peak, std::fabs(v));
+            const auto y = clipAt(clean, peak * std::pow(10.0, clipDb / 20.0));
+            const auto a = declip::analyzeClipping(y, cfg);
+            const auto s = declip::spadeDeclip(y, a, cfg);
+            auto r = s;
+            declip::DeclipStats st;
+            declip::refineShortRuns(y, a, cfg, r, &st);
+            bool consistent = true, restUntouched = true;
+            std::size_t changed = 0;
+            for (std::size_t i = 0; i < y.size();) {
+                if (!a.mask[i]) { restUntouched &= r[i] == y[i]; ++i; continue; }
+                std::size_t j = i;
+                while (j < y.size() && a.mask[j] == a.mask[i]) ++j;
+                for (std::size_t k = i; k < j; ++k) {
+                    if (r[k] != s[k]) { ++changed; restUntouched &= j - i <= cfg.arMaxRun; }
+                    consistent &= a.mask[k] > 0 ? (r[k] >= y[k] && r[k] <= cfg.maxOvershoot * y[k]) : (r[k] <= y[k] && r[k] >= cfg.maxOvershoot * y[k]);
+                }
+                i = j;
+            }
+            const double gS = sdr(clean, s) - sdr(clean, y), gR = sdr(clean, r) - sdr(clean, y);
+            INFO("%-15s clip %+.0f dB re peak: A-SPADE %+.2f dB, with the AR step %+.2f dB (%+.2f); %zu single peaks, %zu samples rebuilt, "
+                 "%zu changed of %zu clipped",
+                 name(m), clipDb, gS, gR, gR - gS, st.shortRuns, st.shortRunSamples, changed, a.clippedSamples);
+            CHECK(consistent);
+            CHECK(restUntouched);
+            CHECK(changed <= st.shortRunSamples);
+            CHECK(gR > gS - 0.05); // never worse than 1.3.1
+            // Measured: voice +0.00 / +0.00 (nothing rebuilt), plucks +3.17 / +0.83, hi-hats +0.04 / +1.28, mix +0.52 / +0.52 dB.
+            if (m == lab::Material::HarmonicVoice) CHECK(changed * 100 <= a.clippedSamples);
+            if (m == lab::Material::PluckedString) CHECK(gR > gS + (clipDb > -4.0 ? 1.5 : 0.4));
+            if (m == lab::Material::HiHats && clipDb < -4.0) CHECK(gR > gS + 0.6);
+            if (m == lab::Material::Mix) CHECK(gR > gS + 0.25);
+            auto off = cfg;
+            off.arMaxRun = 0;
+            auto r0 = s;
+            declip::refineShortRuns(y, a, off, r0);
+            CHECK(r0 == s);
+        }
+    }
+}
+
 TEST(declip_engine_contract) {
     declip::DeclipEngine e;
     CHECK(e.bypassed() && *e.parameter("strength") == 0.0);

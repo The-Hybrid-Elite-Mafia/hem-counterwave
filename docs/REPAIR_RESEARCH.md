@@ -200,6 +200,55 @@ signal consistent with the samples that were not clipped. It is the open referen
 **What the repair must do.** Find the clip level even when only a few peaks touch it (light clipping), rebuild those
 peaks consistently with the unclipped samples, and leave every unclipped sample alone.
 
+**Second published method (looked up).** Autoregressive interpolation: model the signal around the missing samples as
+an AR process and fill them with what the model expects (Janssen, Veldhuis & Vries [J86]). [MR24] calls it the state
+of the art for filling compact gaps of up to 80 ms and treats clipping as the same problem with a bound: a clipped
+sample is known to lie at or beyond the clip level. [Z21] is the survey and toolbox of declipping methods (abstract
+read, not the full text).
+
+**Where 1.3.1 fell short (measured).** Detection was not the problem: on the QA mix it finds the clip level and 38 of
+the 42 clipped samples in the light case. The repair was. Sorted by the length of each clipped run:
+
+| clipped run | A-SPADE (1.3.1) | AR model, expected value |
+|---|---|---|
+| 1-4 samples, QA mix | 1.4 to 2.2 dB | 3.2 to 4.3 dB |
+| 65 samples and more, QA mix | 4.9 to 6.5 dB | about the same |
+| 9-16 samples, held voice | 7.0 dB | 2.7 dB |
+
+A one-sample tip of a drum hit is not sparse in a 21 ms spectrum, so the sparse model has nothing to hold on to. In
+the light case every clipped run is 1 or 2 samples long, which is why light and medium were the weak ones.
+
+**What was built.** After A-SPADE, clipped runs of one or two samples are rebuilt from an AR model (Burg, order 32,
+fitted to 21 ms on each side, twice). Each such sample gets its *expected value given that it clipped*: the mean of
+the model's prediction cut off at the clip level, never below the clip value and never above 1.5 times it (the bound
+A-SPADE already had). Two things stay exactly as in 1.3.1:
+- every run of three samples or more;
+- single peaks in tonal music (the model predicts 20 dB or more of the signal around them: held voice, ringing
+  string). The sparse model is the right one there.
+
+Three choices were made by measurement, not by taste:
+1. *Expected value, not the textbook least-squares fill.* On a sharp peak the prediction mostly falls short of the
+   clip level, and least squares then returns the clip level itself, which is no repair: 1.1 to 2.8 dB on the QA mix
+   against 3.2 to 4.3 dB. (The mean of a Gaussian cut off at a bound is textbook statistics. Using it here, sample
+   by sample, is my own step and not taken from a source: a **guess** that the measurements above back.)
+2. *Only runs of 1-2 samples.* On the synthetic QA mix the AR fill also wins on runs of 3-8 samples. On the four real
+   Suno clips (clipped on purpose, so the truth is known) it loses there: 1.5 to 3.0 dB against 2.5 to 4.9 dB. On
+   runs of 1-2 samples it wins on both: real clips 6.2 to 13.5 dB against 5.3 to 7.3 dB. Real music decided.
+3. *Not in tonal music.* Without the 20 dB rule a lab voice clipped by 3 dB lost 1.5 dB against 1.3.1.
+
+**Result (QA gate 7, Linux; marks unchanged).** Full mix light / medium / heavy: 1.37 / 2.28 / 3.18 dB before,
+**3.79 / 3.57 / 3.45 dB** now; all of it kept by the safety checks (share 1.00); music harmed by 0.00 / 0.05 / 0.14 dB
+(limit 0.5); clean song untouched. Three other random songs: 3.85 / 3.53 / 3.33, 3.03 / 3.34 / 3.28 and
+3.78 / 3.05 / 3.43 dB: all pass, two of them by less than 0.1 dB.
+Lab material, change against 1.3.1: voice 0.00 dB (nothing touched), plucks +0.3 to +3.2 dB, hi-hats +0.04 to
++1.9 dB, mix +0.05 to +2.2 dB. Never worse in any case measured.
+
+**Not proven.**
+- On the real Suno clips the total barely moves (0.00 to +0.07 dB). Loudly mastered music clips in long runs, and
+  those are still A-SPADE's 1.3.1 result. The gain is on material with sharp isolated peaks.
+- Heavy clipping is still only about 3.5 dB. The long runs need a better model than either of these two.
+- Not judged by ear. No song that was clipped in real life (truth unknown) was tested.
+
 ## Item 12. Transient Forge (smeared drum hits)
 
 **Published method (standard; patent looked up for pre-echo).** Locate the onset, then (a) suppress energy that arrives
@@ -309,6 +358,13 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
 - [K15] S. Kitic, N. Bertin, R. Gribonval, "Sparsity and cosparsity for audio declipping" (SPADE), 2015.
   https://arxiv.org/pdf/1506.01830
 - [Z19] P. Zaviska, P. Rajmic et al., "S-SPADE done right", 2019. https://arxiv.org/abs/1809.09847
+- [Z21] P. Zaviska, P. Rajmic, A. Ozerov, L. Rencker, "A survey and an extensible toolbox for audio declipping",
+  IEEE JSTSP 2021. https://arxiv.org/abs/2007.07663
+- [J86] A. Janssen, R. Veldhuis, L. Vries, "Adaptive interpolation of discrete-time signals that can be modeled as
+  autoregressive processes", IEEE Trans. ASSP 1986.
+  https://research.utwente.nl/en/publications/adaptive-interpolation-of-discrete-time-signals-that-can-be-model/
+- [MR24] O. Mokry, P. Rajmic, "Regularized autoregressive modeling and its application to audio signal
+  reconstruction", 2024. https://arxiv.org/pdf/2410.17790
 - [L01] K. Lebart, J. M. Boucher, P. Denbigh, "A new method based on spectral subtraction for speech dereverberation",
   2001. https://www.ee.columbia.edu/~dpwe/papers/LebBD01-ssdereverv.pdf
 - [H07] E. Habets, *Single- and multi-microphone speech dereverberation using spectral enhancement*, TU Eindhoven 2007.
