@@ -4,6 +4,7 @@
 #include "engines/clean/HazeFloor.h"
 
 #include "engines/clean/ResonanceFit.h"
+#include "engines/clean/Sparkle.h"
 #include "engines/clean/SteadyTone.h"
 
 #include "core/numerics/Stft.h"
@@ -119,11 +120,11 @@ void ledgerAdd(residual::CorrectionLedger* L, ChainReport& r, int which, residua
     if (!ok) r.notes.push_back("CounterWave ledger: " + ok.error());
 }
 
-ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
+ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
                           residual::CorrectionLedger* ledger) {
-    if (ledger && !(ledger->current().sameShape(in) && [&] {
-            for (int c = 0; c < in.channels(); ++c)
-                if (ledger->current().channel(c) != in.channel(c)) return false;
+    if (ledger && !(ledger->current().sameShape(input) && [&] {
+            for (int c = 0; c < input.channels(); ++c)
+                if (ledger->current().channel(c) != input.channel(c)) return false;
             return true;
         }()))
         ledger = nullptr; // not built from this input: recording would be wrong, so it is skipped (noted below)
@@ -134,9 +135,29 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
     StageReport s1{1, kStageNames[1], stemsLoaded ? "applied (see stem report)" : "skipped: no stems loaded", {}};
     r.stages.push_back(s1);
 
-    const double fs = in.sampleRate();
-    AudioBuffer tfOut = in;
+    const double fs = input.sampleRate();
     const double base = std::clamp(s.strength, 0.0, 1.0);
+    // Stage 2, first part: metallic shimmer as single sparkles (Sparkle.h). Each one is fitted and subtracted; everything
+    // after this works on what is left ('in').
+    AudioBuffer unsparkled;
+    if (s.sparkles && s.enableStage[2] && base > 0.0) {
+        const double share = std::clamp(base * s.stageScale[0] * s.sparkleRatio, 0.0, 1.0);
+        if (share > 0.0) {
+            auto f = findSparkles(input);
+            if (f.found) {
+                unsparkled = input;
+                removeSparkles(unsparkled, f.sparkles, share);
+                r.shimmer = {f.sparkles.size(), f.sure, f.provenSec, f.levelDb, share, std::make_shared<const std::vector<Sparkle>>(std::move(f.sparkles))};
+                char b[240];
+                std::snprintf(b, sizeof b, "Stage 2: %zu sparkles (metallic shimmer, short pure tones above 4.5 kHz, %.0f dB under the song together) were fitted and subtracted.",
+                              r.shimmer.count, -r.shimmer.levelDb);
+                r.notes.push_back(b);
+            }
+        }
+    }
+    const bool sparklesTaken = r.shimmer.count > 0;
+    const AudioBuffer& in = sparklesTaken ? unsparkled : input;
+    AudioBuffer tfOut = in;
     double str[3];
     for (int k = 0; k < 3; ++k) str[k] = std::clamp(base * s.stageScale[k], 0.0, 1.0);
     StageStats st[3];
@@ -285,7 +306,7 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
     const bool staticApplied = !r.staticResonances.empty() || !r.steadyTones.empty();
     const double staticShare = staticApplied ? std::clamp(base * s.stageScale[2], 0.0, 1.0) : 0.0;
     if (!ledger) keptCache.reset(); // free the spectrograms before stage 5, as before the ledger existed
-    r.usedStrength = std::max(tfBypassed ? 0.0 : std::max({str[0], str[1], str[2]}), staticShare);
+    r.usedStrength = std::max({tfBypassed ? 0.0 : std::max({str[0], str[1], str[2]}), staticShare, r.shimmer.share});
     for (int k = 0; k < 3; ++k) r.stageStrength[k] = tfBypassed ? 0.0 : str[k];
     for (int k = 2; k <= 4; ++k) {
         StageReport sr{k, kStageNames[k], "", {}};
@@ -296,6 +317,14 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
             sr.status = "applied";
             sr.numbers = {{"strength", str[k - 2]}, {"mean_cut_db", st[k - 2].meanCutDb}, {"max_cut_db", st[k - 2].maxCutDb},
                           {"active_frame_fraction", st[k - 2].activeFraction}};
+        }
+        if (k == 2 && sparklesTaken) {
+            // subtracted whatever happened to the frame-by-frame gains: say so, with the numbers
+            if (sr.status != "applied") sr.status = "applied (sparkles only; frame-by-frame part " + sr.status + ")";
+            sr.numbers.push_back({"sparkles_subtracted", static_cast<double>(r.shimmer.count)});
+            sr.numbers.push_back({"sparkles_beyond_doubt", static_cast<double>(r.shimmer.sure)});
+            sr.numbers.push_back({"sparkles_level_db_re_song", r.shimmer.levelDb});
+            sr.numbers.push_back({"sparkles_share_subtracted", r.shimmer.share});
         }
         if (k == 2 && sr.status == "applied" && r.haze.found) {
             sr.numbers.push_back({"haze_floor_lo_hz", r.haze.loHz});
@@ -343,20 +372,22 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
         if (!tfBypassed)
             for (int k = 0; k < 3; ++k)
                 if (s.enableStage[k + 2] && str[k] > 0.0) lastApplied = k;
-        AudioBuffer prev = in;
+        AudioBuffer prev = input;
         Field cum(1, 1, 1.0);
         if (keptCache) cum = Field(keptCache->mag.frames, keptCache->mag.bins, 1.0);
         const AudioBuffer& gainsOut = staticApplied ? beforeStatic : tfOut; // where the frame-by-frame stages end
         for (int k = 0; k < 3; ++k) {
             const bool applied = !tfBypassed && s.enableStage[k + 2] && str[k] > 0.0;
             const bool withStatic = k == 2 && staticApplied; // the fixed-resonance inverse and the steady-tone cut are booked under stage 4
+            const bool withSparkles = k == 0 && sparklesTaken; // the sparkles are booked under stage 2
             std::vector<std::pair<std::string, double>> params{{"strength", tfBypassed ? 0.0 : str[k]}};
             if (withStatic) {
                 params.push_back({"fixed_resonances_removed", static_cast<double>(r.staticResonances.size())});
                 params.push_back({"steady_tones_removed", static_cast<double>(r.steadyTones.size())});
             }
-            if (!applied && !withStatic) { ledgerAdd(ledger, r, k, residual::Provenance::Deterministic, params, prev, prev); continue; }
-            AudioBuffer next = prev;
+            if (withSparkles) params.push_back({"sparkles_subtracted", static_cast<double>(r.shimmer.count)});
+            if (!applied && !withStatic && !withSparkles) { ledgerAdd(ledger, r, k, residual::Provenance::Deterministic, params, prev, prev); continue; }
+            AudioBuffer next = withSparkles ? in : prev;
             if (applied) {
                 for (std::size_t i = 0; i < cum.v.size(); ++i) cum.v[i] *= finalEach[k].v[i];
                 next = k == lastApplied ? gainsOut : applyGains(*keptCache, in, cum);
@@ -448,6 +479,7 @@ ChainSettings presetSettings(Preset p) {
         s.sibilanceLineMaxCutDb = 6.0;    // ... by at most 6 dB
         s.hazeFloorMaxCutDb = 10.0;           // a haze floor found in the gaps comes down by at most 10 dB ...
         s.hazeFloorRatio = 1.0 / (0.6 * 0.85); // ... at the preset's stage-2 strength
+        s.sparkleRatio = 1.0 / (0.6 * 0.85);   // a sparkle that was found is subtracted in full at the preset's strength
         s.resonanceThresholdDb = 8.0;
         s.declickK = 12.0;
     } else {
@@ -465,6 +497,7 @@ ChainSettings presetSettings(Preset p) {
         s.sibilanceLineMaxCutDb = 12.0; // ... by at most 12 dB
         s.hazeFloorMaxCutDb = 12.0;     // a haze floor found in the gaps comes down by at most 12 dB
         s.hazeFloorRatio = 1.0;
+        s.sparkleRatio = 1.0;
         s.resonanceThresholdDb = 7.0;
         s.declickK = 10.0;
     }

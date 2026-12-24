@@ -5,6 +5,7 @@
 #include "engines/air/Air.h"
 #include "engines/clean/AutoChain.h"
 #include "engines/clean/HazeFloor.h"
+#include "engines/clean/Sparkle.h"
 #include "engines/declick/DeclickEngine.h"
 #include "engines/declip/Declip.h"
 #include "engines/decrackle/Decrackle.h"
@@ -216,6 +217,8 @@ struct SlotRun {
     std::vector<std::pair<std::size_t, std::size_t>> sibilantSpans; // spectral slot: S sounds turned down, in samples
     std::shared_ptr<const clean::HazeFloor> hazeFloor;              // spectral slot: a haze floor found and turned down
     double hazeCutDb = 0.0;                                         // ... by at most this
+    std::shared_ptr<const std::vector<clean::Sparkle>> sparkles;    // spectral slot: sparkles (shimmer) subtracted
+    double sparkleShare = 0.0;                                      // ... by this much of their level
     AudioBuffer candidate; // only filled for the spectral slot during detection, and by process()
     bool haveCandidate = false;
 };
@@ -260,6 +263,15 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
             r.detection.diagnostics["haze_floor_max_cut_db"] = chain.haze.maxCutDb;
             r.hazeFloor = chain.haze.floor;
             r.hazeCutDb = chain.haze.maxCutDb;
+        }
+        // Metallic shimmer the chain's stage 2 subtracted, sparkle by sparkle (engines/clean/Sparkle.h): reported with its
+        // numbers, and the guards credit exactly the tones that were subtracted (explainedChange).
+        r.detection.diagnostics["sparkles_subtracted"] = static_cast<double>(chain.shimmer.count);
+        if (chain.shimmer.count > 0) {
+            r.detection.diagnostics["sparkles_beyond_doubt"] = static_cast<double>(chain.shimmer.sure);
+            r.detection.diagnostics["sparkles_level_db_re_song"] = chain.shimmer.levelDb;
+            r.sparkles = chain.shimmer.sparkles;
+            r.sparkleShare = chain.shimmer.share;
         }
         r.detection.diagnostics["steady_tones"] = static_cast<double>(chain.steadyTones.size());
         for (std::size_t i = 0; i < chain.steadyTones.size(); ++i) {
@@ -352,7 +364,7 @@ std::vector<float> frameMax(const std::vector<double>& w, std::size_t frames, st
 // cover at most 50% of the song (each a padded impulse event), at most 64 hum lines of 4 Hz, and a denoiser is
 // credited only the steady part of its change (removed music follows the notes and is judged). A warbled note whose
 // harmonics were locked to its own pitch is credited the turning of its harmonics; every change of their loudness is
-// judged (Footprint::Turned). The full change's DNA
+// judged (Footprint::Turned). Shimmer that was subtracted sparkle by sparkle is credited exactly those tones. The full change's DNA
 // ratio is reported on the stage line.
 constexpr double kResonanceCreditDb = 3.0; // a fixed resonance is credited where it lifted the song by this much
 constexpr double kToneCreditHz = 40.0;     // a steady tone is credited this far either side of the pitches it took
@@ -374,6 +386,11 @@ struct Footprint {
     // up to that in every cell. May be combined with cells and bandsHz (those look at what is left).
     std::shared_ptr<const std::vector<std::vector<float>>> hazeAllowed;
     std::size_t hazeFft = 0;
+    // Sparkles (spectral slot): short pure tones that were fitted and subtracted. Credited is, per sparkle and channel, the
+    // part of the change that is that very tone with that very phase, and no more than was subtracted of it. May be combined
+    // with hazeAllowed, cells and bandsHz (those look at what is left).
+    std::shared_ptr<const std::vector<clean::Sparkle>> sparkles;
+    double sparkleShare = 0.0;
     // Warbled notes whose harmonics were locked to the note's own pitch (HarmonicLock.h): that repair only turns the
     // phase of each harmonic, which moves energy about inside the harmonic's own band (half the pitch either side) and
     // leaves the loudness of that band alone. So in every frame of the note (four pitch periods) and every band the
@@ -387,7 +404,7 @@ struct Footprint {
     };
     std::vector<Turned> turned;
     bool any() const {
-        return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty() || hazeAllowed || !turned.empty();
+        return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty() || hazeAllowed || sparkles || !turned.empty();
     }
 };
 
@@ -592,6 +609,35 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
             for (std::size_t i = t.start; i < t.end; ++i) o[i] += c[i - a];
         }
         return turn;
+    }
+    if (f.sparkles) {
+        AudioBuffer known(r.channels(), N, fs);
+        for (const auto& s : *f.sparkles) {
+            const auto a = static_cast<std::size_t>(std::max(0.0, std::ceil(s.startSec * fs)));
+            const auto b = std::min(N, static_cast<std::size_t>(std::max(0.0, std::floor((s.startSec + s.lengthSec) * fs) + 1.0)));
+            if (b <= a) continue;
+            AudioBuffer tone(r.channels(), b - a, fs); // what was subtracted, as a change
+            clean::Sparkle here = s;
+            here.startSec -= static_cast<double>(a) / fs;
+            clean::removeSparkles(tone, {here}, f.sparkleShare);
+            for (int c = 0; c < r.channels(); ++c) {
+                const auto& t = tone.channel(c);
+                auto& rc = r.channel(c);
+                double rt = 0.0, tt = 0.0;
+                for (std::size_t i = 0; i < t.size(); ++i) { rt += rc[a + i] * t[i]; tt += t[i] * t[i]; }
+                const double g = tt > 0.0 ? std::clamp(rt / tt, 0.0, 1.0) : 0.0;
+                for (std::size_t i = 0; i < t.size(); ++i) { known.channel(c)[a + i] += g * t[i]; rc[a + i] -= g * t[i]; }
+            }
+        }
+        Footprint rest = f;
+        rest.sparkles.reset();
+        if (!rest.any()) return known;
+        // the haze floor, S sounds, fixed resonances and steady tones are looked for in what is left
+        AudioBuffer zero(r.channels(), N, fs);
+        AudioBuffer more = explainedChange(zero, r, rest, fs);
+        for (int c = 0; c < r.channels(); ++c)
+            for (std::size_t i = 0; i < N; ++i) more.channel(c)[i] += known.channel(c)[i];
+        return more;
     }
     if (f.hazeAllowed) {
         // In every cell: the change, by no more than the haze rule took out of the song there (phase kept).
@@ -1130,6 +1176,11 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             // cell is the repair. Everything else the spectral stages did is judged as before.
             fp.hazeAllowed = hazeAllowance(y, *run->hazeFloor, run->hazeCutDb);
             fp.hazeFft = run->hazeFloor->fftSize;
+        }
+        if (a.id == "spectral" && run->sparkles) {
+            // Metallic shimmer that was subtracted sparkle by sparkle: those tones are the repair, nothing else
+            fp.sparkles = run->sparkles;
+            fp.sparkleShare = run->sparkleShare;
         }
         if (a.id == "spectral" && !run->sibilantSpans.empty()) {
             // S sounds that stood over the de-esser's line and were turned down to it: the change inside them, in the

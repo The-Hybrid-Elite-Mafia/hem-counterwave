@@ -191,7 +191,7 @@ their method.
 **What the repair must do.** Remove the noise layer in the affected band only, keep hi-hats and S sounds (real
 transients and real air), work on a solo voice as well as a full mix, and change nothing below the affected band.
 
-Fizz (item 1) and shimmer (the other half of item 4) are not fixed. Haze is; see below.
+Fizz (item 1) is not fixed. Haze and shimmer (the two halves of item 4) are; see below.
 
 ### Fizz Eraser (item 1): not fixed; the test's light and medium levels are out of reach (owner's call)
 
@@ -337,7 +337,7 @@ gates ended that.
   between the partials; the median of step 4 is then the only guard. Not measured.
 - Not judged by ear. All numbers are on made test songs; no real AI-generated song with haze has been through it.
 
-### Shimmer rule and sung vibrato (items 4 and 19): the harm is fixed, the shimmer repair is not (2026-12-24)
+### The 1.3.1 shimmer rule and sung vibrato (items 4 and 19): the harm is fixed (2026-12-24)
 
 **What was wrong.** Stage 2 cuts "metallic shimmer": a cell that stands well over its bin's usual level and is gone
 within about 65 ms. A harmonic of a sung note with vibrato does exactly that in its bin, because it moves on to the
@@ -369,6 +369,56 @@ to -60 dB, shimmer 0.02 dB).
 **Still open.** Very wide vibrato (+-50 cents fast, +-100 cents) on a bright voice is changed by -43 to -55 dB, as in
 1.3.1. That is the haze rule, not the shimmer rule: smeared harmonics are as flat as hiss in its window. A flatness
 guard was tried and does not tell them apart. Not a gate case; not judged by ear.
+
+### Shimmer (item 4, second half): built (2026-12-24)
+
+**What it is in the test.** `lab::makeShimmer`: 40 short pure tones a second, 20 to 60 ms long, 5 to 14 kHz, at random
+pitches and places, swelling in and out. That is "musical noise": isolated peaks and short ridges in the spectrogram that
+no note accounts for (**looked up** [G98], [H17], search summaries). Whether the shimmer of a real AI song looks like this
+is **not confirmed**: published work on AI music artifacts describes fixed spectral peaks from the upsampling layers [A25] and
+gives no repair (search summary).
+
+**Method (looked up).** Matching pursuit [MZ93]: find the tone that explains the most, fit it, subtract it, look again.
+Symmetric atoms do not fit struck sounds, damped ones do [GV99] (search summary); that is used here to tell the two apart.
+
+**Where 1.3.1 fell short.** Its shimmer rule turns single spectrogram cells down by a few dB; a 40 ms tone is spread over
+dozens of cells and most of them never qualify. Engine alone 0.37 / 0.65 / 1.01 dB (mark 3).
+
+**What was built** (`engines/clean/Sparkle.h`), before everything else in stage 2: each sparkle is fitted (start, length,
+pitch, level and phase per channel) and that tone alone is subtracted. No filter, no gain: a hit at the same moment keeps
+its level. A song is touched only after a proof: 10 "sure" sparkles in 20 s, more of them than struck tones, at pitches that do
+not repeat like notes, together 12 dB or more under the song. The 1.3.1 rule still runs on what is left.
+
+With every sparkle's place known, subtraction could take out 4.9 / 10.9 / 16.9 dB (seed 31) and 6.6 / 12.6 / 18.6 (seed 7).
+
+| shimmer in the test mix, behind the safety checks | light -36 dB | medium -30 | heavy -24 |
+|---|---|---|---|
+| before | 0.37 | 0.65 | 1.01 |
+| seed 31 | 3.95 | 5.12 | 6.52 |
+| seed 7 | 3.52 | 4.79 | 6.82 |
+| seed 1234 | 3.59 | 5.07 | 6.56 |
+| seed 99 | 3.90 | 5.13 | 6.97 |
+
+All 80 checks of haze and shimmer pass on these four songs. Haze is unchanged.
+
+**Safety checks (item 20, shimmer part).** They refused the repair because the damaged song is their yardstick and the
+sparkles were "missing". Credited now is, per sparkle and channel, the part of the change that is that very tone with that very
+phase, no more than was subtracted. Four broken versions were run (12 cases): top end dulled as well, noise around each
+sparkle gated, everything turned down during each sparkle, tones subtracted at the wrong pitch: 4 refused, 8 cut back to 18 to
+57% of the change; none passed in full.
+
+**Clean songs.** 0 of 143 clean signals touched (test songs and stems, plucks, hats, bells, glockenspiel, tambourine,
+cymbal, shaker, birdsong, chip tunes, vibrato voices). A tambourine fooled an early version: its jingles are short tones too, but
+struck; hence the "struck" rule.
+
+**Not tuned to the test's own shape.** On the test mix, other shapes (bell, triangle, flat top, early top with a slow
+fall), 3 to 120 sparkles a second and drifting pitch came down by 3.6 to 6.9 dB with a first, looser setting. That setting
+took more out of the test mix (4.6 / 6.1 / 7.8 dB) but took real notes out of plucked strings and out of a bright, busy mix (up to 15 dB
+worse). The one in the app never made any of 18 such cases worse (0 to 6.6 dB better).
+
+**Known limits.** Sparkles under a hi-hat or between the harmonics of a bright voice stay (bright voice: 2.6 dB). In a busy, bright
+mix light shimmer is not found at all. A song with shimmer takes longer to clean. Not judged by ear, not tried on a
+real AI song.
 
 ## Item 2. Pop Surge (thumps, low-frequency pulses)
 
@@ -1290,7 +1340,7 @@ here were rerun on the scratch copy.
 
 **Done so far.** Drum hits (item 12, above): the change inside the smears the module found is credited as the repair.
 Clicks, crackle, clipping, thumps, hum, resonances, hiss, haze and S sounds already had their credit. Warble (item 6)
-is done. Still open: fizz, shimmer, vocal room.
+and shimmer (item 4) are done. Still open: fizz, vocal room.
 
 **Tempo check: it heard a beat in a held note (fixed 2026-12-24).** The check first asks whether the original has a beat:
 the best lag of the onset autocorrelation had to reach 1.5 times the mean. The random flutter of one held note passes
@@ -1330,6 +1380,14 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
   https://thesis.library.caltech.edu/3297/5/dolson-mb_1983.pdf ,
   https://staff.aist.go.jp/m.goto/PAPER/ICASSP2006fujihara.pdf ; SWIPE and harmonic summation (search summaries only):
   https://scholarsmine.mst.edu/ele_comeng_facwork/7041 , https://arxiv.org/html/2507.11233v1
+- [MZ93] S. Mallat, Z. Zhang, "Matching pursuits with time-frequency dictionaries", IEEE Trans. Signal Processing, 1993 (read
+  through summaries): https://www.wikipedia.org/wiki/Matching_pursuit , https://arxiv.org/pdf/2202.12380
+- [GV99] M. Goodwin, M. Vetterli, matching pursuit with damped sinusoids (named in a search summary only; page not read)
+- [G98] Z. Goh, K.-C. Tan, B. T. G. Tan, "Postprocessing method for suppressing musical noise generated by spectral
+  subtraction" (search summary only): https://phyweb.physics.nus.edu.sg/~phytanb/postprocessing.pdf
+- [H17] musical noise as isolated spots (ICASSP 2017, search summary only):
+  https://personalpages.surrey.ac.uk/w.wang/papers/HamonERWP_ICASSP_2017.pdf
+- [A25] Afchar et al., "A Fourier Explanation of AI-music Artifacts", ISMIR 2025 (search summary only): https://arxiv.org/html/2506.19108v1
 - [M01] R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum statistics",
   IEEE Trans. Speech and Audio Processing 9(5), 2001 (abstract and summaries only).
   https://www.iks.rwth-aachen.de/publikationen/publications-detail//martin01c/

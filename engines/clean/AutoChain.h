@@ -3,7 +3,7 @@
 //
 // Fixed stage order:
 //   1. Stem bleed removal            (only when stems are supplied)
-//   2. Metallic shimmer & digital haze suppression
+//   2. Metallic shimmer & digital haze suppression (single sparkles are subtracted first; see Sparkle.h)
 //   3. Adaptive sibilance control    (4.5-12 kHz, consonant-aware)
 //   4. Dynamic resonance suppression, and removal of a fixed resonance that is on for the whole song
 //      (found from the whole song and undone with its exact inverse; see ResonanceFit.h)
@@ -17,7 +17,8 @@
 // or strength falls below 5% (then stages 2-4 are bypassed and the input passes through them unchanged).
 // The fixed-resonance inverse and the steady-tone cut of stage 4 are not part of that check: they are applied after
 // it, only to a resonance or a tone that passed every acceptance rule in ResonanceFit.h / SteadyTone.h, and each one
-// is listed in the report with its numbers.
+// is listed in the report with its numbers. Neither are the sparkles stage 2 subtracts before anything else: pure tones above
+// 4.5 kHz that passed every rule in Sparkle.h.
 #include "core/audio/AudioBuffer.h"
 #include "core/residual/CounterWave.h"
 
@@ -62,6 +63,11 @@ struct ChainSettings {
     bool hazeFloor = true;
     double hazeFloorMaxCutDb = 12.0;
     double hazeFloorRatio = 1.0;
+    // Repair list item 4, second half: metallic shimmer as single sparkles (Sparkle.h). Before the other parts of stage 2 each
+    // sparkle of a song that provably has them is fitted and subtracted, by min(1, stage strength x sparkleRatio) of its
+    // level. false = the 1.3.1 stage.
+    bool sparkles = true;
+    double sparkleRatio = 1.0;
     double resonanceThresholdDb = 8.0;   // how far a peak must stand above its neighbours to count as ringing
     bool staticResonance = true;         // stage 4 also looks for a fixed resonance that is on for the whole song and
                                          // removes it with its exact inverse (ResonanceFit.h); cut = strength x boost
@@ -133,6 +139,17 @@ struct RemovedSibilant {
 };
 
 struct HazeFloor;
+struct Sparkle;
+
+// Metallic shimmer stage 2 found as single sparkles and subtracted (Sparkle.h).
+struct RemovedSparkles {
+    std::size_t count = 0;    // subtracted (0: the song has no proven shimmer)
+    std::size_t sure = 0;     // how many of the ones found were beyond doubt (the proof)
+    double provenSec = 0.0;   // length of the stretches with a proof
+    double levelDb = -300.0;  // all of them together, re the song
+    double share = 0.0;       // how much of each was subtracted
+    std::shared_ptr<const std::vector<Sparkle>> sparkles; // for the safety checks; null when none
+};
 
 // A haze floor stage 2 found in the gaps of the song and turned down (HazeFloor.h).
 struct RemovedHaze {
@@ -158,6 +175,7 @@ struct ChainReport {
     std::vector<RemovedTone> steadyTones;           // stage 4, steady tones turned down (empty: none found)
     std::vector<RemovedSibilant> sibilants;         // stage 3, sibilants over the line turned down (empty: none)
     RemovedHaze haze;                               // stage 2, a haze floor found in the gaps
+    RemovedSparkles shimmer;                        // stage 2, sparkles subtracted
     std::vector<std::string> notes;
 };
 
