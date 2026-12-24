@@ -1,5 +1,8 @@
 #include "engines/clean/AutoChain.h"
 
+#include "engines/clean/ResonanceFit.h"
+#include "engines/clean/SteadyTone.h"
+
 #include "core/numerics/Stft.h"
 #include "engines/clean/CleanStages.h"
 #include "engines/declick/DeclickEngine.h"
@@ -182,8 +185,53 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
             }
         }
     }
+    // Stage 4, second part: a fixed resonance that is on for the whole song (ResonanceFit.h). Found on the input,
+    // undone on the result of the frame-by-frame stages with its exact inverse. The stage's own strength (before any
+    // back-off: the back-off belongs to the frame-by-frame gains) sets how much of the measured boost is removed.
+    AudioBuffer beforeStatic; // stages 2-4 without the fixed-resonance inverse and the steady-tone cut (ledger only)
+    if (s.staticResonance && s.enableStage[4] && base > 0.0) {
+        const double share = std::clamp(base * s.stageScale[2], 0.0, 1.0);
+        std::vector<StaticResonance> cuts;
+        if (share > 0.0)
+            for (const auto& f : findStaticResonances(in)) {
+                r.staticResonances.push_back({f.hz, f.q, f.peakDb, share * f.peakDb});
+                StaticResonance c = f;
+                c.peakDb = share * f.peakDb;
+                cuts.push_back(c);
+            }
+        if (!cuts.empty()) {
+            if (ledger) beforeStatic = tfOut;
+            removeStaticResonances(tfOut, cuts);
+            for (const auto& f : r.staticResonances) {
+                char b[200];
+                std::snprintf(b, sizeof b, "Fixed resonance at %.0f Hz (%.0f Hz wide, +%.1f dB, there for the whole song): turned down %.1f dB with its exact inverse.",
+                              f.hz, f.q > 0.0 ? f.hz / f.q : 0.0, f.foundDb, f.cutDb);
+                r.notes.push_back(b);
+            }
+        }
+    }
+    // Stage 4, third part: a steady whistle-like tone (SteadyTone.h). Found on the input, turned down on the result
+    // so far, by the stage's own strength times its height above the spectrum around it.
+    // Not on a stem: in a single stem a long, pure, loud line is far more likely to be the instrument itself.
+    if (s.steadyTone && !stemsLoaded && s.enableStage[4] && base > 0.0) {
+        const double share = std::clamp(base * s.stageScale[2], 0.0, 1.0);
+        const auto tones = share > 0.0 ? findSteadyTones(in) : std::vector<SteadyTone>{};
+        if (!tones.empty()) {
+            if (ledger && beforeStatic.frames() == 0) beforeStatic = tfOut;
+            removeSteadyTones(tfOut, tones, share);
+            for (const auto& t : tones) {
+                r.steadyTones.push_back({t.hz, t.loHz, t.hiHz, t.startSec, t.endSec, t.excessDb, share * t.excessDb});
+                char b[220];
+                std::snprintf(b, sizeof b, "Steady tone at %.0f Hz from %.1f s to %.1f s (%.0f dB above the sound around it): turned down %.0f dB.",
+                              t.hz, t.startSec, t.endSec, t.excessDb, share * t.excessDb);
+                r.notes.push_back(b);
+            }
+        }
+    }
+    const bool staticApplied = !r.staticResonances.empty() || !r.steadyTones.empty();
+    const double staticShare = staticApplied ? std::clamp(base * s.stageScale[2], 0.0, 1.0) : 0.0;
     if (!ledger) keptCache.reset(); // free the spectrograms before stage 5, as before the ledger existed
-    r.usedStrength = tfBypassed ? 0.0 : std::max({str[0], str[1], str[2]});
+    r.usedStrength = std::max(tfBypassed ? 0.0 : std::max({str[0], str[1], str[2]}), staticShare);
     for (int k = 0; k < 3; ++k) r.stageStrength[k] = tfBypassed ? 0.0 : str[k];
     for (int k = 2; k <= 4; ++k) {
         StageReport sr{k, kStageNames[k], "", {}};
@@ -194,6 +242,27 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
             sr.status = "applied";
             sr.numbers = {{"strength", str[k - 2]}, {"mean_cut_db", st[k - 2].meanCutDb}, {"max_cut_db", st[k - 2].maxCutDb},
                           {"active_frame_fraction", st[k - 2].activeFraction}};
+        }
+        if (k == 4 && staticApplied) {
+            // these ran whatever happened to the frame-by-frame gains: say so, with their numbers
+            sr.status = sr.status == "applied" ? "applied" : "applied (fixed resonance / steady tone only; frame-by-frame part " + sr.status + ")";
+            sr.numbers.push_back({"fixed_resonances_removed", static_cast<double>(r.staticResonances.size())});
+            sr.numbers.push_back({"steady_tones_removed", static_cast<double>(r.steadyTones.size())});
+            for (std::size_t i = 0; i < r.steadyTones.size(); ++i) {
+                const std::string n = "steady_tone_" + std::to_string(i + 1);
+                sr.numbers.push_back({n + "_hz", r.steadyTones[i].hz});
+                sr.numbers.push_back({n + "_start_s", r.steadyTones[i].startSec});
+                sr.numbers.push_back({n + "_end_s", r.steadyTones[i].endSec});
+                sr.numbers.push_back({n + "_found_db", r.steadyTones[i].foundDb});
+                sr.numbers.push_back({n + "_cut_db", r.steadyTones[i].cutDb});
+            }
+            for (std::size_t i = 0; i < r.staticResonances.size(); ++i) {
+                const std::string n = "fixed_resonance_" + std::to_string(i + 1);
+                sr.numbers.push_back({n + "_hz", r.staticResonances[i].hz});
+                sr.numbers.push_back({n + "_q", r.staticResonances[i].q});
+                sr.numbers.push_back({n + "_found_db", r.staticResonances[i].foundDb});
+                sr.numbers.push_back({n + "_cut_db", r.staticResonances[i].cutDb});
+            }
         }
         r.stages.push_back(sr);
     }
@@ -208,12 +277,22 @@ ChainReport runStages2to5(const AudioBuffer& in, const ChainSettings& s, AudioBu
         AudioBuffer prev = in;
         Field cum(1, 1, 1.0);
         if (keptCache) cum = Field(keptCache->mag.frames, keptCache->mag.bins, 1.0);
+        const AudioBuffer& gainsOut = staticApplied ? beforeStatic : tfOut; // where the frame-by-frame stages end
         for (int k = 0; k < 3; ++k) {
             const bool applied = !tfBypassed && s.enableStage[k + 2] && str[k] > 0.0;
+            const bool withStatic = k == 2 && staticApplied; // the fixed-resonance inverse and the steady-tone cut are booked under stage 4
             std::vector<std::pair<std::string, double>> params{{"strength", tfBypassed ? 0.0 : str[k]}};
-            if (!applied) { ledgerAdd(ledger, r, k, residual::Provenance::Deterministic, params, prev, prev); continue; }
-            for (std::size_t i = 0; i < cum.v.size(); ++i) cum.v[i] *= finalEach[k].v[i];
-            AudioBuffer next = k == lastApplied ? tfOut : applyGains(*keptCache, in, cum);
+            if (withStatic) {
+                params.push_back({"fixed_resonances_removed", static_cast<double>(r.staticResonances.size())});
+                params.push_back({"steady_tones_removed", static_cast<double>(r.steadyTones.size())});
+            }
+            if (!applied && !withStatic) { ledgerAdd(ledger, r, k, residual::Provenance::Deterministic, params, prev, prev); continue; }
+            AudioBuffer next = prev;
+            if (applied) {
+                for (std::size_t i = 0; i < cum.v.size(); ++i) cum.v[i] *= finalEach[k].v[i];
+                next = k == lastApplied ? gainsOut : applyGains(*keptCache, in, cum);
+            }
+            if (withStatic) next = tfOut; // = the fixed-resonance inverse and the steady-tone cut applied to gainsOut
             ledgerAdd(ledger, r, k, residual::Provenance::Deterministic, params, prev, next);
             prev = std::move(next);
         }

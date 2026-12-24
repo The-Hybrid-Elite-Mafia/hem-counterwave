@@ -219,9 +219,30 @@ struct SlotRun {
 std::expected<SlotRun, std::string> detectSlot(const std::string& id, const AudioBuffer& y, const Settings& s, std::size_t hop) {
     SlotRun r;
     if (id == "spectral") {
-        clean::runCleanupStages(y, spectralSettings(s.deepSpectral), r.candidate, false);
+        const auto chain = clean::runCleanupStages(y, spectralSettings(s.deepSpectral), r.candidate, false);
         r.haveCandidate = true;
         r.detection = spectralDetect(y, r.candidate, hop);
+        // Fixed resonances the chain's stage 4 found and undid (engines/clean/ResonanceFit.h): reported with their
+        // numbers, and the guards credit the change inside them (footprintFor).
+        r.detection.diagnostics["fixed_resonances"] = static_cast<double>(chain.staticResonances.size());
+        for (std::size_t i = 0; i < chain.staticResonances.size(); ++i) {
+            const std::string n = "fixed_resonance_" + std::to_string(i + 1);
+            r.detection.diagnostics[n + "_hz"] = chain.staticResonances[i].hz;
+            r.detection.diagnostics[n + "_q"] = chain.staticResonances[i].q;
+            r.detection.diagnostics[n + "_found_db"] = chain.staticResonances[i].foundDb;
+            r.detection.diagnostics[n + "_cut_db"] = chain.staticResonances[i].cutDb;
+        }
+        r.detection.diagnostics["steady_tones"] = static_cast<double>(chain.steadyTones.size());
+        for (std::size_t i = 0; i < chain.steadyTones.size(); ++i) {
+            const std::string n = "steady_tone_" + std::to_string(i + 1);
+            r.detection.diagnostics[n + "_hz"] = chain.steadyTones[i].hz;
+            r.detection.diagnostics[n + "_lo_hz"] = chain.steadyTones[i].loHz;
+            r.detection.diagnostics[n + "_hi_hz"] = chain.steadyTones[i].hiHz;
+            r.detection.diagnostics[n + "_start_s"] = chain.steadyTones[i].startSec;
+            r.detection.diagnostics[n + "_end_s"] = chain.steadyTones[i].endSec;
+            r.detection.diagnostics[n + "_found_db"] = chain.steadyTones[i].foundDb;
+            r.detection.diagnostics[n + "_cut_db"] = chain.steadyTones[i].cutDb;
+        }
         r.approved = r.detection;
         return r;
     }
@@ -302,6 +323,9 @@ std::vector<float> frameMax(const std::vector<double>& w, std::size_t frames, st
 // cover at most 50% of the song (each a padded impulse event), at most 64 hum lines of 4 Hz, and a denoiser is
 // credited only the steady part of its change (removed music follows the notes and is judged). The full change's DNA
 // ratio is reported on the stage line.
+constexpr double kResonanceCreditDb = 3.0; // a fixed resonance is credited where it lifted the song by this much
+constexpr double kToneCreditHz = 40.0;     // a steady tone is credited this far either side of the pitches it took
+
 struct Footprint {
     bool whole = false;
     std::vector<std::pair<std::size_t, std::size_t>> spans; // [start, end), every channel
@@ -324,6 +348,34 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
         for (const auto& e : approved.events)
             if (e.peakScore > 0.0) f.bandsHz.push_back({e.peakScore - 2.0, e.peakScore + 2.0});
         if (f.bandsHz.size() > 64) f.bandsHz.clear(); // lines, not a spectrum: at most 64 x 4 Hz can be credited
+        return f;
+    }
+    if (id == "spectral") {
+        // A fixed resonance that was fitted and undone with its exact inverse (ResonanceFit.h): the change inside the
+        // band where the fitted resonance lifted the song by kResonanceCreditDb or more is the repair. Outside that
+        // band, and everything else the spectral stages did, is judged by the guards as before. At most 3 bands.
+        const auto get = [&](const std::string& k) {
+            const auto it = approved.diagnostics.find(k);
+            return it == approved.diagnostics.end() ? 0.0 : it->second;
+        };
+        const int n = std::min(3, static_cast<int>(get("fixed_resonances")));
+        for (int i = 1; i <= n; ++i) {
+            const std::string k = "fixed_resonance_" + std::to_string(i);
+            const double hz = get(k + "_hz"), q = get(k + "_q"), db = get(k + "_found_db");
+            if (!(hz > 0.0 && q > 0.0 && db > kResonanceCreditDb)) continue;
+            // boost(x) = (G + x^2) / (1 + x^2), x = 2 (f - hz) / width; boost >= T  <=>  x^2 <= (G - T) / (T - 1)
+            const double G = std::pow(10.0, db / 10.0), T = std::pow(10.0, kResonanceCreditDb / 10.0);
+            const double half = 0.5 * (hz / q) * std::sqrt((G - T) / (T - 1.0));
+            f.bandsHz.push_back({std::max(0.0, hz - half), hz + half});
+        }
+        // A steady tone that was followed for 3 seconds or more and turned down (SteadyTone.h): the change inside
+        // the thin band the line lived in (its lowest to its highest pitch, +-kToneCreditHz) is the repair. At most 4.
+        const int tn = std::min(4, static_cast<int>(get("steady_tones")));
+        for (int i = 1; i <= tn; ++i) {
+            const std::string k = "steady_tone_" + std::to_string(i);
+            const double lo = get(k + "_lo_hz"), hi = get(k + "_hi_hz");
+            if (lo > 0.0 && hi >= lo && hi - lo < 0.02 * hi) f.bandsHz.push_back({lo - kToneCreditHz, hi + kToneCreditHz});
+        }
         return f;
     }
     if (id == "denoise") {
@@ -355,6 +407,32 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
     for (const auto& r : f.spans) total += r.second - r.first;
     if (static_cast<double>(total) > 0.5 * static_cast<double>(N)) f.spans.clear(); // too much of the song to credit
     return f;
+}
+
+// Plain words for the stage line: which fixed resonances and steady tones the spectral stages found and turned down.
+// 'kept' is the back-off the guards applied to the whole stage (1 = none).
+std::string fixedResonanceSummary(const DetectionResult& approved, double kept) {
+    const auto get = [&](const std::string& k) {
+        const auto it = approved.diagnostics.find(k);
+        return it == approved.diagnostics.end() ? 0.0 : it->second;
+    };
+    std::string out;
+    char b[200];
+    const int n = std::min(3, static_cast<int>(get("fixed_resonances")));
+    for (int i = 1; i <= n; ++i) {
+        const std::string k = "fixed_resonance_" + std::to_string(i);
+        std::snprintf(b, sizeof b, "; fixed resonance at %.0f Hz (+%.1f dB, there for the whole song) turned down %.1f dB", get(k + "_hz"),
+                      get(k + "_found_db"), kept * get(k + "_cut_db"));
+        out += b;
+    }
+    const int tn = std::min(4, static_cast<int>(get("steady_tones")));
+    for (int i = 1; i <= tn; ++i) {
+        const std::string k = "steady_tone_" + std::to_string(i);
+        std::snprintf(b, sizeof b, "; steady tone at %.0f Hz from %.1f s to %.1f s turned down %.0f dB", get(k + "_hz"), get(k + "_start_s"),
+                      get(k + "_end_s"), kept * get(k + "_cut_db"));
+        out += b;
+    }
+    return out;
 }
 
 // The part of (after - before) that lies inside the footprint.
@@ -932,6 +1010,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
                           100.0 * st.footprintShare, fullRatio);
             st.status += b;
         }
+        if (a.id == "spectral") st.status += fixedResonanceSummary(run->approved, st.weightScale);
         std::vector<std::pair<std::string, double>> params{{"events", static_cast<double>(st.eventsAtRun)}, {"strength", s.strength},
                                                            {"back_off", st.weightScale}, {"protected_regions_restored", st.masked ? 1.0 : 0.0}};
         auto added = R.ledger->addStage(a.id, a.name, run->detection.engineId.empty() ? a.id : run->detection.engineId, "continuum-1.0",

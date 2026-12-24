@@ -5,7 +5,9 @@
 //   1. Stem bleed removal            (only when stems are supplied)
 //   2. Metallic shimmer & digital haze suppression
 //   3. Adaptive sibilance control    (4.5-12 kHz, consonant-aware)
-//   4. Dynamic resonance suppression
+//   4. Dynamic resonance suppression, and removal of a fixed resonance that is on for the whole song
+//      (found from the whole song and undone with its exact inverse; see ResonanceFit.h)
+//      and of a steady whistle-like tone (followed over seconds; see SteadyTone.h)
 //   5. Conservative declick / declip (high threshold, transient + hi-hat protection, file-edge gate)
 //   Mastering: always bypassed by default (no mastering module is built yet).
 //
@@ -13,6 +15,9 @@
 // (150-2000 Hz energy above the limit) or drum transients (energy in percussive bins above the limit),
 // the shared strength is multiplied by 0.7 and the stages are recomputed, until the difference passes
 // or strength falls below 5% (then stages 2-4 are bypassed and the input passes through them unchanged).
+// The fixed-resonance inverse and the steady-tone cut of stage 4 are not part of that check: they are applied after
+// it, only to a resonance or a tone that passed every acceptance rule in ResonanceFit.h / SteadyTone.h, and each one
+// is listed in the report with its numbers.
 #include "core/audio/AudioBuffer.h"
 #include "core/residual/CounterWave.h"
 
@@ -37,6 +42,11 @@ struct ChainSettings {
     double sibilancePhraseLimitDb = 2.4; // v1.1.1: largest loss of any 4-16.5 kHz band in a 4 s phrase (0 = off)
     double sibilanceBurstCreditDb = 0.0; // v1.1.1: extra loss allowed when the band really is full of sibilant bursts
     double resonanceThresholdDb = 8.0;   // how far a peak must stand above its neighbours to count as ringing
+    bool staticResonance = true;         // stage 4 also looks for a fixed resonance that is on for the whole song and
+                                         // removes it with its exact inverse (ResonanceFit.h); cut = strength x boost
+    bool steadyTone = true;              // stage 4 also follows steady whistle-like lines over seconds and brings them
+                                         // down toward the spectrum around them (SteadyTone.h); cut = strength x height.
+                                         // Full songs only: never applied to a stem of a stem session.
     double declickK = 12.0;              // repair only clicks whose detector peak reaches this (robust-sigma multiples);
                                          // detection and roll protection always run at the analysis default 8
     bool enableStage[6] = {false, true, true, true, true, true}; // index 1..5
@@ -79,6 +89,21 @@ struct StageReport {
     std::vector<std::pair<std::string, double>> numbers;
 };
 
+// A fixed resonance stage 4 found and removed (ResonanceFit.h).
+struct RemovedResonance {
+    double hz = 0.0, q = 0.0;
+    double foundDb = 0.0; // the boost that was measured
+    double cutDb = 0.0;   // how much of it was taken out (stage strength x foundDb)
+};
+
+// A steady tone (whistle) stage 4 found and turned down (SteadyTone.h).
+struct RemovedTone {
+    double hz = 0.0, loHz = 0.0, hiHz = 0.0;
+    double startSec = 0.0, endSec = 0.0;
+    double foundDb = 0.0; // how far the line stood above the spectrum around it
+    double cutDb = 0.0;   // how much of that was taken out (stage strength x foundDb)
+};
+
 struct ChainReport {
     std::string preset;
     double requestedStrength = 0.0;
@@ -89,6 +114,8 @@ struct ChainReport {
     std::vector<StageReport> stages;
     bool masteringBypassed = true;
     double outputPeakDbfs = -400.0;
+    std::vector<RemovedResonance> staticResonances; // stage 4, fixed resonances removed (empty: none found)
+    std::vector<RemovedTone> steadyTones;           // stage 4, steady tones turned down (empty: none found)
     std::vector<std::string> notes;
 };
 
