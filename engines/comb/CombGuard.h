@@ -5,16 +5,17 @@
 // mis-aligned room mic, a phase-shifting codec stage) cause it.
 //
 // 1. Real cepstrum of every frame (N = 4096 at 48 kHz, hop N/4): c = IFFT(ln |X|). A comb 1 + a z^-D adds a/2 at
-//    quefrency D in EVERY frame; notes move their pitch peaks around, so the mean over the loud frames (energy above
-//    the 30th percentile) keeps only what is fixed.
-// 2. The smooth part of the mean cepstrum (spectral envelope) is removed with a 31-sample running median over
+//    quefrency D in EVERY frame; notes move their pitch peaks around, so the median over the loud frames (energy
+//    above the 30th percentile) keeps only what is fixed. (v1.4: median, was mean. The mean read a comb 17-19% low on
+//    a full mix, because frames of a few sparse partials show the ripple only at those partials.)
+// 2. The smooth part of that cepstrum (spectral envelope) is removed with a 31-sample running median over
 //    0.05 .. 14 ms. Strength a = 2 x the excess at the peak (sign kept), delay refined by a parabola through the peak.
 //    z = |excess| / (1.4826 x MAD of the excess over the search range).
 // 3. Persistence: share of loud frames whose own excess at D (+-1 sample) is above 3 x that frame's MAD.
 // 4. Rahmonic test: log(1 + a z^-D) = a z^-D - (a^2/2) z^-2D + ..., so a real comb shows -a/2 times its peak at
 //    2D. A held note whose period is D (e.g. a 110 Hz bass note at 9.07 ms, a plucked string at 6.8 ms) shows a
 //    POSITIVE second peak (+0.27 .. +0.47 x) instead. Rule: |ratio + a/2| <= 0.2.
-// 5. Decision ("comb-filter", offered): |a| >= 0.12, z >= 20, persistence >= 0.6, rahmonic test passed. Calibration (Python prototype and
+// 5. Decision ("comb-filter", offered): |a| >= 0.12, z >= 15 (20 before v1.3.1), persistence >= 0.6, rahmonic test passed. Calibration (Python prototype and
 //    tests/integration/test_comb_guard.cpp): planted combs 0.7 - 8 ms with |a| 0.15 - 0.5 are found within 1 sample
 //    and 0.03 in a, persistence 85 - 100 %; Dead Silence, Different Devils, Fingertips (mix and vocal stem) and
 //    "We have just begun" peak at |a| <= 0.07 and are not offered. Below 0.7 ms the spectral envelope leaks into

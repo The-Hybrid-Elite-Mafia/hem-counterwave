@@ -95,10 +95,20 @@ CombEstimate estimateComb(const std::vector<double>& x, double sr, const CombCon
         if (energy[f] > eGate && energy[f] > 0.0) active.push_back(f);
     if (active.size() < 8) return est;
 
+    // v1.4 (repairs, item 13): the MEDIAN over the loud frames, not the mean. A comb shows its full a/2 only in
+    // frames whose spectrum is dense (drums, noise, chords); in a frame of a few sparse partials the ripple is only
+    // sampled at those partials and reads low, and a pitched note adds a large value of its own at its period. The
+    // mean is dragged by both. Measured on the QA mix (3 seeds): a 0.15 / 0.3 / 0.6 comb read 0.12-0.13 / 0.25 /
+    // 0.49 with the mean (z 13-14 for the light one, under the limit of 15) and 0.13-0.14 / 0.28-0.29 / 0.59-0.60
+    // with the median (z 16.6-17.7). No decision limit was changed.
     std::vector<double> mean(width, 0.0);
-    for (std::size_t f : active)
-        for (std::size_t i = 0; i < width; ++i) mean[i] += ceps[f * width + i];
-    for (auto& v : mean) v /= static_cast<double>(active.size());
+    {
+        std::vector<double> col(active.size());
+        for (std::size_t i = 0; i < width; ++i) {
+            for (std::size_t a = 0; a < active.size(); ++a) col[a] = ceps[active[a] * width + i];
+            mean[i] = median(col);
+        }
+    }
     const auto base = runningMedian(mean, kMedianWidth);
     std::vector<double> excess(width);
     for (std::size_t i = 0; i < width; ++i) excess[i] = mean[i] - base[i];
@@ -193,7 +203,7 @@ EngineCapabilities CombEngine::capabilities() const {
     c.id = "cw.comb";
     c.name = "CounterWave Comb Guard";
     c.version = "0.1.0";
-    c.algorithm = "Mean real cepstrum of loud frames, running-median envelope removal, persistence test; exact inverse "
+    c.algorithm = "Median real cepstrum of loud frames, running-median envelope removal, persistence test; exact inverse "
                   "(feedback) comb filter with fractional delay";
     c.modifiesAudio = true;
     c.realtimeCapable = false;
