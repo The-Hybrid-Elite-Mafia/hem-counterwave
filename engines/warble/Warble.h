@@ -15,6 +15,11 @@
 // independent jitter does not. Per 1 s segment, the score is the median over pairs of rms(d) / sqrt(2) in cents.
 // A segment is "warble" when at least 3 pairs are measured there and the score passes the threshold.
 //
+// Notes that are held for 0.4 s or more and warble on their own are found and repaired by the harmonic lock
+// (HarmonicLock.h): its events carry the note's pitch line and only the phase of that note's harmonics is turned. The
+// repair of a note is kept only when the note, measured again, wobbles by a third less. Everything below is for the rest:
+// segments outside those notes.
+//
 // Repair (only inside approved warble segments): phase-vocoder resynthesis on the same STFT, with each bin's
 // magnitude and instantaneous frequency smoothed over +-8 frames (about 43 ms; vibrato at 5 Hz passes almost
 // untouched) and identity phase locking around the peaks. Onset frames are not smoothed. Segments are crossfaded in

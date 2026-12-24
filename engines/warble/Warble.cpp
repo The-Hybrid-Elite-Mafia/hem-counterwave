@@ -2,6 +2,7 @@
 
 #include "core/numerics/Stft.h"
 #include "core/numerics/StreamingStft.h"
+#include "engines/warble/HarmonicLock.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,7 @@ namespace cw::warble {
 
 namespace {
 constexpr double kTwoPi = 2.0 * std::numbers::pi;
+constexpr double kProvenShare = 0.67; // a locked note must wobble by a third less when it is measured again
 
 double princarg(double p) { return p - kTwoPi * std::round(p / kTwoPi); }
 
@@ -370,8 +372,9 @@ EngineCapabilities WarbleEngine::capabilities() const {
     c.id = "cw.warble";
     c.name = "CounterWave Harmonic Integrity";
     c.version = "0.1.0";
-    c.algorithm = "Partial tracking with phase-vocoder frequencies; independent jitter between harmonics of one note "
-                  "(vibrato cancels); phase-vocoder magnitude/frequency smoothing with identity phase locking";
+    c.algorithm = "Held notes: pitch line by harmonic summation, every harmonic turned to 0 Hz along it, its own wobble taken out "
+                  "(harmonic lock). Elsewhere: independent jitter between tracked harmonics of one note (vibrato cancels), "
+                  "phase-vocoder magnitude/frequency smoothing with identity phase locking";
     c.modifiesAudio = true;
     c.realtimeCapable = false;
     c.generative = false;
@@ -400,13 +403,57 @@ WarbleConfig WarbleEngine::config() const {
     return c;
 }
 
+namespace {
+// (L + R) / 2 of a stereo song when it is louder than (L - R) / 2; empty otherwise.
+std::vector<double> middleOf(const AudioBuffer& x) {
+    if (x.channels() != 2) return {};
+    std::vector<double> m(x.frames());
+    double em = 0.0, es = 0.0;
+    for (std::size_t i = 0; i < m.size(); ++i) {
+        const double l = x.channel(0)[i], r = x.channel(1)[i];
+        m[i] = 0.5 * (l + r);
+        em += m[i] * m[i];
+        es += 0.25 * (l - r) * (l - r);
+    }
+    if (!(em > es)) m.clear();
+    return m;
+}
+bool sameNote(const DetectedEvent& a, const DetectedEvent& b) { return a.start == b.start && a.length == b.length && a.pitchHz == b.pitchHz; }
+} // namespace
+
 DetectionResult WarbleEngine::detect(const AudioBuffer& inRaw) const {
     const FiniteInput finite(inRaw);
     const AudioBuffer& in = finite.get();
     DetectionResult r;
     r.engineId = "cw.warble";
     const auto cfg = config();
+    LockConfig lock;
+    lock.thresholdCents = cfg.thresholdCents;
+    // A stereo song whose sides are quieter than its middle: its notes are looked for once, in the middle, and count for
+    // both channels (process() then turns them together). Otherwise every channel is looked at on its own.
+    std::vector<LockedNote> shared;
+    const auto mid = middleOf(in);
+    if (!mid.empty()) shared = findNotes(mid, in.sampleRate(), lock);
     for (int c = 0; c < in.channels(); ++c) {
+        // Warbled notes first; the segments then cover what lies outside them.
+        std::vector<std::pair<std::size_t, std::size_t>> locked;
+        double worst = 0.0;
+        for (auto& n : mid.empty() ? findNotes(in.channel(c), in.sampleRate(), lock) : shared) {
+            if (!isWarbled(n, lock)) continue;
+            DetectedEvent ev;
+            ev.channel = c;
+            ev.start = n.start;
+            ev.length = n.length;
+            ev.kind = "warble";
+            ev.peakScore = n.wobbleCents;
+            ev.confidence = std::clamp(0.5 + (n.wobbleCents - lock.thresholdCents) / (2.0 * lock.thresholdCents), 0.0, 1.0);
+            ev.pitchHz = n.f0;
+            worst = std::max(worst, n.wobbleCents);
+            locked.emplace_back(ev.start, ev.start + ev.length);
+            r.events.push_back(std::move(ev));
+        }
+        r.diagnostics["warbled_notes_ch" + std::to_string(c)] = static_cast<double>(locked.size());
+        r.diagnostics["worst_note_wobble_cents_ch" + std::to_string(c)] = worst;
         const auto a = analyzeWarble(in.channel(c), in.sampleRate(), cfg);
         const std::string ch = std::to_string(c);
         r.diagnostics["partial_tracks_ch" + ch] = static_cast<double>(a.tracks);
@@ -415,20 +462,33 @@ DetectionResult WarbleEngine::detect(const AudioBuffer& inRaw) const {
         std::size_t flagged = 0;
         for (const auto& s : a.segments) {
             if (s.pairs < cfg.minPairs || s.scoreCents < cfg.thresholdCents) continue;
-            // merge with the previous event when contiguous
-            if (!r.events.empty() && r.events.back().channel == c && r.events.back().start + r.events.back().length == s.start) {
-                r.events.back().length += s.length;
-                r.events.back().peakScore = std::max(r.events.back().peakScore, s.scoreCents);
-            } else {
+            // what the warbled notes leave of the segment (notes are in time order and never overlap)
+            std::size_t at = s.start;
+            const std::size_t end = s.start + s.length;
+            const auto keep = [&](std::size_t from, std::size_t to) {
+                const bool whole = from == s.start && to == end;
+                if (to <= from || (!whole && static_cast<double>(to - from) < cfg.minTrackSec * in.sampleRate())) return;
+                // merge with the previous event when contiguous
+                if (!r.events.empty() && r.events.back().pitchHz.empty() && r.events.back().channel == c && r.events.back().start + r.events.back().length == from) {
+                    r.events.back().length += to - from;
+                    r.events.back().peakScore = std::max(r.events.back().peakScore, s.scoreCents);
+                    return;
+                }
                 DetectedEvent ev;
                 ev.channel = c;
-                ev.start = s.start;
-                ev.length = s.length;
+                ev.start = from;
+                ev.length = to - from;
                 ev.kind = "warble";
                 ev.peakScore = s.scoreCents;
                 ev.confidence = std::clamp(0.5 + (s.scoreCents - cfg.thresholdCents) / (2.0 * cfg.thresholdCents), 0.0, 1.0);
                 r.events.push_back(ev);
+            };
+            for (const auto& [from, to] : locked) {
+                if (to <= at || from >= end) continue;
+                keep(at, from);
+                at = std::max(at, to);
             }
+            keep(at, end);
             ++flagged;
         }
         r.diagnostics["warble_seconds_ch" + ch] = static_cast<double>(flagged) * cfg.segmentSec;
@@ -445,7 +505,56 @@ std::expected<ProcessReport, std::string> WarbleEngine::process(const AudioBuffe
     const double w = params_.at("strength") / 100.0;
     if (bypassed_ || w == 0.0) { rep.notes.push_back("bypassed: output is bit-identical to input"); return rep; }
     const auto cfg = config();
+    LockConfig lock;
+    lock.thresholdCents = cfg.thresholdCents;
+    std::size_t notes = 0, unproven = 0;
+    std::vector<unsigned char> done(approved.events.size(), 0);
+    for (std::size_t k = 0; k < approved.events.size(); ++k) { // warbled notes: every change is made from the input
+        const auto& e = approved.events[k];
+        if (done[k] || e.kind != "warble" || e.pitchHz.empty() || e.channel < 0 || e.channel >= in.channels()) continue;
+        std::vector<int> channels{e.channel};
+        for (std::size_t j = k + 1; j < approved.events.size(); ++j) {
+            const auto& o = approved.events[j];
+            if (o.kind != "warble" || o.channel < 0 || o.channel >= in.channels() || !sameNote(e, o)) continue;
+            if (std::find(channels.begin(), channels.end(), o.channel) != channels.end()) continue;
+            channels.push_back(o.channel);
+            done[j] = 1;
+        }
+        LockedNote n;
+        n.start = e.start;
+        n.length = e.length;
+        n.f0 = e.pitchHz;
+        n.wobbleCents = e.peakScore;
+        if (n.start + n.length > in.frames()) { rep.eventsSkipped += channels.size(); continue; }
+        std::vector<const std::vector<double>*> x;
+        for (int c : channels) x.push_back(&in.channel(c));
+        const auto full = lockChannels(x, in.sampleRate(), n, lock);
+        // proof: the note is measured again after the repair, where it was found
+        std::vector<double> was(in.frames(), 0.0);
+        for (const auto* c : x)
+            for (std::size_t i = 0; i < was.size(); ++i) was[i] += (*c)[i] / static_cast<double>(x.size());
+        auto now = was;
+        for (const auto& c : full)
+            for (std::size_t i = 0; i < c.size(); ++i) now[n.start + i] += c[i] / static_cast<double>(x.size());
+        const auto a = measured(was, in.sampleRate(), n, lock), b = measured(now, in.sampleRate(), n, lock);
+        if (b.harmonicsMeasured < lock.minHarmonics || b.wobbleCents > kProvenShare * a.wobbleCents) {
+            unproven += channels.size();
+            rep.eventsSkipped += channels.size();
+            continue;
+        }
+        const auto change = w < 1.0 ? lockChannels(x, in.sampleRate(), n, lock, w) : full;
+        for (std::size_t c = 0; c < channels.size(); ++c) {
+            auto& o = out.channel(channels[c]);
+            for (std::size_t i = 0; i < n.length; ++i) {
+                const double v = (*x[c])[n.start + i] + change[c][i];
+                if (v != o[n.start + i]) { o[n.start + i] = v; ++rep.samplesModified; }
+            }
+        }
+        notes += channels.size();
+        rep.eventsRepaired += channels.size();
+    }
     for (const auto& e : approved.events) {
+        if (!e.pitchHz.empty() && e.kind == "warble" && e.channel >= 0 && e.channel < in.channels()) continue; // done above
         if (e.kind != "warble" || e.channel < 0 || e.channel >= in.channels()) { ++rep.eventsSkipped; continue; }
         auto& o = out.channel(e.channel);
         const auto y = smoothRegion(o, in.sampleRate(), e.start, e.length, w, cfg);
@@ -453,8 +562,10 @@ std::expected<ProcessReport, std::string> WarbleEngine::process(const AudioBuffe
             if (y[i] != o[i]) { o[i] = y[i]; ++rep.samplesModified; }
         ++rep.eventsRepaired;
     }
-    char buf[128];
-    std::snprintf(buf, sizeof buf, "%llu warble segments smoothed", static_cast<unsigned long long>(rep.eventsRepaired));
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "%llu warble segments smoothed", static_cast<unsigned long long>(rep.eventsRepaired - notes));
+    rep.notes.emplace_back(buf);
+    std::snprintf(buf, sizeof buf, "%zu warbled notes: harmonics locked to the note's own pitch; %zu left alone (measured again, they were no better)", notes, unproven);
     rep.notes.emplace_back(buf);
     return rep;
 }

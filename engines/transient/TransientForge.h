@@ -18,11 +18,12 @@
 //    swells, the hit jumps); a hit starts at the earliest front of the same hit in any band (within 30 ms).
 // 4. Smeared: the slow part (rise start to 0.5 ms before the hit start) lasts at least min_smear_ms (default 5 ms;
 //    +5 ms in 200 Hz-2 kHz, +10 ms below 200 Hz, where one cycle alone takes that long), really swells (each third
-//    louder than the one before, the last at least 3 dB above the first) and holds at least -20 dB of the hit's energy
+//    louder than the one before, the last at least 3 dB above the first) and holds at least -23 dB of the hit's energy
 //    (peak to 50 ms after). One more rule keeps it off sounds that are not smeared hits: smear is a property of
 //    the song (the codec or the generator did it to every hit), not of one hit. In a band at least half of the
 //    onsets must read smeared, at least six of them, and they must be smeared alike (the middle 80% of their
-//    pre-energies re the hit within 6 dB). If only a few do, or they are all different, they are taken for what
+//    pre-energies re the hit within 8 dB), and they must stand out in time (the jump out of the swell plus the fall 30 ms later is
+//    7 dB or more in the middle: a sung S is not a hit). If only a few do, or they are all different, they are taken for what
 //    was played (a flam, a ghost note, sung consonants that swell in) and nothing in that band is touched.
 // 5. Repair: inside the slow part only, the band is turned down to its background level there:
 //    gain^2 = background / envelope, floor = -reduction_db, raised to the strength. The hit itself and everything after

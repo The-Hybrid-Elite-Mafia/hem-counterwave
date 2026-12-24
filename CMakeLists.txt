@@ -102,6 +102,7 @@ add_library(cw_core STATIC
   engines/declip/Declip.cpp
   engines/stereo/StereoPhase.cpp
   engines/hum/HumNull.cpp
+  engines/warble/HarmonicLock.cpp
   engines/warble/Warble.cpp
   engines/stems/StemSession.cpp
   engines/neural/AiRebuild.cpp
@@ -298,6 +299,7 @@ add_executable(counterwave_tests
   tests/integration/test_fixed_leak.cpp
   tests/integration/test_noise_fizz_air.cpp
   tests/integration/test_declip_stereo.cpp
+  tests/integration/test_harmonic_lock.cpp
   tests/integration/test_hum_warble.cpp
   tests/integration/test_stems.cpp
   tests/integration/test_ai_rebuild.cpp

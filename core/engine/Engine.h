@@ -47,6 +47,7 @@ struct DetectedEvent {
     double peakScore = 0.0;  // detector statistic at its peak (engine-specific, documented)
     std::string kind;        // "click" (repairable); "zc-tick" (report-only by default), "long-transient", "protected-transient" (left alone)
     std::string genomeId;    // HEM Artifact Genome fingerprint id when the event matches one (e.g. "HEM-AG-0001")
+    std::vector<double> pitchHz = {}; // cw.warble: the pitch line of the note the event is about; empty for all others
 };
 
 // Event kinds repaired by default. Everything else is reported only. "zc-tick" (Artifact Genome HEM-AG-0001) is

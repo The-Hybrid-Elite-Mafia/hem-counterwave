@@ -77,8 +77,9 @@ const SlotInfo kInfo[] = {
     {"spectral", "Haze, sibilance and resonance cleanup", Scale::Local, residual::Provenance::Deterministic, false, 2000, 0, 0.05, 0.05,
      "digital haze, harsh sibilance and ringing resonances are turned down where they occur", "vocal body and drum hits (checked)",
      "nothing"},
-    {"warble", "Warble smoothing (Harmonic Integrity)", Scale::Local, residual::Provenance::Statistical, false, 100, 5000, 0.05, 0.05,
-     "held notes with independently jittering harmonics are smoothed", "vibrato (it moves all harmonics together)", "smoothed partials"},
+    {"warble", "Warble smoothing (Harmonic Integrity)", Scale::Local, residual::Provenance::Statistical, false, 80, 7000, 0.05, 0.05,
+     "the harmonics of a warbling note are turned back to the note's own pitch; other stretches with independently jittering harmonics are smoothed",
+     "vibrato and slides (they move all harmonics together), the level of every harmonic", "the phase of the harmonics (statistical)"},
     {"stereo", "Stereo and phase fixes", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
      "exact polarity, channel-delay or bass-phase fixes", "the stereo image apart from the fault", "nothing"},
     {"air", "Air rebuild (synthesised top band)", Scale::Global, residual::Provenance::Generative, true, 0, 0, 0.0, 0.0,
@@ -349,10 +350,13 @@ std::vector<float> frameMax(const std::vector<double>& w, std::size_t frames, st
 // "explained" by the defect; the guards judge everything else (the collateral change) exactly as before, cumulatively:
 // they see original + all collateral changes so far. Footprints are bounded so they cannot hide gross damage: spans
 // cover at most 50% of the song (each a padded impulse event), at most 64 hum lines of 4 Hz, and a denoiser is
-// credited only the steady part of its change (removed music follows the notes and is judged). The full change's DNA
+// credited only the steady part of its change (removed music follows the notes and is judged). A warbled note whose
+// harmonics were locked to its own pitch is credited the turning of its harmonics; every change of their loudness is
+// judged (Footprint::Turned). The full change's DNA
 // ratio is reported on the stage line.
 constexpr double kResonanceCreditDb = 3.0; // a fixed resonance is credited where it lifted the song by this much
 constexpr double kToneCreditHz = 40.0;     // a steady tone is credited this far either side of the pitches it took
+constexpr double kLockTopHz = 7500.0;      // the turn of a locked note's harmonics is credited up to here
 
 struct Footprint {
     bool whole = false;
@@ -370,7 +374,21 @@ struct Footprint {
     // up to that in every cell. May be combined with cells and bandsHz (those look at what is left).
     std::shared_ptr<const std::vector<std::vector<float>>> hazeAllowed;
     std::size_t hazeFft = 0;
-    bool any() const { return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty() || hazeAllowed; }
+    // Warbled notes whose harmonics were locked to the note's own pitch (HarmonicLock.h): that repair only turns the
+    // phase of each harmonic, which moves energy about inside the harmonic's own band (half the pitch either side) and
+    // leaves the loudness of that band alone. So in every frame of the note (four pitch periods) and every band the
+    // change is credited at the band's OLD loudness. Any change of a band's loudness is not credited, and neither is
+    // anything outside the note, below half its pitch or above kLockTopHz: the guards judge that.
+    struct Turned {
+        int channel = 0;
+        std::size_t start = 0, end = 0;
+        double loHz = 0.0; // the note's lowest pitch: the transform is long enough to keep its harmonics apart
+        std::vector<double> pitchHz;
+    };
+    std::vector<Turned> turned;
+    bool any() const {
+        return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty() || hazeAllowed || !turned.empty();
+    }
 };
 
 // The most the haze rule took out of each cell of each channel: |song| x (1 - the rule's gain). Null when the floor
@@ -440,6 +458,15 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
             const std::string k = "steady_tone_" + std::to_string(i);
             const double lo = get(k + "_lo_hz"), hi = get(k + "_hi_hz");
             if (lo > 0.0 && hi >= lo && hi - lo < 0.02 * hi) f.bandsHz.push_back({lo - kToneCreditHz, hi + kToneCreditHz});
+        }
+        return f;
+    }
+    if (id == "warble") {
+        // smoothed segments (events without a pitch line) are judged by the guards as before
+        for (const auto& e : approved.events) {
+            if (e.pitchHz.empty() || e.length == 0 || e.start >= N) continue;
+            const double lo = *std::min_element(e.pitchHz.begin(), e.pitchHz.end());
+            if (lo > 0.0) f.turned.push_back({e.channel, e.start, std::min(N, e.start + e.length), lo, e.pitchHz});
         }
         return f;
     }
@@ -522,6 +549,50 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
     }
     if (f.whole) return r;
     const std::size_t N = r.frames();
+    if (!f.turned.empty()) {
+        AudioBuffer turn(r.channels(), N, fs);
+        for (const auto& t : f.turned) {
+            if (t.channel < 0 || t.channel >= r.channels() || t.end <= t.start) continue;
+            std::size_t n = 256; // four periods of the lowest pitch
+            while (n < 16384 && static_cast<double>(n) < 4.0 * fs / t.loHz) n *= 2;
+            const std::size_t hop = n / 4, a = t.start > 2 * n ? t.start - 2 * n : 0, b = std::min(N, t.end + 2 * n);
+            const auto top = std::min(n / 2, static_cast<std::size_t>(kLockTopHz * static_cast<double>(n) / fs));
+            const auto& bc = before.channel(t.channel);
+            const auto& ch = r.channel(t.channel);
+            const std::vector<double> before0(bc.begin() + static_cast<std::ptrdiff_t>(a), bc.begin() + static_cast<std::ptrdiff_t>(b));
+            std::vector<double> change(b - a, 0.0); // of this note only
+            for (std::size_t i = t.start; i < t.end; ++i) change[i - a] = ch[i];
+            std::vector<std::vector<std::complex<float>>> X; // the song before, frame by frame
+            stft::forEachFrame(before0, n, hop, [&](std::size_t, const std::vector<std::complex<double>>& Z) {
+                auto& row = X.emplace_back(top + 1);
+                for (std::size_t k = 0; k <= top; ++k) row[k] = std::complex<float>(Z[k]);
+            });
+            const auto c = stft::transform(change, n, hop, [&](std::size_t fr, std::vector<std::complex<double>>& D) {
+                const double mid = static_cast<double>(a) + static_cast<double>(fr * hop) - static_cast<double>(n - hop) + 0.5 * static_cast<double>(n);
+                const double at = (mid - static_cast<double>(t.start)) / static_cast<double>(t.end - t.start) * static_cast<double>(t.pitchHz.size());
+                const auto f0 = t.pitchHz[static_cast<std::size_t>(std::clamp(at, 0.0, static_cast<double>(t.pitchHz.size() - 1)))];
+                const auto band = [&](std::size_t k) { return static_cast<std::size_t>(static_cast<double>(k) * fs / static_cast<double>(n) / f0 + 0.5); };
+                for (std::size_t k = 0; k <= n / 2;) {
+                    if (k > top || fr >= X.size() || band(k) == 0) { D[k++] = 0.0; continue; }
+                    std::size_t e = k;
+                    double was = 0.0, now = 0.0;
+                    for (const std::size_t h = band(k); e <= top && band(e) == h; ++e) {
+                        const std::complex<double> x0(X[fr][e]);
+                        was += std::norm(x0);
+                        now += std::norm(x0 + D[e]);
+                    }
+                    const double g = now > 0.0 ? std::sqrt(was / now) : 0.0; // the band as it is now, at its old loudness
+                    for (; k < e; ++k) {
+                        const std::complex<double> x0(X[fr][k]);
+                        D[k] = now > 0.0 ? (x0 + D[k]) * g - x0 : 0.0;
+                    }
+                }
+            });
+            auto& o = turn.channel(t.channel);
+            for (std::size_t i = t.start; i < t.end; ++i) o[i] += c[i - a];
+        }
+        return turn;
+    }
     if (f.hazeAllowed) {
         // In every cell: the change, by no more than the haze rule took out of the song there (phase kept).
         const std::size_t n = f.hazeFft, hop = n / 4, bins = n / 2 + 1;

@@ -1180,12 +1180,71 @@ they say nothing here.
 
 ## Item 6. Harmonic Integrity (warble)
 
-**Published method (standard; no single paper for AI warble).** Warble is fast unintended wobble of a partial's
-frequency and level. Track the partials (sinusoidal model), separate slow intended movement (vibrato, 4-7 Hz, coherent
-across harmonics) from fast incoherent wobble, and resynthesise the partial with the wobble smoothed out. **Guess:**
-this is the hardest item on the list; published restoration work covers tape "wow" (slow), not codec warble.
+**What warble is.** A sung or played note is periodic: vibrato, slides and natural pitch jitter move all its harmonics
+by the same number of cents (**looked up**: harmonic analysis of singing, sources). Codec and AI warble moves every
+harmonic on its own.
 
-**What the repair must do.** Smooth the wobble without flattening vibrato, on solo voice and in a full mix.
+**Published method.** There is no single paper for AI warble (**not found**; restoration papers cover tape "wow", which
+is slow and shared by all harmonics). The parts are standard: follow the pitch by summing the levels at the harmonics
+(harmonic summation / SWIPE, **looked up**), turn each harmonic to 0 Hz along that pitch and low-pass it (the heterodyne
+filter, **looked up**), work on what is left. Putting them together this way is my design, not a published one.
+
+**What the repair must do.** Take out what each harmonic does on its own; keep what they do together; change no level;
+leave the bass, the drums and the stereo place of the voice alone; leave a clean voice bit for bit as it was.
+
+### What was wrong in 1.3.1 (measured, Linux, song seed 31)
+
+The repair smooths each spectrum bin over time. That works against vibrato as well as warble: engine alone 2.22 / 2.21 /
+0.85 dB on a held voice and 0.59 / 0.87 / 0.00 dB in a band (mark 3 dB); the safety checks then kept 15 to 48% of it.
+
+### What was built (`engines/warble/HarmonicLock.h`)
+
+1. Find held notes (0.4 s or more) by harmonic summation; refine the pitch line until it holds everything the
+   harmonics share.
+2. A note is warbled only when all of this holds: its harmonics wobble by 1.5 cents or more each on its own; 8 or more
+   of them can be measured; their level holds fairly still while the pitch wobbles (two singers, a chord or breath shake
+   level and pitch alike); they all wobble by about the same number of cents.
+3. Turn each harmonic back to its own smoothed phase (+-150 ms), as far as the noise beside it allows. Only what lies as
+   close to the harmonic as its own wobble reaches is turned. In stereo one turn is used for both channels.
+4. Measure the note again. If it does not wobble by a third less, it is left alone.
+
+The old smoothing still runs on warbled stretches that are not such notes.
+
+The first version of step 3 worked just as well on the voice but dragged the band along: against the true clean song the
+bass attacks went from 0.19 to 2.02 of the safety limit and the stereo place from 0.02 to 14.5. The safety checks
+refused it, rightly. The narrower filter and the shared turn brought both back to where they were before the repair.
+
+### The safety checks (item 20, warble part)
+
+The checks compare a repair with the damaged song, so they read the missing wobble as harm. For a proven note the
+turning of a harmonic is now credited; every change of the loudness of a harmonic's own band is still judged, as is
+everything outside the note. To see that this does not wave harm through, four broken versions of the repair were
+run through the whole chain (24 cases): note 3 dB quieter, note pumped by +-3 dB, note scrambled: 18 of 18 refused; the
+version that drags the band along: 3 of 3 refused in a band (and kept on the solo voice, where there is no band to harm).
+
+### Numbers (Linux, whole chain with safety checks, marks unchanged)
+
+| | light 5 cents | medium 10 | heavy 20 |
+|---|---|---|---|
+| held voice, before | 0.43 dB | 0.36 | 0.13 |
+| held voice, now | 6.61 | 6.92 | 6.84 |
+| voice in a band, before | 0.28 | 0.39 | 0.00 |
+| voice in a band, now | 6.44 | 6.84 | 6.82 |
+
+Three more songs (seeds 7, 1234, 99): 17 of 18 cases pass at 5.95 to 6.96 dB. The other one (seed 1234, held voice, light)
+is refused because of a "tempo" the checks think they hear in a held note; see item 20.
+
+Clean material called warbled: 0 of 312 signals (2,592 notes): test songs, single stems, wide vibrato, slides, breathy
+voices, 2 and 4 singers in unison, octave and third doubles, detuned synths, stiff strings, hi-hats.
+
+### Known limits
+
+- Notes above about 600 Hz have too few harmonics under 5 kHz to prove warble; the old smoothing is all they get.
+- A light warble (5 cents) on a voice whose harmonics also drift 1 dB in level is found about half the time.
+- Layered voices, choirs and chords are left alone, warbled or not.
+- A heavy warble (20 cents) on a voice that hardly moves in level (0.5 dB of drift) is still refused by the word-clarity
+  check (1.6 times its limit). The test voices, which drift 1 dB, read 0.6 to 0.8.
+- Not judged by ear. Not tried on a real AI song with this defect.
 
 ## Item 16. AUTO RESTORE on a clean song
 
@@ -1257,6 +1316,11 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
 - Sung vibrato, rate and depth (search summary only): https://pmc.ncbi.nlm.nih.gov/articles/PMC9510150 ,
   https://pubmed.ncbi.nlm.nih.gov/15193655/ . Median-filter split and vibrato (search summary only):
   https://asmp-eurasipjournals.springeropen.com/track/pdf/10.1186/s13636-014-0026-5
+- Warble: harmonic / heterodyne analysis of notes and voices (search summaries only):
+  https://exponent.montana.edu/rmaher/publications/maher_applac_0290_219-245.pdf ,
+  https://thesis.library.caltech.edu/3297/5/dolson-mb_1983.pdf ,
+  https://staff.aist.go.jp/m.goto/PAPER/ICASSP2006fujihara.pdf ; SWIPE and harmonic summation (search summaries only):
+  https://scholarsmine.mst.edu/ele_comeng_facwork/7041 , https://arxiv.org/html/2507.11233v1
 - [M01] R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum statistics",
   IEEE Trans. Speech and Audio Processing 9(5), 2001 (abstract and summaries only).
   https://www.iks.rwth-aachen.de/publikationen/publications-detail//martin01c/
