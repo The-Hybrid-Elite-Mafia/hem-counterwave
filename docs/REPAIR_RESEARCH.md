@@ -11,6 +11,17 @@ The pass marks are the ones already in the test set and are not changed: defect 
 the engine's own improvement kept by the safety checks, music harmed by no more than 0.5 dB, a clean song changed by no
 more than -60 dB.
 
+**The Windows and the Linux test run do not test the same song (found on this branch, tests not changed).** Four
+lines in the test-song makers draw two random numbers in one expression (click size and sign, crackle size and
+length, pop size and sign, the sibilance band): `tests/qa_harness/SignalGenerators.h` lines 450, 467 and 509, and
+`tests/qa_harness/DamageCases.cpp` line 74. C++ does not fix which of the two is drawn first; the Linux compiler draws
+the left one first, the Windows compiler the right one. From the same seed the two runs therefore get clicks, crackles
+and pops of different sizes in different places. Both songs are fair tests, but a number from one cannot be compared
+with a number from the other, and a repair can pass on one and fail on the other. A scratch copy of the test set with
+the order forced reproduces the Windows numbers exactly on Linux; the click, crackle, pop and sibilance repairs on
+this branch are checked in both orders before they are pushed. Making the two runs draw the same song means changing
+the tests, which is the owner's call.
+
 ---
 
 ## Item 8. Hum Null (mains hum)
@@ -140,6 +151,27 @@ untouched. Held voice: 5.12 / 5.07 / 4.93 before, 6.15 / 8.20 / 7.37 now. On two
 at "light" the quietest pulses sit under the drums and score 4-7 where the bar is 12, even with the exact pulse shape;
 they are not separable from the music by this method without false alarms. Real clips in the repo (4 excerpts of one
 Suno song): no sample changed, drum roll 33 of 33 candidates rejected by the shape test.
+
+**Second look (added later on this branch).** The Windows test song (see the note at the top) has its light pops in
+other places, and there the first version reached 2.92 dB (mark 3.0). The pops it missed were big and long: up to
+1.4 times the music around them, 36-60 samples, scored 6-11.9 where the bar is 12, because a long pop looks to the
+detector like the bass. What was added: candidates of 16 samples or longer that score between half the bar and the
+bar are fitted with the pulse model too, and count only if (a) the bump is at least 8 times the music's own
+prediction error (clean music reached 6.8 at most on every clean song tried), (b) it is at least 0.7 times the music
+level around it, and (c) the music is about as loud before as after (the quieter side at least half the louder), so
+an attack or a note start cannot qualify. Only the long templates run a second time, so detection takes 16% longer
+(5.5 -> 6.4 s for a 12 s song).
+
+Engine alone, light / medium / heavy, full mix. Windows-order song: 2.92 / 4.11 / 6.93 -> **7.38 / 5.71 / 9.32 dB**;
+three other random songs 3.07 / 9.90 / 10.94, 4.06 / 6.68 / 12.09, **2.73** / 9.15 / 7.53. Linux-order song: 3.12 /
+5.18 / 8.80 -> **3.80 / 7.21 / 9.45 dB**; three others **2.43** / 7.23 / 9.92, **2.06** / 6.81 / 9.69, **2.56** /
+8.00 / 7.26. So light still fails on four of the eight songs tried: the pops left are smaller than the music around
+them (0.57-1.0 times) or score under half the bar. With the safety checks on (Linux, seed 31) all Pop Surge checks
+pass; on the other three Linux songs only the light check fails, with the numbers above. No second-look pulse on any
+clean material tried: the clean QA mix (4 songs), 16 clean lab files, the 4 real clips.
+
+**Known limit, as before.** On the dense lab "mix" material Pop Surge finds none of 12 long pops at 1.5-2.5 times
+the music level, before and after this change.
 
 **Behaviour change to know about.** Pop Surge now removes only events that look like a smooth bump. A strong event of
 another shape (which 1.3.1 could fill by interpolation) is left alone and reported as protected.
