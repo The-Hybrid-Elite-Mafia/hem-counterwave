@@ -335,6 +335,17 @@ TransientProfile analyzeTransients(const AudioBuffer& in, const TransientEnvelop
             o.swellDb = toDb(std::max(m3, kEps) / std::max(m1, kEps));
             growing = m2 > m1 && m3 > m2;
         }
+        {
+            // How far the hit stands out in time: its first 5 ms against the 3 ms before it and the 5 ms from 30 ms on.
+            const std::size_t h = std::min(e.size(), start / blk);
+            const std::size_t t5 = std::min(e.size(), h + msToBlocks(5.0, cfg)), b3 = h - std::min(h, msToBlocks(3.0, cfg));
+            const std::size_t f0 = std::min(e.size(), h + msToBlocks(30.0, cfg)), f1 = std::min(e.size(), h + msToBlocks(35.0, cfg));
+            if (t5 > h) {
+                const double top = std::max(meanOf(e, h, t5), kEps);
+                if (h > b3) o.standOutDb += toDb(top / std::max(meanOf(e, b3, h), kEps));
+                if (f1 > f0) o.standOutDb += toDb(top / std::max(meanOf(e, f0, f1), kEps));
+            }
+        }
         const double slowMs = static_cast<double>(o.repairEnd - o.riseStart) * 1000.0 / in.sampleRate();
         // A low band rises slower by nature (one cycle at its lower edge): below 200 Hz +10 ms, 200 Hz-2 kHz +5 ms.
         const double bandAllowMs = o.band == 0 ? 10.0 : (o.band == 1 ? 5.0 : 0.0);
@@ -347,25 +358,32 @@ TransientProfile analyzeTransients(const AudioBuffer& in, const TransientEnvelop
     // part re its hit lies within maxPreSpreadDb for the middle 80% of a band's smeared onsets. Sung consonants that
     // swell in read "smeared" one by one, but they are all different (measured on the QA voices: 10 to 13 dB apart;
     // smeared drums: under 3 dB).
+    // And they are hits: a drum hit is a peak in time, it jumps out of the smear in front of it and dies away after it.
+    // An S or SH is a plateau: it swells up to its own level and stays there, so there is no jump and no fall. A voice
+    // whose consonants happen to swell in alike passes every rule above; this one stops it. Jump (first 5 ms re the
+    // 3 ms before) plus fall (re 30-35 ms later), median of the band's smeared onsets, measured on 60 voices and 78
+    // drum songs: sung consonants 0.5 to 3.8 dB, drums smeared at -12, -6 and 0 dB re the hit 8.8 dB and up.
     std::array<std::size_t, kBands> smearedOnsets{};
-    std::array<std::vector<double>, kBands> pre;
+    std::array<std::vector<double>, kBands> pre, standOut;
     for (const auto& o : p.list)
         if (o.smeared) {
             ++smearedOnsets[o.band];
             pre[o.band].push_back(o.preDbReHit);
+            standOut[o.band].push_back(o.standOutDb);
         }
-    std::array<bool, kBands> sameOnEveryHit{};
+    std::array<bool, kBands> sameOnEveryHit{}, areHits{};
     for (std::size_t b = 0; b < kBands; ++b) {
         auto& v = pre[b];
         if (v.empty()) continue;
         std::sort(v.begin(), v.end());
         const double lo = v[v.size() / 10], hi = v[std::min(v.size() - 1, v.size() * 9 / 10)];
         sameOnEveryHit[b] = hi - lo <= cfg.maxPreSpreadDb;
+        areHits[b] = median(standOut[b]) >= cfg.minStandOutDb;
     }
     for (auto& o : p.list) {
         const std::size_t have = smearedOnsets[o.band];
         if (o.smeared && (have < cfg.minSongCount || static_cast<double>(have) < cfg.minSongShare * static_cast<double>(p.onsets[o.band]) ||
-                          !sameOnEveryHit[o.band]))
+                          !sameOnEveryHit[o.band] || !areHits[o.band]))
             o.smeared = false;
         p.smeared[o.band] += o.smeared ? 1 : 0;
     }

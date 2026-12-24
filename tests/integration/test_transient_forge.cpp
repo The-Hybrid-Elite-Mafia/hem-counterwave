@@ -215,7 +215,8 @@ TEST(transient_forge_finds_a_light_smear_on_a_drum_stem) {
         INFO("light smear, seed %llu: %zu of %zu smeared hits found; pre-hit error %.1f -> %.1f dB re song (%.2f dB); error elsewhere %.1f -> %.1f dB re song",
              static_cast<unsigned long long>(seed), hitsFound, s.hits.size(), db(before.pre / songE), db(after.pre / songE),
              db(after.pre / before.pre), db(before.rest / songE), db(after.rest / songE));
-        // measured when built: 20 / 22 of 30 found, -0.88 / -2.15 dB (v1.3.1: 0 of 30 found, 0.00 dB)
+        // measured: 23 / 23 of 30 found, -3.30 / -4.73 dB on Linux, -3.51 / -4.53 dB with the Windows compiler's random
+        // numbers (v1.3.1: 0 of 30 found, 0.00 dB)
         CHECK(hitsFound * 2 >= s.hits.size());                           // at least half of the smeared hits are found
         CHECK(db(after.pre / before.pre) < -0.5);                        // the smear before the hits is reduced
         CHECK(db(after.rest / songE) < db(before.rest / songE) + 0.05);  // nothing else gets worse (the hits keep their first ms)
@@ -244,8 +245,10 @@ TEST(transient_forge_leaves_a_few_slow_attacks_alone) {
 // A voice, no drums: bright noise bursts that swell in (sung S and SH sounds), each with its own swell time, length
 // and level, over a held harmonic voice. One by one many of them read like a smeared hit. Together they do not: they
 // are all different, and a codec smears every hit alike. v1.3.1 turned them down; the engine must leave them alone.
+// Now and then they do happen to swell in alike (seed 5 with the Windows compiler's random numbers, seeds 2 and 47 with
+// the Linux ones): there only the rule that a hit must jump out of its smear and die away tells them from drums.
 TEST(transient_forge_leaves_sung_consonants_alone) {
-    for (std::uint64_t seed : {5u, 17u, 29u}) {
+    for (std::uint64_t seed : {2u, 5u, 17u, 29u, 47u}) {
         const std::size_t n = static_cast<std::size_t>(10.0 * kFs);
         const auto voice = lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 10.0, seed + 3);
         std::mt19937_64 rng(seed);
@@ -280,6 +283,7 @@ TEST(transient_forge_leaves_sung_consonants_alone) {
         loose.minSongShare = 0.0;
         loose.minSongCount = 0;
         loose.maxPreSpreadDb = 1e9;
+        loose.minStandOutDb = -1e9;
         const auto oneByOne = transient::analyzeTransients(in, transient::measureEnvelopes(in, loose), loose);
         std::size_t single = 0;
         for (auto v : oneByOne.smeared) single += v;

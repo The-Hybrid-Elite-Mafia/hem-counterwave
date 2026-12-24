@@ -53,11 +53,12 @@ struct TransientConfig {
     double rangeDb = 50.0;            // and be no more than this far below the band's loudest hit
     double minSmearMs = 5.0;          // slow part of the rise at least this long = smeared (+5 / +10 ms in the low bands)
     double minSwellDb = 3.0;          // the slow part must swell by this much (last third re first third)
-    double minPreDb = -20.0;          // energy of the slow part re the hit
+    double minPreDb = -23.0;          // energy of the slow part re the hit
     double riseFloorDb = -35.0;       // a rise is followed back down to this far under its peak (and background + 3 dB)
     double minSongShare = 0.5;        // at least this share of a band's onsets must read smeared, or none counts
     std::size_t minSongCount = 6;     // ... and at least this many of them (a handful is not a pattern)
-    double maxPreSpreadDb = 6.0;      // ... all smeared alike: the middle 80% of their pre-energies lie this close
+    double maxPreSpreadDb = 8.0;      // ... all smeared alike: the middle 80% of their pre-energies lie this close
+    double minStandOutDb = 7.0;       // ... and they must be hits: the jump out of the swell plus the fall 30 ms later
     double reductionDb = 18.0;        // deepest cut
 };
 TransientConfig configForRate(double sampleRate);
@@ -85,6 +86,7 @@ struct Onset {
     double riseMs = 0.0;
     double swellDb = 0.0;        // last third of the slow part re its first third
     double preDbReHit = -300.0;  // energy above the background in the slow part, re the hit
+    double standOutDb = 0.0;     // the hit's first 5 ms re the 3 ms before it, plus re the level 30-35 ms after its start
     double fullBackground = 0.0; // band background (mean square per sample, median of 60-120 ms before the peak)
     bool smeared = false;
 };

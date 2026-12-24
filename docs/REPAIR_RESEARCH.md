@@ -24,7 +24,7 @@ the tests, which is the owner's call.
 
 ## Where the work stands (2026-12-24): done, half done, next
 
-Read this first. Work stopped here on the owner's word; no new repair is to be started until he says so.
+Read this first.
 "Passes" = every check of that repair in the damage test set (gate 7) passes on GitHub's Windows run with the marks
 unchanged. Nothing on this branch has been judged by ear.
 
@@ -47,12 +47,12 @@ below are from the Windows run of 0715225 for every repair except Transient Forg
 | 8 | Atmos Air Clean, the haze half (4) | passes, 10 of 10 |
 | 9 | Sibilance Zero on a vocal stem, clean song untouched (5, 18), line rule on with the owner's OK | stem and clean checks pass; full mix: see half done |
 | 10 | Label test (gate 8) given a song that really cannot be repaired | the two checks run again and fail, as they should: the app bug is real (see "waiting") |
+| 11 | Transient Forge (12) and the drum-hit part of the safety checks (20) | gate 7 passes, 10 of 10 (4.19 / 4.13 / 3.87 dB). The two unit tests that failed on Windows are fixed and pass in a scratch copy that makes the Windows songs on Linux; **the real Windows run of the fix is still to be read** |
 
 ### Half done
 
 | repair (list item) | where it stands | checks still failing on Windows |
 |---|---|---|
-| Transient Forge (12) and the drum-hit part of the safety checks (20) | In the app and pushed. Gate 7 passes on Windows and Linux: all 10 checks, 4.19 / 4.13 / 3.87 dB (was 0.00 / 3.65 / 0.68). **Not finished:** on Windows two of its three new unit tests fail: one voice in three still has its S sounds taken for smeared hits (clean voice changed by -34.3 dB when the module is switched on), and one light-smear song improves by 0.39 dB where the mark asks 0.5. See the end of item 12. | 0 in gate 7; 3 unit checks |
 | Stem bleed removal (15, 19) | **Next in line.** Cause found. Fix proven in a scratch build only; one false alarm that does harm still to be closed. No app code changed. Full notes and build plan in its section. | 4 |
 | Impulse Zero (11) | Passes on Linux (light 3.37 dB). On Windows the light case reads 2.09 dB: the two runs draw different clicks. | 1 |
 | Sibilance Zero, full mix (5) | Reads 0.00 / 0.00 / 0.80 dB. In the test mix a hi-hat lands on most S sounds; needs an S finder that works under a hat. Not built. | 5 |
@@ -73,8 +73,7 @@ below are from the Windows run of 0715225 for every repair except Transient Forg
 
 ### Next, in this order
 
-1. Transient Forge (12): close the hole the Windows unit tests found (sung S sounds taken for smeared hits), if the
-   owner says go. Nothing that used to pass broke, so the commit stays.
+1. Transient Forge (12): read the Windows run of the fix.
 2. Stem bleed (15, 19): the four steps at the end of its section.
 3. Stage 2 (haze/shimmer) on a clean vocal stem: it changes it by -50.7 dB; find out why (part of 19, and shimmer, 4).
 4. Warble (6) together with its safety-check part (20).
@@ -84,10 +83,6 @@ below are from the Windows run of 0715225 for every repair except Transient Forg
 8. Windows installer (24).
 
 ### Waiting on the owner (none of these blocks step 2)
-
-0. **Transient Forge unit tests on Windows** (end of item 12): fix the S-sound hole now, before stem bleed? And the
-   light-smear mark of 0.5 dB, written on the Linux songs, reads 0.39 dB on one Windows song: keep the mark and make
-   the repair reach it, or is that mark wrong?
 
 1. **Test voice has clicks in it** (finding 6, item 16): OK to make the test voice smooth? One line in the song
    maker; every test song changes a little, so every number moves a little.
@@ -615,7 +610,7 @@ were.
 2. **New rule, so the looser numbers do not touch clean music: smear is a property of the song.** A codec or a
    generator smears every hit, and smears them alike. So in a band (a) at least half of the onsets must read smeared,
    (b) at least six of them, and (c) they must be smeared alike: the energy of the swell re its hit lies within 6 dB
-   for the middle 80% of them. If not, they are taken for what was played (a flam, a ghost note, sung consonants that
+   (later 8, see the end of this section) for the middle 80% of them. If not, they are taken for what was played (a flam, a ghost note, sung consonants that
    swell in) and nothing in that band is touched. Measured on the QA songs: smeared drums are 1.6 to 3.0 dB apart,
    sung consonants 10 to 13 dB apart.
 3. **Where the hit starts.** v1.3.1 takes the steepest 1 ms jump that ends within 1.5 dB of the peak. A noise-like hit
@@ -687,11 +682,40 @@ differ between the Linux and the Windows compiler, so Windows tests other songs 
    through. 1.3.1 did the same on every test voice (-34 to -46 dB); this code does it on one of the six voices tried
    across the two machines. The module only runs when it is switched on.
 
-**So Transient Forge is not finished.** Open: a rule that tells a sung S from a smeared drum hit by something other
-than how alike the swells are (first idea, **guess**: a drum hit is broadband at its peak and decays in tens of
-milliseconds, an S holds its level for 40 ms or more and has nothing under 3 kHz; an earlier decay rule was dropped
-because it shut out snares, so it needs care). Nothing was changed after this result: found in something already
-built, reported to the owner first.
+### The two Windows failures, fixed (2026-12-24, after the owner's go)
+
+**The Windows songs can now be made on Linux.** A scratch copy of the Windows library's random-number order gives the
+unit tests the very songs GitHub's Windows machine tests. It reproduced both failures to the last digit (16 of 30
+hits, -0.39 dB; 22 findings, -34.3 dB). The unit set is run both ways from here on before a push.
+
+1. **S sounds: a hit must stand out in time.** New rule: the hit's first 5 ms against the 3 ms before it, plus the
+   same against the level 30-35 ms later. The median over a band's smeared onsets must be at least 7 dB. A drum hit
+   jumps out of its smear and dies away; an S swells up to its own level and stays there. This is judged on the whole
+   band's median, not hit by hit, so a long snare or a short S here and there does not decide it (that is what sank
+   the earlier decay rules). Measured: 60 voices 0.5 to 3.8 dB; 18 voice readings with very short S sounds 1.6 to
+   8.5 dB (those over 7 dB are 11 dB or more apart in level and fall to the "alike" rule); smeared drums at all
+   three levels, alone and under a voice, 8.8 dB and up.
+2. **Light smears: the loud hits were the ones being skipped.** A snare has a long body, so the same smear reads 0.5 to
+   1.5 dB lower re the hit and fell just under the -20 dB floor; the share of hits found sat at 35 to 60% where the
+   rule asks for 50%. The floor is now **-23 dB** (it could only be lowered because rule 1 above keeps voices out).
+3. "Smeared alike" allows **8 dB** (was 6): at 6 real drum bands were turned away at medium smears.
+
+| | before | now |
+|---|---|---|
+| unit test, light smear, Windows songs | -0.83 / **-0.39** dB (mark -0.5) | **-3.51 / -4.53 dB** |
+| same, Linux songs | -0.88 / -2.15 dB | -3.30 / -4.73 dB |
+| unit test, sung S sounds, Windows songs | 1 of 3 voices changed (-34.3 dB) | 0 of 5 changed |
+| sung S sounds, more voices (scratch) | about 1 voice in 10 changed | 0 of 86 changed |
+| light smear under a voice, 6 songs | 0 songs helped | 4 songs helped, 2.3 to 3.1 dB |
+| gate 7, light / medium / heavy, seed 31 | 4.19 / 4.13 / 3.87 dB | the same |
+| gate 7, seeds 7, 1234, 99 | 4.2 to 4.9 dB | the same |
+| false alarms on clean and other-defect songs | 0 in 840 songs (4 seeds) | 0 in 840 songs (4 seeds) |
+
+No mark was changed. The voice test got two more voices (seeds 2 and 47: on Linux they need rule 1), and its "one by
+one" count switches the new rule off like the other song rules.
+
+**Still true.** The smear and the S sounds in these tests are made by formulas. No real codec file and no real vocal
+was tested. A heavy smear on a long, slowly dying cymbal does not jump and does not fall, so it is left alone.
 
 ## Item 13. Codec Recovery (echo / comb)
 
