@@ -40,6 +40,11 @@ music does not. [P1][P2][G&R]
 **Where 1.3.1 fell short.** It tested each line on its own in short windows, so a 60 Hz fundamental under a bass line or
 an 808 never passed, and light hum showed only its 180 Hz line. A hum that dropped out was not found at all.
 
+**Result (v1.4, built to the six points above; GitHub Windows and Linux builds, QA gate 7, safety checks on).**
+Full mix light / medium / heavy: 0.35 / 1.26 / 21.34 dB before, 27.77 / 36.16 / 41.23 dB after. Under an 808 tuned
+around 60 Hz (new test): 9.12 / 20.32 / 26.56 dB. Hum that drops out and comes back (new test): 6.35 / 17.20 / 28.91
+dB. Clean songs untouched. Nothing that passed before fails. Not judged by ear; test songs are synthetic.
+
 ## Item 3. Noise Phantom (steady hiss)
 
 **Published method (looked up).** Ephraim-Malah MMSE log-spectral amplitude estimator with the decision-directed
@@ -50,6 +55,47 @@ reference because it leaves far less "musical noise" than plain spectral subtrac
 **What the repair must do.** Learn the hiss floor from the song itself (no noise-only sample needed), follow it per
 band, remove it with a soft gain that never opens and closes fast enough to chirp, and abstain when no steady hiss is
 proven. Cymbals, breath and reverb tails are not hiss.
+
+**Where 1.3.1 fell short (measured).** In a full mix the hiss was never confirmed, so nothing was removed (0 dB at all
+three levels). The minimum tracker follows the troughs between hi-hat hits, which never fall to the hiss, and the rule
+"40% of all bins must sit on a steady floor" cannot pass when music covers the floor most of the time. Given the true
+hiss level, the engine's gain rule (decision-directed, alpha 0.98) still removed only about 2 dB in a mix: it holds
+the gain open for half a second after every drum hit.
+
+**What was built (v1.4, in the code, switched off: see the open question).**
+1. *Finding the hiss in the gaps.* Pooled over a band 1.5 kHz wide, steady noise holds its level from frame to frame
+   within a fraction of a dB. A band whose quietest 30% of frames are that level (a plateau) has an exposed steady
+   floor; the troughs between hi-hat hits keep decaying and spread far wider (measured: plateau 0.7-0.9 dB, clean music
+   2.1 dB and up). The floor is accepted when plateau bands run up to the top of the spectrum over at least an octave,
+   their levels lie on one straight line no steeper than pink noise, and the level is the same in each third of the
+   song. The level is the average over the plateau frames (a noise print taken automatically in the gaps); it lands
+   within 0.4 dB of the true hiss on every test case.
+2. *Removing it.* Two-step noise reduction [P06]: the first gain cleans the frame, the signal-to-noise ratio is read
+   again from the cleaned frame, and the final gain uses that. It follows drum hits without lag and closes between them.
+3. *Stereo.* Hiss that is independent in left and right (the usual case) is cleaned in mid and side: music in the
+   centre is absent from the side signal, so half of the hiss is exposed even while the music plays. The building
+   blocks are standard [CMS][MWF]; this exact recipe is my own design, not taken from a paper. Hiss in one channel
+   only, or identical in both, is cleaned per channel. A floor confirmed on one side only, when the other side is not
+   clearly quieter, is not touched (no lopsided repair).
+
+**Measured (Linux, QA gate 7, safety checks on, seed 31; unseen seeds 7 and 1234 give the same within 0.03 dB).**
+Full mix, light / medium / heavy: 0 / 0 / 0 dB before, 3.19 / 4.01 / 5.20 dB after. Held voice unchanged (5.94 / 6.68
+/ 6.58). Clean songs untouched; 0 false alarms on 304 clean test songs. 44.1 and 96 kHz: same results.
+
+**How good can it get (fairness of the 3 dB mark).** An ideal gain mask that knows the true music and the true hiss
+exactly, limited to the same 12 dB maximum cut, removes 3.5 / 4.6 / 6.2 dB on these three cases. So the light case
+passes with little room (3.19 against a ceiling of 3.5); no blind hiss remover can do much better on it.
+
+**Limits (not fixed).** Hiss that is not steady over the song (it rises or falls by more than 2 dB between thirds of
+the song) is left alone in a mix. Hiss about as loud as a continuous hi-hat bed cannot be told from it and is left
+alone. Pink hiss is found but less of it can be removed (2.0 / 2.5 / 3.1 dB), because most of it sits under the music.
+
+**Open question for the owner.** With the new finder on, one unit test (`denoise_removes_hiss_and_keeps_music`) fails
+on two lines. Those lines say the engine must do nothing on (a) plucked strings with hiss 30 dB down and (b) a mix
+with hiss 10 dB down, written when "separating hiss from a hi-hat bed is a known limit of this engine". The engine now
+removes hiss there and lowers the error against the clean original by 3.3 dB and 3.8 dB. The finder stays switched
+off (`hiddenFloorSearch = false`, one line) until the owner says whether those two lines may change to "do nothing, or
+lower the error by more than 3 dB".
 
 ## Items 1, 4. Fizz Eraser, Atmos Air Clean (codec fizz, haze, shimmer)
 
@@ -177,6 +223,12 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
 - [EM84][EM85] Y. Ephraim, D. Malah, MMSE short-time spectral amplitude / log-spectral amplitude estimators, IEEE
   Trans. ASSP 1984, 1985. https://malah.net.technion.ac.il/
 - [C01][C03] I. Cohen, OM-LSA and IMCRA noise estimation, 2001-2003. https://webee.technion.ac.il/people/IsraelCohen/
+- [P06] C. Plapous, C. Marro, P. Scalart, "Improved signal-to-noise ratio estimation for speech enhancement" (two-step
+  noise reduction), IEEE TASLP 2006. https://hal-univ-tlse3.archives-ouvertes.fr/INRIA/inria-00450766v1
+- [CMS] "Custom mid-side signals" for running a one-channel enhancer on stereo (Dolby), 2022.
+  https://www.alphaxiv.org/overview/2211.14378
+- [MWF] Multichannel Wiener filter (spectral + spatial filtering), KU Leuven course notes.
+  https://homes.esat.kuleuven.be/~dspuser/dasp/material/Slides_2023_2024/Chapter-4%20Adaptive%20Beamforming-pp40.pdf
 - [K15] S. Kitic, N. Bertin, R. Gribonval, "Sparsity and cosparsity for audio declipping" (SPADE), 2015.
   https://arxiv.org/pdf/1506.01830
 - [Z19] P. Zaviska, P. Rajmic et al., "S-SPADE done right", 2019. https://arxiv.org/abs/1809.09847
