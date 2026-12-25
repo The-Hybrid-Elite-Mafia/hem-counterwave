@@ -40,7 +40,7 @@ constexpr std::array<RackModule, kRackSize> kRackTable = {{
     {17, "HARMONIC INTEGRITY", ModuleKind::Engine, "warble", "Unsteady (warbling) harmonics"},
     {18, "ALIAS GUARD", ModuleKind::Engine, "alias", "Mirrored copies left by a bad sample-rate change (gritty, metallic top end)"},
     {19, "CODEC RECOVERY", ModuleKind::Engine, "comb", "COMB GUARD: a fixed short echo inside a channel (hollow, phasey comb notches), undone exactly"},
-    {20, "DYNAMIC INTEGRITY", ModuleKind::NotBuilt, "", "Not built yet: dynamics repair"},
+    {20, "DYNAMIC INTEGRITY", ModuleKind::Engine, "dropout", "Short level drop-outs (the whole sound falls and comes back)"},
     {21, "STEREO RESTORE", ModuleKind::Engine, "stereo", "Stereo fixes (shares one engine with 11)"},
     {22, "STEM SURGERY", ModuleKind::NotBuilt, "", "Works on a stem folder: open one in Stem View"},
     {23, "RESONANCE GUARD", ModuleKind::Engine, "spectral", "Ringing resonances (shares one engine with 05 and 08)"},

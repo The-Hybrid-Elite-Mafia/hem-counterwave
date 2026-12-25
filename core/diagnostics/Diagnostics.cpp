@@ -38,7 +38,7 @@ const std::vector<Lexicon>& lexicon() {
         {Symptom::Static, {{"static", 3}, {"hiss", 3}, {"noise", 2}, {"noisy", 2}, {"crackl", 2}, {"fuzz", 2}, {"sizzl", 2},
                            {"white noise", 3}, {"tape", 1}, {"vinyl", 1}, {"background", 1}, {"radio", 1}}},
         {Symptom::Clicks, {{"click", 3}, {"pop", 3}, {"tick", 2}, {"glitch", 2}, {"snap", 1}, {"skip", 1}, {"stutter", 1},
-                           {"crack", 1}, {"thump", 2}, {"knock", 1}, {"blip", 2}}},
+                           {"crack", 1}, {"thump", 2}, {"knock", 1}, {"blip", 2}, {"dropout", 3}, {"drop-out", 3}, {"drops out", 3}, {"cuts out", 3}}},
         {Symptom::ArtificialCymbals, {{"cymbal", 3}, {"hi-hat", 3}, {"hihat", 3}, {"hi hat", 3}, {"hats", 1}, {"splash", 1},
                                       {"crash", 1}, {"ride", 1}, {"shaker", 2}, {"fizzy", 2}, {"fizz", 2}}},
         {Symptom::TooMuchAir, {{"too much air", 4}, {"airy", 2}, {"breathy", 2}, {"breath", 1}, {"sibilan", 3}, {"esses", 3},
@@ -322,6 +322,8 @@ std::vector<Hypothesis> hypothesesFor(Symptom s) {
                           "A copy of the sound delayed by under 12 ms cuts regular notches into the spectrum: hollow, phasey, metallic."};
     const Hypothesis mirror{"mirror", "mirrored copies from a bad sample-rate change", "alias",
                             "Sound made at another sample rate and converted badly carries copies of itself that do not follow the key: gritty, metallic top end."};
+    const Hypothesis drops{"level-drops", "short level drop-outs", "dropout",
+                           "For a moment the whole sound falls and comes straight back: heard as a hiccup, a skip or a cut."};
     const Hypothesis smear{"smear", "smeared attacks (pre-echo before hits)", "transient",
                            "Energy that swells in before a drum hit blurs the attack, so the mix sounds soft and washed. TRANSIENT FORGE "
                            "(module 15) measures it when it is switched on."};
@@ -329,7 +331,7 @@ std::vector<Hypothesis> hypothesesFor(Symptom s) {
     case Symptom::Metallic: return {haze, warble, tones, fizz, stereo, comb, mirror};
     case Symptom::Underwater: return {band, haze, warble, stereo, reverb, smear};
     case Symptom::Static: return {noise, crackle, fizz, clicks};
-    case Symptom::Clicks: return {clicks, crackle, pulses, clip};
+    case Symptom::Clicks: return {clicks, crackle, pulses, clip, drops};
     case Symptom::ArtificialCymbals: return {fizz, sib, haze, band, mirror};
     case Symptom::TooMuchAir: return {sib, haze, noise, fizz};
     case Symptom::LostAir: return {band, sib};
@@ -338,7 +340,7 @@ std::vector<Hypothesis> hypothesesFor(Symptom s) {
     case Symptom::StrangeStereo: return {stereo, comb, haze};
     case Symptom::HumBuzz: return {hum, tones, noise};
     case Symptom::Distortion: return {clip, crackle, fizz, soft, mirror};
-    case Symptom::Unknown: return {clip, clicks, crackle, pulses, hum, noise, fizz, haze, warble, stereo, comb, mirror, band, reverb, smear};
+    case Symptom::Unknown: return {clip, clicks, crackle, pulses, hum, noise, fizz, haze, warble, stereo, comb, mirror, drops, band, reverb, smear};
     }
     return {};
 }
@@ -362,6 +364,8 @@ const std::vector<SlotValidation>& validationTable() {
                                    "before, -29..-52 dB after); never offered on clean lab material or the tested Suno songs"},
         {"alias", "not validated", "not in the phase S suite; lab: copies left by bad sample-rate changes found with the exact old rate and subtracted; never offered on "
                                     "clean lab material or on properly converted songs; not yet judged by ear, no real song with this fault tested"},
+        {"dropout", "not validated", "not in the phase S suite; lab: planted drop-outs of 6-20 dB found where notes run through both edges and undone; never offered on clean lab "
+                                      "material; misses those whose edge falls on a hit or a new note; not yet judged by ear, no real song with this fault tested"},
         {"surgeon", "not validated", "not in the phase S suite; works only inside the boxes the user draws; lab: planted squeaks, beeps and whistles "
                                       "turned down or rebuilt, everything outside the box bit-identical; not yet judged by ear"},
         {"dereverb", "not validated", "not in the phase S suite; off unless switched on; lab late-reverb error -1.85 -> -3.66 dB, dry mix kept; "

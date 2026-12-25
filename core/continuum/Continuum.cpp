@@ -14,6 +14,7 @@
 #include "engines/dereverb/Dereverb.h"
 #include "engines/dethump/Dethump.h"
 #include "engines/alias/AliasEngine.h"
+#include "engines/dropout/DropoutEngine.h"
 #include "engines/comb/CombGuard.h"
 #include "engines/glue/GlueBus.h"
 #include "engines/transient/TransientForge.h"
@@ -57,6 +58,9 @@ const SlotInfo kInfo[] = {
      "only the crackle samples are replaced", "transients that look like crackle are protected", "the replaced samples"},
     {"dethump", "Pulse and thump repair", Scale::Microscopic, residual::Provenance::Statistical, false, 0, 0, 0.005, 0.005,
      "only the pulse samples are replaced", "dense rolls are protected", "the replaced samples"},
+    {"dropout", "Level drop-out repair (Dynamic Integrity)", Scale::Local, residual::Provenance::Deterministic, false, 0, 0, 0.005, 0.005,
+     "moments where the whole channel falls by the same amount with sharp edges and comes back within 0.3 s are brought back up by exactly that amount",
+     "everything outside them; dips that keep time, pumping and fades", "the size and the edges of each drop-out (measured on the notes that run through it)"},
     {"hum", "Hum and steady-tone removal (Hum Null)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
      "only the fitted steady tones are subtracted", "everything that is not a never-moving tone", "nothing"},
     {"alias", "Mirror-image removal (Alias Guard)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
@@ -105,6 +109,7 @@ std::unique_ptr<IEngine> makeEngine(const std::string& id) {
     if (id == "declick") return std::make_unique<declick::DeclickEngine>();
     if (id == "decrackle") return std::make_unique<decrackle::DecrackleEngine>();
     if (id == "dethump") return std::make_unique<dethump::DethumpEngine>();
+    if (id == "dropout") return std::make_unique<dropout::DropoutEngine>();
     if (id == "hum") return std::make_unique<hum::HumEngine>();
     if (id == "denoise") return std::make_unique<denoise::DenoiseEngine>();
     if (id == "dereverb") return std::make_unique<dereverb::DereverbEngine>();
@@ -125,6 +130,7 @@ bool actionable(const std::string& slot, const DetectedEvent& e, bool deep) {
     if (slot == "declip") return e.kind == "clip";
     if (slot == "decrackle") return e.kind == "crackle";
     if (slot == "dethump") return e.kind == "pulse";
+    if (slot == "dropout") return e.kind == "level-drop";
     if (slot == "hum") return e.kind == "hum" || e.kind == "steady-tone";
     if (slot == "denoise") return e.kind == "noise-floor";
     if (slot == "dereverb") return e.kind == "excess-reverb";
@@ -230,6 +236,7 @@ struct SlotRun {
     double hazeCutDb = 0.0;                                         // ... by at most this
     std::shared_ptr<const std::vector<clean::Sparkle>> sparkles;    // spectral slot: sparkles (shimmer) subtracted
     double sparkleShare = 0.0;                                      // ... by this much of their level
+    std::shared_ptr<const dropout::DropScan> drops;                 // dropout slot: the measured drop-outs, so they are not looked for twice
     std::shared_ptr<const alias::MirrorModel> mirrors;              // alias slot: the fitted copies, so they are not fitted twice
     AudioBuffer candidate; // only filled for the spectral slot during detection, and by process()
     bool haveCandidate = false;
@@ -308,6 +315,10 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
         const FiniteInput finite(y);
         r.mirrors = std::make_shared<const alias::MirrorModel>(alias::fitMirrors(finite.get()));
         r.detection = alias::toDetection(*r.mirrors, y);
+    } else if (id == "dropout") {
+        const FiniteInput finite(y);
+        r.drops = std::make_shared<const dropout::DropScan>(dropout::findDrops(finite.get()));
+        r.detection = dropout::toDetection(*r.drops, y);
     } else {
         r.detection = eng->detect(y);
     }
@@ -332,7 +343,10 @@ std::expected<AudioBuffer, std::string> processSlot(const std::string& id, const
     eng->setBypassed(false);
     AudioBuffer out;
     const auto* mirror = dynamic_cast<const alias::AliasEngine*>(eng.get());
-    auto rep = mirror && run.mirrors ? mirror->process(y, run.approved, *run.mirrors, out) : eng->process(y, run.approved, out);
+    const auto* level = dynamic_cast<const dropout::DropoutEngine*>(eng.get());
+    auto rep = mirror && run.mirrors ? mirror->process(y, run.approved, *run.mirrors, out)
+             : level && run.drops    ? level->process(y, run.approved, *run.drops, out)
+                                     : eng->process(y, run.approved, out);
     if (!rep) return std::unexpected(id + ": " + rep.error());
     if (!out.sameShape(y)) return std::unexpected(id + ": engine returned audio of a different shape");
     run.notes = std::move(rep->notes);
@@ -539,10 +553,11 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
         if (const auto* info = infoFor("dereverb")) f.diffuseLoHz = info->loHz;
         return f;
     }
-    if (id != "declick" && id != "decrackle" && id != "declip" && id != "dethump" && id != "transient") return f;
+    if (id != "declick" && id != "decrackle" && id != "declip" && id != "dethump" && id != "transient" && id != "dropout") return f;
     // 0.25 ms: the repairs stay inside their events. Transient Forge (smeared attacks): its only change is a gain
     // that turns a band down to its background inside the slow part before a hit, eased in and out over one 0.5 ms
-    // block, so the change inside the approved slow parts (+1 ms) is the repair.
+    // block, so the change inside the approved slow parts (+1 ms) is the repair. Dynamic Integrity (level drop-outs):
+    // its only change is one measured gain between the two edges of each drop-out, so that stretch is the repair.
     const auto pad = static_cast<std::size_t>(std::ceil((id == "transient" ? 0.001 : 0.00025) * fs));
     std::vector<std::pair<std::size_t, std::size_t>> raw;
     for (const auto& e : approved.events) {
@@ -1025,7 +1040,7 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
     const AudioBuffer& x = finite.get();
     if (x.channels() < 1 || x.frames() == 0) return std::unexpected("Continuum: empty audio");
     for (const auto& id : s.skip)
-        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, alias, comb, surgeon, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue)"));
+        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, dropout, hum, alias, comb, surgeon, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue)"));
     if (!(s.strength >= 0.0 && s.strength <= 1.0)) return std::unexpected("Continuum: strength must be 0-100%");
     for (const auto& [id, v] : s.slotStrength) {
         if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' in the per-module strengths");

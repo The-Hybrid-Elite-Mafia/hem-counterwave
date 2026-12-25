@@ -2,6 +2,7 @@
 
 #include "core/lab/SpectralDefects.h"
 #include "engines/stems/StemSession.h"
+#include "tests/qa_harness/LevelDrops.h"
 #include "tests/qa_harness/RateChange.h"
 #include "tests/qa_harness/SignalGenerators.h"
 #include "tests/qa_harness/SignalMetrics.h"
@@ -459,6 +460,21 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
         made("full mix, 32 kHz", mix(10, seed), 32000.0, leaky, leak, {"filter lets the copies through at -40 dB", "at -30 dB", "at -20 dB"});
         made("vocal stem, 24 kHz", stem(10, seed, 0), 24000.0, leaky, leak, {"filter lets the copies through at -40 dB", "at -30 dB", "at -20 dB"});
         made("full mix, 44.1 kHz", mix(10, seed), 44100.0, {Converter::Cubic, Converter::StraightLine, Converter::NearestSample}, {0.0, 0.0, 0.0}, {"cubic converter", "straight-line converter", "nearest-sample converter"});
+    }
+    // ---- 20 Dynamic Integrity: the level falls and comes back, six times in 10 seconds at drawn moments (LevelDrops.h)
+    {
+        auto drops = [&](const std::string& material, Mat mat, int channels) {
+            row("20 Dynamic Integrity", "dropout", material, std::move(mat), {"6 drop-outs of 6 dB", "6 drop-outs of 12 dB", "6 drop-outs of 20 dB"},
+                [=](Signal& x, int l) {
+                    const double db[] = {-6.0, -12.0, -20.0};
+                    const auto g = ::cw::leveldrops::gains(x.frames(), x.sampleRate, db[l], 6, seed);
+                    for (int c = 0; c < std::min(channels, x.channels()); ++c)
+                        for (std::size_t i = 0; i < x.frames(); ++i) x[c][i] = static_cast<float>(x[c][i] * g[i]);
+                });
+        };
+        drops("full mix", mix(10, seed), 2);
+        drops("full mix, left channel only", mix(10, seed), 1);
+        drops("vocal stem", stem(10, seed, 0), 2);
     }
     row("19 Codec Recovery", "comb", "full mix", mix(10, seed), {"3.1 ms echo at 0.15", "3.1 ms echo at 0.3", "3.1 ms echo at 0.6"},
         [](Signal& x, int l) { const double g[] = {0.15, 0.3, 0.6}; gen::combFilter(x, 3.1, g[l]); });

@@ -51,9 +51,9 @@ TEST(restoration_rack_is_honest_and_complete) {
         }
         notBuilt += m.kind == ModuleKind::NotBuilt;
     }
-    CHECK(slots.size() == 17u); // every Continuum engine slot is on the rack (v1.2.0: + dereverb 14, transient 15; v1.3.0: + comb 19, glue 26; repairs-clean-start: + surgeon 13, alias 18)
+    CHECK(slots.size() == 18u); // every Continuum engine slot is on the rack (v1.2.0: + dereverb 14, transient 15; v1.3.0: + comb 19, glue 26; repairs-clean-start: + surgeon 13, alias 18, dropout 20)
     CHECK(slots.size() == std::size(continuum::kSlots));
-    CHECK(notBuilt == 5); // v1.3.0: 19 (Comb Guard) and 26 (Glue Bus) are built; repairs-clean-start: 13 (Spectral Surgeon), 18 (Alias Guard)
+    CHECK(notBuilt == 4); // v1.3.0: 19 (Comb Guard) and 26 (Glue Bus) are built; repairs-clean-start: 13 (Spectral Surgeon), 18 (Alias Guard), 20 (Dynamic Integrity)
 }
 
 TEST(restoration_zero_state_and_controls) {

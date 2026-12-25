@@ -1,5 +1,21 @@
 # Repair research: what each repair must do
 
+## QUESTIONS FOR STEVE (your answers unlock the installer)
+
+No pass mark changes in any of these. Each one was skipped, nothing was changed.
+
+| | question | my pick |
+|---|---|---|
+| A | **Test singer.** The made-up voice has small clicks in it, so the last stem bleed check and the "clean song comes back untouched" check fail (finding 6, item 16). Make the test voice smooth? It is one line in the song maker; every test number moves a little. | yes |
+| B | **Windows and Linux test different songs** (explained below). Make both draw the same one? | yes |
+| C | **Space Reclaim.** Measure the room sound in the gaps and tails, where it is heard, instead of under the notes (same 3 dB mark)? As measured now, 5 of its 9 cases cannot reach the mark even with the answer known. | yes |
+| D | **Fizz Eraser.** Light and medium fizz are out of reach on the made-up song. Use a real fizzy song for that test? Needs a song from you. | yes |
+| E | **"Restored" when nothing was fixed.** The app says it and names the file `_RESTORED` (gate 8, 2 checks). A real bug, not on your list. Fix it? | yes |
+| G | **Gap Recovery** (not on your list, 1 check in gate 1). The app says its gap check is "built into Impulse Zero" but never switches it on. Switch it on? | yes |
+| H | **Haze depth** is a sound choice: Gentle takes a haze floor down by up to 10 dB, Deep by up to 12 dB. Right by ear? Does not hold up the installer. | listen first |
+
+Also wanted: 2 or 3 real songs with stems. Everything here is measured on made-up songs. (F, Sibilance on a full mix, was already on your list and is being worked on.)
+
 Branch `repairs-clean-start`. Written before the repair code was changed, kept up to date as each repair is worked on.
 For every item on the "what's broken" list: the published method, how the leading restoration tools are described to
 do it, and the plain requirement the code is checked against. Sources are at the end.
@@ -28,8 +44,8 @@ Read this first.
 "Passes" = every check of that repair in the damage test set (gate 7) passes on GitHub's Windows run with the marks
 unchanged. Nothing on this branch has been judged by ear, and no real AI song or real codec file has been run through it.
 
-Last Windows run read in full: commit 9555709 (Spectral Surgeon, run 51729126229): unit, Python and app tests all pass, **47 failed checks**
-(gate 1: 1, gate 2: 2, gate 5: 6, gate 7: 36, gate 8: 2) and 6 "not built" rows; the thread checker passes. (Clicks in one channel, commit 31f6f6b: 47 and 7 rows. Warble commit e569603: 54. Shimmer commit 722b3df: 49.) When this branch started it was 127 failed checks (gate 7:
+Last Windows run read in full: commit c8ebdbf (Alias Guard, run 51757079663): unit, Python and app tests all pass, **47 failed checks**
+(gate 1: 1, gate 2: 2, gate 5: 6, gate 7: 36, gate 8: 2) and 5 "not built" rows. (At the switch to the second half of the list, commit 0e10840: 73 and 7 rows.) When this branch started it was 127 failed checks (gate 7:
 105) and the same 7 rows.
 
 ### Done: in the app, tested, pushed
@@ -52,7 +68,8 @@ Last Windows run read in full: commit 9555709 (Spectral Surgeon, run 51729126229
 | 14 | Atmos Air Clean, the shimmer half (4), and its part of the safety checks (20) | passes, 10 of 10 (3.9 / 5.1 / 6.5 dB) |
 | 15 | Impulse Zero on the Windows song (11) | passes, 10 of 10 (8.97 / 28.49 / 34.49 dB) |
 | 16 | Spectral Surgeon (21) | **new; passes on Windows and Linux, 40 of 40** |
-| 17 | Alias Guard (22) | **new; Linux: passes, 30 of 30. Windows still to be read** |
+| 17 | Alias Guard (22) | **new; passes on Windows and Linux, 30 of 30** |
+| 18 | Dynamic Integrity (23) | **new; Linux: 7 of 9 cases pass; 6 dB drops in a full mix do not (see half done). Windows still to be read** |
 
 ### Half done
 
@@ -61,33 +78,19 @@ Last Windows run read in full: commit 9555709 (Spectral Surgeon, run 51729126229
 | Sibilance Zero, full mix (5) | Reads 0.00 / 0.00 / 0.80 dB. In the test mix a hi-hat lands on most S sounds; needs an S finder that works under a hat. Not built. Gate 5's "spectral repair" check (2.914 dB, mark 3) is the same question. | 5 (gate 7), 1 (gate 5) |
 | Fizz Eraser (1) | Not fixed. Light and medium are out of reach as the test is built (fairness finding 4). | 12 (gate 7), 1 (gate 2), 2 (gate 5) |
 | Space Reclaim (14) | Engine not changed. 5 of the 9 marks cannot be met on the test's measure even with the answer known (fairness finding 5). | 18 (gate 7), 1 (gate 2), 2 (gate 5) |
+| Dynamic Integrity (23), 6 dB drops in a full mix | 1.3 dB (mark 3). A drum hit or a new note right on an edge hides so small a step; 12 and 20 dB pass. | 2 (gate 7) |
 | AUTO RESTORE on a clean song (16) | Cause found: the test song's voice has real clicks (fairness finding 6). App not changed. | 1 (gate 5) |
 | Safety checks (20) | Drum hits, warble, shimmer done. Fizz and vocal room are not credited on purpose: see item 20. | in the rows of those repairs |
 
 ### Not started
 
-- Dynamic Integrity (23): not built.
 - Windows installer (24): the build already makes it by itself, tests that it installs, runs and uninstalls, and hands it out, but only when
   every check above passes. It needs no new code; it needs the open checks settled.
 
 ### Next, in this order
 
-1. Dynamic Integrity (23).
-2. The owner's answers below; then the Windows installer (24).
-
-### Waiting on the owner (the installer needs these)
-
-1. **Test voice has clicks in it** (finding 6, item 16): OK to make the test voice smooth? One line in the song
-   maker; every test song changes a little, so every number moves a little.
-2. **Windows and Linux test different songs** (top of this file): OK to make them draw the same one?
-3. **Space Reclaim**: keep the measure and accept that 5 of 9 marks cannot be met, or measure the room in the gaps and
-   tails where the dry sound is quiet (same 3 dB mark)?
-4. **Fizz test**: light and medium cannot be reached unless the test's fizz is changed or a real fizzy song is used.
-5. **"Restored" when nothing was repaired** (gate 8, 2 checks): real bug, not on the list. Fix it?
-6. **Sibilance on a full mix**: build the S finder that works under a hat, or leave it as a stem repair?
-7. **Haze depth** is a sound choice: Gentle takes a haze floor down by up to 10 dB, Deep by up to 12 dB.
-8. **Module 16 Gap Recovery** (not on the list, 1 check in gate 1): the app says the gap arbiter is "built into Impulse Zero" but never
-   switches it on. Switch it on, or change the text?
+1. Sibilance Zero on a full mix (5), Fizz Eraser (1), Space Reclaim (14): one more honest try each.
+2. Your answers at the top of this file; then the Windows installer (24).
 
 ---
 
@@ -1512,9 +1515,50 @@ Allowing any old rate: one in four raw synth tunes was called faulty. Free gains
 - Lo-fi samplers do this on purpose. Then switch it off; the app cannot know.
 - **Not proven:** no real song with this fault was available, and whether AI songs have it is unknown. Not judged by ear.
 
-## Item 23. Dynamic Integrity
+## Item 23. Dynamic Integrity (built 2026-12-25)
 
-Not built yet. Researched when its turn comes; nothing is claimed here yet.
+**What the fault is.** The level of the whole channel falls for a moment, everything by the same amount, and comes back: a bad file join, a worn tape, a converter or a plugin that ducks for
+an instant. The song runs on under it, only quieter. (The rack calls this module "dynamics repair". Undoing a compressor needs the compressor's settings [GR13]; from the finished song
+alone only a trained network has been shown to try [DYN24]. That is not what is built here.)
+
+**What is published.** Gap filling: stretches that are *gone* are filled from both sides with an AR model of the notes [J86][RXD]. For a stretch that is only quieter, codec and splice patents were
+found and **no published method**. What is built here is our own, from textbook parts: AR gap filling with one more unknown, the gain between the two sides.
+
+**What the repair must do.** Find the moment, name the gain, put the edges where they are, divide by the gain. Leave gates, chops, tremolo, side-chain pumping, stops and re-struck synth notes alone, bit for bit.
+
+**What was built** (`engines/dropout`, chain slot `dropout` after the pop repair, command line `counterwave_cli dropout`):
+
+1. Edges: in ten bands of 750 Hz the notes are run through a 12 ms gap from both sides; least squares names the level step and its margin of error in each band. Bands that can tell must agree.
+2. Pairs: a step down and a step up with the same gain, 25 to 300 ms apart. If one edge is certain and has no partner, the partner is looked for from outside: the notes are forecast into the
+   drop at the gain that is now known, 5 ms at a time.
+3. Proof on the wave itself: at both edges the notes as they would have run on, times one straight fade and one gain, must explain nearly all of the sound, and far better than "nothing fell".
+4. A repair that would leave a spike at an edge is dropped. Dips that keep time are an effect: all of them are left alone. So is a song full of sharp falls that never come back sharply.
+5. Repair: divided by the gain. The safety checks credit the change inside the drop.
+
+**Numbers** (Linux, gate 7, whole chain with safety checks; error against the clean song, mark 3 dB; six drops in 10 seconds at drawn moments, 30 to 200 ms, edges 1 to 6 ms):
+
+| | 6 dB | 12 dB | 20 dB |
+|---|---|---|---|
+| vocal stem | 3.57 | 3.28 | 3.30 |
+| full mix | **1.33 FAIL** | 4.23 | 4.63 |
+| full mix, left channel only | **1.35 FAIL** | 4.21 | 4.22 |
+
+The number says how many of the six were found: each one found is nearly gone, each one missed stays. With other drawn moments the vocal stem reads 2.8 to 30 dB and the mix 0.2 to 7 dB.
+
+- Found: 318 of 432 drops in keys, bass, voice, plucked strings and mixes (12 songs, 3 depths). Every single one came at least 10 dB nearer to the clean song; the gain is off by 2.4 dB at worst, mostly under 0.5 dB.
+- New full mixes only: 24 / 34 / 35 of 60 found at 6 / 12 / 20 dB. In a 4-minute song with 8 drops: all 8, both channels, nothing else.
+- Untouched, bit for bit: clean mixes, stems and lab sounds; 120 synth tunes made to look like drops (notes let go and struck again); 216 songs with meant dips (pumping, tremolo, 16th gates, stops).
+- Time: 4 to 5 s for a 4-minute song, 12 s with 60 drops in it. A dense chopped synth is slower (about 5 s for 30 s of music).
+
+**What was tried and thrown out.** Placing an edge band by band (wrong in weak bands): now on the added-up wave. Judging only the bands that can tell: one more drop found, one synth tune
+wrongly changed. Allowing edges longer than 8 ms: synth releases were taken for drops.
+
+**Known limits.**
+- An edge right under a drum hit or a new note is often missed, most of all when the drop is only 6 dB. Then the drop stays as it is.
+- Nothing is found in drums or hats alone: no notes run on there.
+- Only drops of 4 to 26 dB, 25 to 300 ms, with edges up to 8 ms. Not jumps to a louder level, not slow fades, not full silence (that is a gap).
+- One single meant dip that looks exactly like a fault (a one-off gate) cannot be told from one. Switch the module off then.
+- **Not proven:** no real recording with this fault was available. Not judged by ear.
 
 ---
 
@@ -1615,6 +1659,11 @@ Not built yet. Researched when its turn comes; nothing is claimed here yet.
   https://www.izotope.com/en/learn/removing-intermittent-noises-using-rx
 - [RXDB] iZotope RX, De-bleed module, user manual (read through a search summary).
   https://s3.amazonaws.com/izotopedownloads/docs/rx9/en/de-bleed/index.html
+- [RXD] iZotope, "Removing dropouts and gaps using RX" (search summary only). https://www.izotope.com/en/learn/removing-dropouts-and-gaps-using-rx
+- [GR13] S. Gorlow, J. Reiss, "Model-based inversion of dynamic range compression", IEEE TASLP 2013 (search summary only).
+  https://joshreiss.github.io/documents/2013/Gorlow%20Reiss%20-%20IEEE%20TASLP%202013.pdf
+- [DYN24] Undoing dynamic range compression with a trained model, 2024 (search summary only). https://arxiv.org/html/2411.04337v1
+- Drop-out and splice patents looked through (search summaries only): US 9799344, US 11183202, US 10152982, US 10176813, US 6044338, US 7039835, US 8463220, US 10079025.
 - [E03] P. Esquef et al., "Removal of long pulses from audio signals using two-pass split-window filtering", AES.
   https://www.aes.org/e-lib/browse.cfm?elib=12221
 - [A20] Low-frequency pulse suppression, open paper. https://arxiv.org/abs/2005.14181

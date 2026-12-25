@@ -30,6 +30,7 @@
 #include "engines/dereverb/Dereverb.h"
 #include "engines/transient/TransientForge.h"
 #include "engines/alias/AliasEngine.h"
+#include "engines/dropout/DropoutEngine.h"
 #include "engines/comb/CombGuard.h"
 #include "engines/glue/GlueBus.h"
 #include "engines/dethump/Dethump.h"
@@ -103,6 +104,7 @@ int usage() {
         "                          [--set force=1]   (SPACE RECLAIM: diffuse room / reverb reduction, stereo)\n"
         "  counterwave_cli transient <in.wav> [<out.wav>] [--difference removed.wav] [--set min_smear_ms=2-40]\n"
         "                          [--set reduction_db=3-30] [--set enhance_db=0-6]   (TRANSIENT FORGE: smeared attacks)\n"
+        "  counterwave_cli dropout   <in.wav> [<out.wav>] [--difference restored.wav]  (short level drop-outs: the whole sound falls and comes back)\n"
         "  counterwave_cli alias     <in.wav> [<out.wav>] [--difference removed.wav]   (mirrored copies left by a bad sample-rate change)\n"
         "  counterwave_cli comb      <in.wav> [<out.wav>] [--difference removed.wav] [--set min_gain=0.05-0.9] [--set force=1]\n"
         "                          (COMB GUARD: a fixed short echo inside a channel, 0.7-12 ms, hollow / phasey sound)\n"
@@ -1304,6 +1306,7 @@ int main(int argc, char** argv) {
     if (cmd == "denoise" && argc >= 3) { denoise::DenoiseEngine e; return cmdImpulseEngine(argc, argv, e, "noise floor", nullptr); }
     if (cmd == "dereverb" && argc >= 3) { dereverb::DereverbEngine e; return cmdImpulseEngine(argc, argv, e, "room / reverb", nullptr); }
     if (cmd == "transient" && argc >= 3) { transient::TransientEngine e; return cmdImpulseEngine(argc, argv, e, "smeared attacks", nullptr); }
+    if (cmd == "dropout" && argc >= 3) { dropout::DropoutEngine e; return cmdImpulseEngine(argc, argv, e, "level drop-outs", nullptr); }
     if (cmd == "alias" && argc >= 3) { alias::AliasEngine e; return cmdImpulseEngine(argc, argv, e, "mirrored copies", nullptr); }
     if (cmd == "comb" && argc >= 3) { comb::CombEngine e; return cmdImpulseEngine(argc, argv, e, "comb filtering", nullptr); }
     if (cmd == "glue" && argc >= 3) { glue::GlueEngine e; return cmdImpulseEngine(argc, argv, e, "glue bus", nullptr); }

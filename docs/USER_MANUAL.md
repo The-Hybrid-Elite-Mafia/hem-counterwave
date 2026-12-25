@@ -66,6 +66,10 @@ Doing it by hand, step by step:
      one, it names the old rate and subtracts the copies. The fault must run through the song; if only one instrument has
      it, repair that stem. Lo-fi samplers make this sound on purpose: switch the module off if you want to keep it. It is
      part of the normal scan.
+     **20 DYNAMIC INTEGRITY** looks for moments where the whole channel suddenly drops in level (4 to 26 dB, 25 to 300
+     ms) and comes back, as after a bad file join, and turns exactly those moments back up. Gates, chops, tremolo and
+     side-chain pumping are left alone. It needs notes that run on through the drop: it finds nothing in drums or hats
+     alone, and it can miss a drop that starts or ends right under a drum hit. It is part of the normal scan.
      **13 SPECTRAL SURGEON** repairs only the boxes you draw in the SPECTRAL SURGERY tab; see "Drawing repairs" below.
      **26 MASTER & FINISH** runs the **GLUE BUS**: a mix-bus compressor with a 2-band dynamic EQ, for "depth" and glue.
      It is a finish, not a repair, so it is off unless you switch it on (also `continuum --glue`). The slider is the
@@ -162,7 +166,7 @@ In the program folder:
 
 * Rack modules marked NOT BUILT have no engine of their own: 12 VOCAL RECONSTRUCT (the AI vocal rebuild works on a
   vocal stem in a stem folder instead), 16 GAP RECOVERY (built into 01 IMPULSE ZERO, no separate control),
-  20 DYNAMIC INTEGRITY, 22 STEM SURGERY (stem folders are cleaned on the QUICK CLEAN screen) and 24 GENERATIVE LAB
+  22 STEM SURGERY (stem folders are cleaned on the QUICK CLEAN screen) and 24 GENERATIVE LAB
   (AI Rebuild works on stem folders).
 * No ASIO driver or live input processing; playback uses the Windows audio system.
 * No project save/load: export the files you want to keep.

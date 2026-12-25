@@ -4,6 +4,7 @@
 #include "core/engine/Engine.h"
 #include "engines/air/Air.h"
 #include "engines/alias/AliasEngine.h"
+#include "engines/dropout/DropoutEngine.h"
 #include "engines/clean/AutoChain.h"
 #include "engines/comb/CombGuard.h"
 #include "engines/declick/DeclickEngine.h"
@@ -21,6 +22,7 @@
 #include "engines/surgeon/Surgeon.h"
 #include "engines/transient/TransientForge.h"
 #include "engines/warble/Warble.h"
+#include "tests/qa_harness/LevelDrops.h"
 #include "tests/qa_harness/RateChange.h"
 #include "tests/qa_harness/SignalGenerators.h"
 #include "tests/qa_harness/SignalMetrics.h"
@@ -256,6 +258,13 @@ ArtifactCase combCase(double fs, std::uint64_t seed) {
     // lands on the voice/keys pitch period (A3) and Comb Guard leaves the comb "unconfirmed" by design (its held-note
     // safeguard): a documented limit.
     return bedCase(fs, 10.0, seed, "comb filter, 3.1 ms echo at 0.25", [](Signal& s) { gen::combFilter(s, 3.1, 0.25); });
+}
+ArtifactCase levelDropCase(double fs, std::uint64_t seed) {
+    return bedCase(fs, 10.0, seed, "6 drop-outs of 12 dB at drawn moments, 30-200 ms", [=](Signal& s) {
+        const auto g = ::cw::leveldrops::gains(s.frames(), fs, -12.0, 6, seed);
+        for (int c = 0; c < s.channels(); ++c)
+            for (std::size_t i = 0; i < s.frames(); ++i) s[c][i] = static_cast<float>(s[c][i] * g[i]);
+    });
 }
 ArtifactCase mirrorCase(double fs, std::uint64_t seed) {
     ArtifactCase c;
@@ -746,6 +755,8 @@ std::vector<Registered> build() {
         [] { return std::make_unique<e::transient::TransientEngine>(); }, {"smeared-attack"}, smearCase);
     add(engineInfo("warble", "engines/warble", "HARMONIC INTEGRITY: independent jitter between harmonics", 3.0), [] { return std::make_unique<e::warble::WarbleEngine>(); },
         {"warble"}, warbleCase);
+    add(engineInfo("dropout", "engines/dropout", "DYNAMIC INTEGRITY: short level drop-outs brought back up", 3.0, true), [] { return std::make_unique<e::dropout::DropoutEngine>(); },
+        {"level-drop"}, levelDropCase);
     add(engineInfo("alias", "engines/alias", "ALIAS GUARD: mirrored copies left by a bad sample-rate change", 10.0), [] { return std::make_unique<e::alias::AliasEngine>(); },
         {"mirror-images"}, mirrorCase);
     add(engineInfo("comb", "engines/comb", "COMB GUARD: a fixed short echo inside a channel, undone exactly", 10.0), [] { return std::make_unique<e::comb::CombEngine>(); },

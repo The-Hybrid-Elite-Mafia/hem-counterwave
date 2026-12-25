@@ -21,6 +21,7 @@
 #include "core/validation/Metrics.h"
 #include "engines/air/Air.h"
 #include "engines/alias/AliasEngine.h"
+#include "engines/dropout/DropoutEngine.h"
 #include "engines/comb/CombGuard.h"
 #include "engines/declick/DeclickEngine.h"
 #include "engines/declip/Declip.h"
@@ -35,6 +36,7 @@
 #include "engines/transient/TransientForge.h"
 #include "engines/warble/Warble.h"
 #include "tests/TestHarness.h"
+#include "tests/qa_harness/LevelDrops.h"
 #include "tests/qa_harness/RateChange.h"
 
 #include <algorithm>
@@ -366,6 +368,17 @@ Scene combScene() {
     return s;
 }
 
+Scene dropScene() {
+    Scene s;
+    s.clean = asFloat32(lab::makeCleanStereo(lab::Material::Mix, kFs, 10.0, 11));
+    s.dirty = s.clean;
+    const auto g = leveldrops::gains(s.clean.frames(), kFs, -12.0, 6, 11);
+    for (int c = 0; c < s.dirty.channels(); ++c)
+        for (std::size_t i = 0; i < g.size(); ++i) s.dirty.channel(c)[i] *= g[i];
+    s.dirty = asFloat32(s.dirty);
+    return s;
+}
+
 Scene mirrorScene() {
     Scene s;
     const auto p = ratechange::change(lab::makeCleanStereo(lab::Material::Mix, kFs, 10.0, 11), 32000.0, ratechange::Converter::StraightLine);
@@ -508,6 +521,7 @@ const std::vector<Probe>& probes() {
         {"defizz", [] { return std::make_unique<defizz::DefizzEngine>(); }, {}, {"fizz"}, fizz, 2.0, false},
         {"hum", [] { return std::make_unique<hum::HumEngine>(); }, {}, {"hum", "steady-tone"}, humScene, 10.0, true},
         {"comb", [] { return std::make_unique<comb::CombEngine>(); }, {}, {"comb-filter"}, combScene, 10.0, false},
+        {"dropout", [] { return std::make_unique<dropout::DropoutEngine>(); }, {}, {"level-drop"}, dropScene, 3.0, true},
         {"alias", [] { return std::make_unique<alias::AliasEngine>(); }, {}, {"mirror-images"}, mirrorScene, 10.0, false},
         {"dereverb", [] { return std::make_unique<dereverb::DereverbEngine>(); }, {}, {"excess-reverb"}, reverb, 1.0, false},
         {"transient", [] { return std::make_unique<transient::TransientEngine>(); }, {}, {"smeared-attack"}, smear, 1.0, false},
@@ -534,6 +548,7 @@ TEST(engine_matrix_denoise) { runProbe(*probe("denoise")); }
 TEST(engine_matrix_defizz) { runProbe(*probe("defizz")); }
 TEST(engine_matrix_hum) { runProbe(*probe("hum")); }
 TEST(engine_matrix_comb) { runProbe(*probe("comb")); }
+TEST(engine_matrix_dropout) { runProbe(*probe("dropout")); }
 TEST(engine_matrix_alias) { runProbe(*probe("alias")); }
 TEST(engine_matrix_dereverb) { runProbe(*probe("dereverb")); }
 TEST(engine_matrix_transient) { runProbe(*probe("transient")); }
@@ -581,7 +596,7 @@ TEST(engine_matrix_covers_every_engine_slot) {
     // every Continuum slot that is one IEngine is in the matrix; "spectral" (the Gentle / Deep auto-chain stages) and
     // "glue" (a finish) have their own checks (test_autochain.cpp, engine_matrix_glue_finish); so has "surgeon", which works only
     // in boxes the user draws (test_spectral_surgeon.cpp)
-    const char* slots[] = {"declip", "declick", "decrackle", "dethump", "hum", "alias", "comb", "denoise", "dereverb", "transient",
+    const char* slots[] = {"declip", "declick", "decrackle", "dethump", "dropout", "hum", "alias", "comb", "denoise", "dereverb", "transient",
                            "defizz", "warble", "stereo", "air"};
     for (const char* s : slots) CHECK(probe(s) != nullptr);
     CHECK(probes().size() == std::size(slots));
