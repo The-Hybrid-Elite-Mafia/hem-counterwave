@@ -103,6 +103,8 @@ add_library(cw_core STATIC
   engines/air/Air.cpp
   engines/declip/Declip.cpp
   engines/surgeon/Surgeon.cpp
+  engines/alias/MirrorFit.cpp
+  engines/alias/AliasEngine.cpp
   engines/stereo/StereoPhase.cpp
   engines/hum/HumNull.cpp
   engines/warble/HarmonicLock.cpp
@@ -302,6 +304,7 @@ add_executable(counterwave_tests
   tests/integration/test_haze_floor.cpp
   tests/integration/test_one_sided_clicks.cpp
   tests/integration/test_spectral_surgeon.cpp
+  tests/integration/test_alias_guard.cpp
   tests/integration/test_sparkle.cpp
   tests/integration/test_fixed_leak.cpp
   tests/integration/test_noise_fizz_air.cpp

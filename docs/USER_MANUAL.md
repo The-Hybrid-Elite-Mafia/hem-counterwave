@@ -61,6 +61,11 @@ Doing it by hand, step by step:
      **19 CODEC RECOVERY** runs **COMB GUARD**: it looks for a comb filter inside each channel (the song plus a copy
      of itself a few milliseconds later, which sounds hollow or "phasey") and, only when it is sure, undoes it
      exactly. It is part of the normal scan. None of the Suno songs tested so far had one.
+     **18 ALIAS GUARD** looks for a bad sample-rate change: a song made at, say, 32 kHz and brought up without a proper
+     filter carries mirrored copies of itself in the top end (gritty, metallic, not following the key). When it can prove
+     one, it names the old rate and subtracts the copies. The fault must run through the song; if only one instrument has
+     it, repair that stem. Lo-fi samplers make this sound on purpose: switch the module off if you want to keep it. It is
+     part of the normal scan.
      **13 SPECTRAL SURGEON** repairs only the boxes you draw in the SPECTRAL SURGERY tab; see "Drawing repairs" below.
      **26 MASTER & FINISH** runs the **GLUE BUS**: a mix-bus compressor with a 2-band dynamic EQ, for "depth" and glue.
      It is a finish, not a repair, so it is off unless you switch it on (also `continuum --glue`). The slider is the
@@ -156,7 +161,7 @@ In the program folder:
 ## 6. What it does not do (yet)
 
 * Rack modules marked NOT BUILT have no engine of their own: 12 VOCAL RECONSTRUCT (the AI vocal rebuild works on a
-  vocal stem in a stem folder instead), 16 GAP RECOVERY (built into 01 IMPULSE ZERO, no separate control), 18 ALIAS GUARD,
+  vocal stem in a stem folder instead), 16 GAP RECOVERY (built into 01 IMPULSE ZERO, no separate control),
   20 DYNAMIC INTEGRITY, 22 STEM SURGERY (stem folders are cleaned on the QUICK CLEAN screen) and 24 GENERATIVE LAB
   (AI Rebuild works on stem folders).
 * No ASIO driver or live input processing; playback uses the Windows audio system.

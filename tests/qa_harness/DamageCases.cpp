@@ -2,6 +2,7 @@
 
 #include "core/lab/SpectralDefects.h"
 #include "engines/stems/StemSession.h"
+#include "tests/qa_harness/RateChange.h"
 #include "tests/qa_harness/SignalGenerators.h"
 #include "tests/qa_harness/SignalMetrics.h"
 
@@ -19,6 +20,12 @@ AudioBuffer toBuffer(const Signal& s) {
     for (int c = 0; c < s.channels(); ++c)
         for (std::size_t i = 0; i < s.frames(); ++i) b.channel(c)[i] = s[c][i];
     return b;
+}
+Signal toSignal(const AudioBuffer& b) {
+    Signal s(b.channels(), b.frames(), b.sampleRate());
+    for (int c = 0; c < b.channels(); ++c)
+        for (std::size_t i = 0; i < b.frames(); ++i) s[c][i] = static_cast<float>(b.channel(c)[i]);
+    return s;
 }
 void addScaled(Signal& x, const AudioBuffer& d) {
     for (int c = 0; c < x.channels(); ++c)
@@ -431,6 +438,28 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
                              d.c.defectUnit = "dB of the lock-in pitch error (cents rms)";
                              return d;
                          }});
+    // ---- 18 Alias Guard: a song made at an old sample rate and brought up badly. The clean version is the same conversion without the copies.
+    {
+        using ::cw::ratechange::Converter;
+        auto made = [&](const std::string& material, Mat mat, double oldRate, std::array<Converter, 3> how, std::array<double, 3> leakDb, std::array<std::string, 3> names) {
+            for (std::size_t l = 0; l < 3; ++l)
+                v.push_back({"18 Alias Guard", "alias", material, kLevels[l], [=] {
+                                 DamageCase d{"18 Alias Guard", "alias", material, kLevels[l], {}, {}, {}};
+                                 Material m = mat();
+                                 const auto p = ::cw::ratechange::change(toBuffer(m.clean), oldRate, how[l], leakDb[l]);
+                                 d.c.name = names[l];
+                                 d.c.clean = toSignal(p.clean);
+                                 d.c.dirty = toSignal(p.dirty);
+                                 d.hits = std::move(m.hits);
+                                 return d;
+                             }});
+        };
+        constexpr std::array<Converter, 3> leaky{Converter::LeakyFilter, Converter::LeakyFilter, Converter::LeakyFilter};
+        const std::array<double, 3> leak{-40.0, -30.0, -20.0};
+        made("full mix, 32 kHz", mix(10, seed), 32000.0, leaky, leak, {"filter lets the copies through at -40 dB", "at -30 dB", "at -20 dB"});
+        made("vocal stem, 24 kHz", stem(10, seed, 0), 24000.0, leaky, leak, {"filter lets the copies through at -40 dB", "at -30 dB", "at -20 dB"});
+        made("full mix, 44.1 kHz", mix(10, seed), 44100.0, {Converter::Cubic, Converter::StraightLine, Converter::NearestSample}, {0.0, 0.0, 0.0}, {"cubic converter", "straight-line converter", "nearest-sample converter"});
+    }
     row("19 Codec Recovery", "comb", "full mix", mix(10, seed), {"3.1 ms echo at 0.15", "3.1 ms echo at 0.3", "3.1 ms echo at 0.6"},
         [](Signal& x, int l) { const double g[] = {0.15, 0.3, 0.6}; gen::combFilter(x, 3.1, g[l]); });
     // ---- 13 Spectral Surgeon: one noise, one box drawn around it a little too large, as by hand. Levels are re the song's RMS.

@@ -3,6 +3,7 @@
 #include "apps/studio/PlaybackEngine.h"
 #include "core/engine/Engine.h"
 #include "engines/air/Air.h"
+#include "engines/alias/AliasEngine.h"
 #include "engines/clean/AutoChain.h"
 #include "engines/comb/CombGuard.h"
 #include "engines/declick/DeclickEngine.h"
@@ -20,6 +21,7 @@
 #include "engines/surgeon/Surgeon.h"
 #include "engines/transient/TransientForge.h"
 #include "engines/warble/Warble.h"
+#include "tests/qa_harness/RateChange.h"
 #include "tests/qa_harness/SignalGenerators.h"
 #include "tests/qa_harness/SignalMetrics.h"
 
@@ -254,6 +256,14 @@ ArtifactCase combCase(double fs, std::uint64_t seed) {
     // lands on the voice/keys pitch period (A3) and Comb Guard leaves the comb "unconfirmed" by design (its held-note
     // safeguard): a documented limit.
     return bedCase(fs, 10.0, seed, "comb filter, 3.1 ms echo at 0.25", [](Signal& s) { gen::combFilter(s, 3.1, 0.25); });
+}
+ArtifactCase mirrorCase(double fs, std::uint64_t seed) {
+    ArtifactCase c;
+    c.name = "made at 32 kHz, brought up by a filter that lets the mirrored copies through at -20 dB";
+    auto p = ::cw::ratechange::change(toBuffer(gen::musicBed(fs, 8.0, seed, false, 132.0).mix), 32000.0, ::cw::ratechange::Converter::LeakyFilter, -20.0);
+    c.clean = toSignal(p.clean); // the same conversion without the copies
+    c.dirty = toSignal(p.dirty);
+    return c;
 }
 ArtifactCase reverbCase(double fs, std::uint64_t seed) {
     // Space Reclaim cuts reverb where it is heard on its own: in the tails between notes and hits. Its material here
@@ -736,6 +746,8 @@ std::vector<Registered> build() {
         [] { return std::make_unique<e::transient::TransientEngine>(); }, {"smeared-attack"}, smearCase);
     add(engineInfo("warble", "engines/warble", "HARMONIC INTEGRITY: independent jitter between harmonics", 3.0), [] { return std::make_unique<e::warble::WarbleEngine>(); },
         {"warble"}, warbleCase);
+    add(engineInfo("alias", "engines/alias", "ALIAS GUARD: mirrored copies left by a bad sample-rate change", 10.0), [] { return std::make_unique<e::alias::AliasEngine>(); },
+        {"mirror-images"}, mirrorCase);
     add(engineInfo("comb", "engines/comb", "COMB GUARD: a fixed short echo inside a channel, undone exactly", 10.0), [] { return std::make_unique<e::comb::CombEngine>(); },
         {"comb-filter"}, combCase);
     v.push_back({"surgeon", "engines/surgeon", [] {

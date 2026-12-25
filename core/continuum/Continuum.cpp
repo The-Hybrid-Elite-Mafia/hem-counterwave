@@ -13,6 +13,7 @@
 #include "engines/denoise/Denoise.h"
 #include "engines/dereverb/Dereverb.h"
 #include "engines/dethump/Dethump.h"
+#include "engines/alias/AliasEngine.h"
 #include "engines/comb/CombGuard.h"
 #include "engines/glue/GlueBus.h"
 #include "engines/transient/TransientForge.h"
@@ -58,6 +59,9 @@ const SlotInfo kInfo[] = {
      "only the pulse samples are replaced", "dense rolls are protected", "the replaced samples"},
     {"hum", "Hum and steady-tone removal (Hum Null)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
      "only the fitted steady tones are subtracted", "everything that is not a never-moving tone", "nothing"},
+    {"alias", "Mirror-image removal (Alias Guard)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
+     "the mirrored copies a bad sample-rate change left behind are subtracted", "everything that is not such a copy; a second of the song that would not get better by it",
+     "the old sample rate and the size of the copies (measured)"},
     {"comb", "Comb filter removal (Comb Guard)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
      "a fixed short copy of the signal inside a channel (hollow, phasey notches) is undone with its exact inverse",
      "everything else: the inverse filter only cancels the measured echo", "the echo delay and strength (measured)"},
@@ -105,6 +109,7 @@ std::unique_ptr<IEngine> makeEngine(const std::string& id) {
     if (id == "denoise") return std::make_unique<denoise::DenoiseEngine>();
     if (id == "dereverb") return std::make_unique<dereverb::DereverbEngine>();
     if (id == "transient") return std::make_unique<transient::TransientEngine>();
+    if (id == "alias") return std::make_unique<alias::AliasEngine>();
     if (id == "comb") return std::make_unique<comb::CombEngine>();
     if (id == "surgeon") return std::make_unique<surgeon::SurgeonEngine>();
     if (id == "glue") return std::make_unique<glue::GlueEngine>();
@@ -124,6 +129,7 @@ bool actionable(const std::string& slot, const DetectedEvent& e, bool deep) {
     if (slot == "denoise") return e.kind == "noise-floor";
     if (slot == "dereverb") return e.kind == "excess-reverb";
     if (slot == "transient") return e.kind == "smeared-attack";
+    if (slot == "alias") return e.kind == "mirror-images";
     if (slot == "comb") return e.kind == "comb-filter";
     if (slot == "surgeon") return e.kind == "box-turn-down" || e.kind == "box-rebuild";
     if (slot == "glue") return e.kind == "glue-bus";
@@ -224,6 +230,7 @@ struct SlotRun {
     double hazeCutDb = 0.0;                                         // ... by at most this
     std::shared_ptr<const std::vector<clean::Sparkle>> sparkles;    // spectral slot: sparkles (shimmer) subtracted
     double sparkleShare = 0.0;                                      // ... by this much of their level
+    std::shared_ptr<const alias::MirrorModel> mirrors;              // alias slot: the fitted copies, so they are not fitted twice
     AudioBuffer candidate; // only filled for the spectral slot during detection, and by process()
     bool haveCandidate = false;
     std::vector<std::string> notes; // what the engine said it did (filled by processSlot)
@@ -297,7 +304,13 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
     if (!eng) return std::unexpected("unknown engine slot " + id);
     if (auto c = eng->configure(y.sampleRate(), y.channels()); !c) return std::unexpected(id + ": " + c.error());
     if (auto* sg = dynamic_cast<surgeon::SurgeonEngine*>(eng.get())) sg->setBoxes(s.boxes);
-    r.detection = eng->detect(y);
+    if (id == "alias") {
+        const FiniteInput finite(y);
+        r.mirrors = std::make_shared<const alias::MirrorModel>(alias::fitMirrors(finite.get()));
+        r.detection = alias::toDetection(*r.mirrors, y);
+    } else {
+        r.detection = eng->detect(y);
+    }
     r.approved.engineId = r.detection.engineId;
     r.approved.diagnostics = r.detection.diagnostics;
     for (const auto& e : r.detection.events) {
@@ -318,7 +331,8 @@ std::expected<AudioBuffer, std::string> processSlot(const std::string& id, const
         if (auto g = eng->setParameter("target_gr_db", std::clamp(s.glueAmountDb, 0.5, 8.0)); !g) return std::unexpected("glue: " + g.error());
     eng->setBypassed(false);
     AudioBuffer out;
-    auto rep = eng->process(y, run.approved, out);
+    const auto* mirror = dynamic_cast<const alias::AliasEngine*>(eng.get());
+    auto rep = mirror && run.mirrors ? mirror->process(y, run.approved, *run.mirrors, out) : eng->process(y, run.approved, out);
     if (!rep) return std::unexpected(id + ": " + rep.error());
     if (!out.sameShape(y)) return std::unexpected(id + ": engine returned audio of a different shape");
     run.notes = std::move(rep->notes);
@@ -448,6 +462,12 @@ std::shared_ptr<const std::vector<std::vector<float>>> hazeAllowance(const Audio
 
 Footprint footprintFor(const std::string& id, const DetectionResult& approved, std::size_t N, double fs) {
     Footprint f;
+    if (id == "alias") {
+        // The change is a sum of copies of the song itself, shifted by multiples of one old sample rate, whose sizes one
+        // half of the song predicted for the other: nothing but that fault is in it, so the whole change is the repair.
+        f.whole = !approved.events.empty();
+        return f;
+    }
     if (id == "stereo" || id == "comb") {
         // exact, all-or-nothing undo of a confirmed whole-song fault (polarity/delay; a feed-forward comb whose delay,
         // gain, persistence and second rahmonic all match): the whole change is the repair
@@ -1005,7 +1025,7 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
     const AudioBuffer& x = finite.get();
     if (x.channels() < 1 || x.frames() == 0) return std::unexpected("Continuum: empty audio");
     for (const auto& id : s.skip)
-        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, comb, surgeon, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue)"));
+        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, alias, comb, surgeon, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue)"));
     if (!(s.strength >= 0.0 && s.strength <= 1.0)) return std::unexpected("Continuum: strength must be 0-100%");
     for (const auto& [id, v] : s.slotStrength) {
         if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' in the per-module strengths");

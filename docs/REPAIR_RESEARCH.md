@@ -52,6 +52,7 @@ Last Windows run read in full: commit 31f6f6b (clicks in one channel, run 517158
 | 14 | Atmos Air Clean, the shimmer half (4), and its part of the safety checks (20) | passes, 10 of 10 (3.9 / 5.1 / 6.5 dB) |
 | 15 | Impulse Zero on the Windows song (11) | passes, 10 of 10 (8.97 / 28.49 / 34.49 dB) |
 | 16 | Spectral Surgeon (21) | **new; Linux: passes, 40 of 40. Windows still to be read** |
+| 17 | Alias Guard (22) | **new; Linux: passes, 30 of 30. Windows still to be read** |
 
 ### Half done
 
@@ -65,15 +66,14 @@ Last Windows run read in full: commit 31f6f6b (clicks in one channel, run 517158
 
 ### Not started
 
-- Alias Guard (22), Dynamic Integrity (23): not built.
+- Dynamic Integrity (23): not built.
 - Windows installer (24): the build already makes it by itself, tests that it installs, runs and uninstalls, and hands it out, but only when
   every check above passes. It needs no new code; it needs the open checks settled.
 
 ### Next, in this order
 
-1. Alias Guard (22).
-2. Dynamic Integrity (23).
-3. The owner's answers below; then the Windows installer (24).
+1. Dynamic Integrity (23).
+2. The owner's answers below; then the Windows installer (24).
 
 ### Waiting on the owner (the installer needs these)
 
@@ -1459,9 +1459,62 @@ Rebuilding everything in the box instead of what stands out: 1 to 27 dB worse.
 - A box drawn on clean music by mistake still changes it a little: -40 to -56 dB under the song.
 - A drum hit or a word that was under the noise does not come back.
 
-## Items 22-23. Alias Guard, Dynamic Integrity
+## Item 22. Alias Guard (built 2026-12-25)
 
-Not built yet. Researched when their turn comes; nothing is claimed here yet.
+**What the fault is.** Sound made at one sample rate and brought up to another without a proper filter carries copies of itself: a part at f comes
+back at k x old rate minus f and plus f, folded at half the new rate. The copies are mirrored or shifted, so they do not follow the key: a gritty, metallic
+top end. Neural audio models do the same inside when they stretch their layers ("upsampling artifacts", "spectral replicas") [PO21][SR21]; a finished file
+gets it from a cheap converter [AUD-m].
+
+**What is published.** Everything found is about *avoiding* the fault (better filters, anti-aliased oscillators [PEK][NAM], cleaner layers). One paper on
+taking aliasing out of a finished recording was found, by a trained network [EUS23]. **No published method for undoing mirror copies in a finished song was
+found**; what is built here is worked out from the textbook formula of the fault (standard): a copy is tied to its original cell by cell, same moment, same
+strength ratio, a phase that runs with the old rate.
+
+**What the repair must do.** Name the old rate. Subtract only what is such a copy. Prove it on sound the fit has not seen. Come back bit-identical on
+clean songs, stems, chip sounds, noise and on songs that were converted properly.
+
+**What was built** (`engines/alias`, chain slot `alias` after the hum, command line `counterwave_cli alias`):
+
+1. Every usual rate (8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48, 88.2, 96 kHz) is tried on the loudest 10 seconds: the sound below half of it is shifted to where its copies would
+   be, and least squares says how much of the song that explains. Fitted on every other second, judged on the seconds between.
+2. Two proofs that it is a converter and not music. No unrelated shift may explain a fifth as much (raw synth waves have overtones that line up under many shifts).
+   And the sound of 1.4 seconds earlier may not explain a fifth as much either (a held drone fits any moment, a copy only its own).
+3. The fit, on the loudest minute. The usual bad converters (nearest sample, straight line, cubic, 4-point polynomial, short sinc) have a known response, so their copies are known
+   even under the music; only the start phase is fitted. What is left, or everything when none fits, gets a smooth free gain per copy, up to 12 orders.
+4. The copies are subtracted. A free gain is only used where the copies are at least 15% of what is there; fainter ones are masked, and chance matches live
+   there. A second of the song that does not get quieter by it keeps its original sound.
+5. The safety checks credit the whole change: it is a sum of shifted copies of the song and nothing else.
+
+**Numbers** (Linux, gate 7, whole chain with safety checks; dB closer to the same conversion without the copies; the test's converters are written on their own and share no code
+with the engine):
+
+| | light | medium | heavy |
+|---|---|---|---|
+| full mix made at 32 kHz, filter leaks at -40 / -30 / -20 dB | 34.6 | 35.0 | 34.8 |
+| vocal stem made at 24 kHz, filter leaks at -40 / -30 / -20 dB | 38.2 | 38.2 | 38.2 |
+| full mix made at 44.1 kHz, cubic / straight line / nearest sample | 46.8 | 35.3 | 9.0 |
+
+A wider table (voice, keys, bass and drum stems and the full mix, seven conversions each from 16 to 44.1 kHz, 35 cases): 30 found, 3 to 84 dB better, none worse. The 5 left alone
+were fainter than -69 dB under the song.
+Untouched, bit for bit: clean mixes, stems and lab sounds (18), 24 raw synth tunes, 63 raw drones, noise, clicks, silence, and the 35 properly converted versions of the table above.
+Scan of a clean 4-minute song: 1.5 s. A song with the fault: 36 s, with the crudest converter 2.6 minutes (4 cores).
+
+**What was tried and thrown out.** Looking for the mirror line directly (cells multiplied across a mirror axis): sharp on a full mix, blind on a single voice or bass; now only used to find rival shifts.
+Allowing any old rate: one in four raw synth tunes was called faulty. Free gains from 1% instead of 15%: two voice stems with an almost silent fault came out 12 to 15 dB worse.
+
+**Known limits.**
+- The fault must run through the song or stem. A mix where only one instrument has it is left alone: repair that stem. If half of the loudest minute is clean, nothing is done.
+- Sound that was folded down on itself when a song was made at a *lower* rate without a filter is not undone: the original is not in the file.
+- A bad converter also dulls the top a little; that is not brought back.
+- Only the usual rates. A song that was also sped up or slowed down by a tape-style pitch change is not recognised.
+- Nearest-sample conversion is improved by 3 to 10 dB, not removed.
+- Lo-fi samplers do this on purpose. Then switch it off; the app cannot know.
+- **Not proven:** no real song with this fault was available, and whether AI songs have it is unknown. Not judged by ear.
+
+## Item 23. Dynamic Integrity
+
+Not built yet. Researched when its turn comes; nothing is claimed here yet.
 
 ---
 
@@ -1490,6 +1543,12 @@ Not built yet. Researched when their turn comes; nothing is claimed here yet.
   subtraction" (search summary only): https://phyweb.physics.nus.edu.sg/~phytanb/postprocessing.pdf
 - [H17] musical noise as isolated spots (ICASSP 2017, search summary only):
   https://personalpages.surrey.ac.uk/w.wang/papers/HamonERWP_ICASSP_2017.pdf
+- [EUS23] removing aliasing with a network, EUSIPCO 2023 (search summary only): https://eurasip.org/Proceedings/Eusipco/Eusipco2023/pdfs/0000321.pdf
+- [PEK][NAM] anti-aliased oscillators (search summaries only): https://ccrma.stanford.edu/~juhan/pubs/Pekonen2010ICGCS.pdf ,
+  https://mac.kaist.ac.kr/pubs/jnam-taslp2010.pdf
+- [PO21] J. Pons et al., "Upsampling artifacts in neural audio synthesis", 2021 (search summary only): https://arxiv.org/abs/2010.14356
+- [SR21] spectral replicas in neural vocoders (search summary only): https://arxiv.org/pdf/2111.11773
+- [AUD-m] mirror frequencies after resampling without a filter (search summary only): https://forum.audacityteam.org/t/mirror-frequencies-on-fft-spectrum/102806
 - [A25] Afchar et al., "A Fourier Explanation of AI-music Artifacts", ISMIR 2025 (search summary only): https://arxiv.org/html/2506.19108v1
 - [M01] R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum statistics",
   IEEE Trans. Speech and Audio Processing 9(5), 2001 (abstract and summaries only).

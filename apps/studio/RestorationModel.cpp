@@ -38,7 +38,7 @@ constexpr std::array<RackModule, kRackSize> kRackTable = {{
     {15, "TRANSIENT FORGE", ModuleKind::Engine, "transient", "Smeared-attack repair (pre-echo before hits). Off unless switched on: new"},
     {16, "GAP RECOVERY", ModuleKind::NotBuilt, "", "Built into IMPULSE ZERO (gap arbiter); no separate control"},
     {17, "HARMONIC INTEGRITY", ModuleKind::Engine, "warble", "Unsteady (warbling) harmonics"},
-    {18, "ALIAS GUARD", ModuleKind::NotBuilt, "", "Not built yet: aliasing repair"},
+    {18, "ALIAS GUARD", ModuleKind::Engine, "alias", "Mirrored copies left by a bad sample-rate change (gritty, metallic top end)"},
     {19, "CODEC RECOVERY", ModuleKind::Engine, "comb", "COMB GUARD: a fixed short echo inside a channel (hollow, phasey comb notches), undone exactly"},
     {20, "DYNAMIC INTEGRITY", ModuleKind::NotBuilt, "", "Not built yet: dynamics repair"},
     {21, "STEREO RESTORE", ModuleKind::Engine, "stereo", "Stereo fixes (shares one engine with 11)"},

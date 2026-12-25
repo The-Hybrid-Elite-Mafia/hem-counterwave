@@ -320,23 +320,25 @@ std::vector<Hypothesis> hypothesesFor(Symptom s) {
                             "when it is switched on; reverb in a mix is usually intended, so it is off by default."};
     const Hypothesis comb{"comb", "comb filtering (a fixed short echo inside a channel)", "comb",
                           "A copy of the sound delayed by under 12 ms cuts regular notches into the spectrum: hollow, phasey, metallic."};
+    const Hypothesis mirror{"mirror", "mirrored copies from a bad sample-rate change", "alias",
+                            "Sound made at another sample rate and converted badly carries copies of itself that do not follow the key: gritty, metallic top end."};
     const Hypothesis smear{"smear", "smeared attacks (pre-echo before hits)", "transient",
                            "Energy that swells in before a drum hit blurs the attack, so the mix sounds soft and washed. TRANSIENT FORGE "
                            "(module 15) measures it when it is switched on."};
     switch (s) {
-    case Symptom::Metallic: return {haze, warble, tones, fizz, stereo, comb};
+    case Symptom::Metallic: return {haze, warble, tones, fizz, stereo, comb, mirror};
     case Symptom::Underwater: return {band, haze, warble, stereo, reverb, smear};
     case Symptom::Static: return {noise, crackle, fizz, clicks};
     case Symptom::Clicks: return {clicks, crackle, pulses, clip};
-    case Symptom::ArtificialCymbals: return {fizz, sib, haze, band};
+    case Symptom::ArtificialCymbals: return {fizz, sib, haze, band, mirror};
     case Symptom::TooMuchAir: return {sib, haze, noise, fizz};
     case Symptom::LostAir: return {band, sib};
     case Symptom::UnnaturalVoice: return {warble, haze, sib, tones};
     case Symptom::DistortedBass: return {clip, pulses, stereo, soft};
     case Symptom::StrangeStereo: return {stereo, comb, haze};
     case Symptom::HumBuzz: return {hum, tones, noise};
-    case Symptom::Distortion: return {clip, crackle, fizz, soft};
-    case Symptom::Unknown: return {clip, clicks, crackle, pulses, hum, noise, fizz, haze, warble, stereo, comb, band, reverb, smear};
+    case Symptom::Distortion: return {clip, crackle, fizz, soft, mirror};
+    case Symptom::Unknown: return {clip, clicks, crackle, pulses, hum, noise, fizz, haze, warble, stereo, comb, mirror, band, reverb, smear};
     }
     return {};
 }
@@ -358,6 +360,8 @@ const std::vector<SlotValidation>& validationTable() {
         {"air", "not validated", "generative: synthesises a new top band"},
         {"comb", "not validated", "not in the phase S suite; lab: planted combs of 0.8-9 ms found within 1 sample and undone (error -9..-14 dB "
                                    "before, -29..-52 dB after); never offered on clean lab material or the tested Suno songs"},
+        {"alias", "not validated", "not in the phase S suite; lab: copies left by bad sample-rate changes found with the exact old rate and subtracted; never offered on "
+                                    "clean lab material or on properly converted songs; not yet judged by ear, no real song with this fault tested"},
         {"surgeon", "not validated", "not in the phase S suite; works only inside the boxes the user draws; lab: planted squeaks, beeps and whistles "
                                       "turned down or rebuilt, everything outside the box bit-identical; not yet judged by ear"},
         {"dereverb", "not validated", "not in the phase S suite; off unless switched on; lab late-reverb error -1.85 -> -3.66 dB, dry mix kept; "

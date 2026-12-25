@@ -43,7 +43,7 @@ enum class Scale { Microscopic, Local, Global };
 const char* toString(Scale s) noexcept;
 
 // Engine slots in execution order.
-inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "dethump", "hum", "comb", "surgeon", "denoise",
+inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "dethump", "hum", "alias", "comb", "surgeon", "denoise",
                                          "dereverb", "transient", "defizz", "spectral", "warble", "stereo", "air", "glue"};
 
 struct Settings {

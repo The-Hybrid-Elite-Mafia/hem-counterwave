@@ -176,6 +176,7 @@ TEST(diagnostics_reverb_comb_and_smear_are_checked_by_their_modules) {
     CHECK(slotOf(Symptom::Underwater, "smear") == "transient");
     CHECK(slotOf(Symptom::Metallic, "comb") == "comb");
     CHECK(slotOf(Symptom::StrangeStereo, "comb") == "comb");
+    CHECK(slotOf(Symptom::Metallic, "mirror") == "alias");
     for (const auto& h : hypothesesFor(Symptom::Underwater))
         CHECK(h.why.find("no CounterWave engine measures or removes reverb") == std::string::npos);
 
