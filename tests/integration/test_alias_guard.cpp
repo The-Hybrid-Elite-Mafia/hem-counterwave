@@ -137,6 +137,46 @@ TEST(alias_guard_bypass_zero_and_half) {
     CHECK(worst < 1e-12);
 }
 
+// A click is a copy of itself. On an exact tempo every hit of a drum machine then fits the copies a converter would leave, by accident: clean loops at these tempos were changed by up to -8 dB
+// (found 2026-12-25). The same short samples, on the grid to the sample.
+TEST(alias_guard_leaves_a_drum_machine_on_an_exact_tempo_alone) {
+    const std::size_t len = 9600;
+    for (int kind = 0; kind < 2; ++kind) {
+        std::vector<double> kick(len), hat(len), clave(len);
+        std::mt19937_64 rng(8);
+        std::uniform_real_distribution<double> u(-1.7, 1.7); // level 1, like the other generators here
+        for (std::size_t i = 0; i < len; ++i) {
+            const double t = static_cast<double>(i) / kFs, w = 2.0 * std::numbers::pi;
+            if (kind == 0) {
+                kick[i] = 0.7 * std::sin(w * (50.0 * t + 4.0 * (1.0 - std::exp(-t / 0.01)))) * std::exp(-t / 0.12) + (i < 48 ? 0.4 * u(rng) : 0.0);
+                hat[i] = 0.3 * u(rng) * std::exp(-t / 0.004);
+                clave[i] = 0.5 * std::sin(w * 2500.0 * t) * std::exp(-t / 0.006);
+            } else { // the bare ticks of an old analogue machine
+                kick[i] = 0.6 * std::exp(-t / 0.0004) - 0.3 * std::exp(-t / 0.0009);
+                hat[i] = 0.3 * std::exp(-t / 0.0002);
+                clave[i] = 0.4 * std::sin(w * 1800.0 * t + 1.0) * std::exp(-t / 0.002);
+            }
+        }
+        for (double bpm : {65.0, 70.0, 90.0, 120.0, 130.0, 180.0}) {
+            AudioBuffer x(2, static_cast<std::size_t>(10.0 * kFs), kFs);
+            const double step = 15.0 / bpm; // sixteenths
+            for (int n = 0; n * step < 10.0; ++n) {
+                const auto t0 = static_cast<std::size_t>(std::llround(n * step * kFs));
+                auto hit = [&](const std::vector<double>& s, double left) {
+                    for (std::size_t i = 0; i < len && t0 + i < x.frames(); ++i) { x.channel(0)[t0 + i] += left * s[i]; x.channel(1)[t0 + i] += s[i]; }
+                };
+                if (n % 4 == 0) hit(kick, 1.0);
+                if (n % 2 == 0) hit(hat, 0.6);
+                if (n % 8 == 4 || n % 8 == 7) hit(clave, 1.0);
+            }
+            const auto m = alias::fitMirrors(x);
+            INFO("%s at %.0f BPM: found %d (rate %.0f Hz, %.1f dB)", kind == 0 ? "kick, hat, clave" : "analogue ticks", bpm, m.found, m.oldRate, m.imageDb);
+            CHECK(!m.found);
+            CHECK(same(repaired(x), x));
+        }
+    }
+}
+
 TEST(alias_guard_leaves_the_part_of_a_song_that_has_no_copies) {
     const auto s = ratechange::change(bed(16.0, 31), 32000.0, Converter::LeakyFilter, -20.0);
     const auto m = alias::fitMirrors(s.dirty); // the loudest minute of a song has the fault ...

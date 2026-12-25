@@ -31,6 +31,7 @@ constexpr double kUsual[] = {8000.0, 11025.0, 12000.0, 16000.0, 22050.0, 24000.0
 constexpr double kOtherTime = 1.37;      // seconds, see findRate step 4
 constexpr std::size_t kTries = 5;        // candidates compared by fitting
 constexpr double kAlone = 5.0;           // the rate must explain this many times more than any unrelated one
+constexpr double kBeyond = 0.2;          // ... and more than any shift no converter makes, by this share of itself and by kMinExplained at least, see findRate step 5
 constexpr double kMaxGain = 1.05;        // a copy is never louder than what it is a copy of (or the copy would be the original)
 constexpr double kMinExplained = 0.03;    // share of the level-equalised cells the copies must explain
 constexpr double kQuiet = 1e-9;          // cells 90 dB under the average cell of their frame do not count more than that
@@ -675,6 +676,46 @@ AudioBuffer part(const AudioBuffer& x, std::size_t from, double seconds) {
     return y;
 }
 
+// Among the shifts within half a frame rate of fo: the one whose turning fits the song best. What bin and copy have in common is followed over the frames in stripes of 500 Hz, and one long FFT per
+// stripe shows how fast it turns.
+double bestNear(const AudioBuffer& x, double origin, double fo) {
+    const double fs = x.sampleRate();
+    Frames F(fs, fo, ordersFor(fo, fs, 1, 1), origin);
+    if (F.ks.empty()) return fo;
+    const std::size_t frames = x.frames() / F.hop + 3, wide = std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(500.0 * static_cast<double>(F.n) / fs))), stripes = F.bins / wide + 1;
+    std::size_t Z = 1;
+    while (Z < 4 * frames) Z *= 2;
+    const stft::FftPlan plan(Z);
+    std::vector<double> turning(Z, 0.0), P(F.bins + 1);
+    std::vector<std::vector<C>> r(F.ks.size() * stripes, std::vector<C>(Z));
+    for (int c = 0; c < x.channels(); ++c) {
+        for (auto& v : r) std::fill(v.begin(), v.end(), C(0));
+        for (std::size_t f = 0; f < frames; ++f) {
+            F.load(x.channel(c), f);
+            P[0] = 0.0;
+            for (std::size_t k = 0; k < F.bins; ++k) P[k + 1] = P[k] + std::norm(F.Y[k]);
+            for (std::size_t q = 0; q < F.ks.size(); ++q)
+                for (std::size_t k = 1; k + 1 < F.bins; ++k) {
+                    if (!F.active(F.ks[q], k)) continue;
+                    const std::size_t lo = k > 16 ? k - 16 : 0, hi = std::min(F.bins, k + 17);
+                    const double p = (P[hi] - P[lo]) / static_cast<double>(hi - lo) + kQuiet * P[F.bins] / static_cast<double>(F.bins);
+                    if (!(p > 1e-14)) continue;
+                    const C s = F.copy(F.ks[q], k), v = conjTimes(s, F.Y[k]) / (p + kSourceFloor * std::norm(s));
+                    r[q * stripes + k / wide][f] += F.ks[q] > 0 ? v : std::conj(v);
+                }
+        }
+        for (auto& v : r) {
+            plan.forward(v);
+            for (std::size_t i = 0; i < Z; ++i) turning[i] += std::norm(v[i]);
+        }
+    }
+    const auto k = static_cast<std::size_t>(std::max_element(turning.begin(), turning.end()) - turning.begin());
+    const double a = std::sqrt(turning[(k + Z - 1) % Z]), b = std::sqrt(turning[k]), d = std::sqrt(turning[(k + 1) % Z]), den = a - 2.0 * b + d;
+    double at = static_cast<double>(k) + (den < 0.0 ? 0.5 * (a - d) / den : 0.0);
+    if (at > 0.5 * static_cast<double>(Z)) at -= static_cast<double>(Z);
+    return fo + at * fs / static_cast<double>(F.hop) / static_cast<double>(Z);
+}
+
 // The usual rate whose copies are in the song, or 0. Looks at the loudest 10 seconds.
 double findRate(const AudioBuffer& song, double songOrigin) {
     const double fs = song.sampleRate();
@@ -745,6 +786,11 @@ double findRate(const AudioBuffer& song, double songOrigin) {
         const double exact = refineRate(x, origin, sum, 0, frames, 1);
         if (exact >= kMinOldRate && !related(exact) && rival(fit(exact))) return 0.0;
     }
+    // 5. A click is a copy of itself under every shift, and so is a dry tick of a drum machine or the first moment of a note, as long as the shift makes whole turns from one to the next. Songs on an
+    // exact tempo (90 BPM, or anything on round times) do that for the usual rates by accident. Then they do it for shifts no converter makes as well: round ones, and the ones that suit this song best.
+    const double most = best.share - std::max(kMinExplained, kBeyond * best.share);
+    for (double off : {100.0, 1100.0, 1200.0}) if (fit(rate + off).share > most) return 0.0;
+    for (double off : {-200.0, 200.0}) if (fit(bestNear(x, origin, rate + off)).share > most) return 0.0;
     return rate;
 }
 
