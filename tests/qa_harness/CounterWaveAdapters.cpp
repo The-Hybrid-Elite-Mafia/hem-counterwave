@@ -25,9 +25,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 
 namespace qa::cw {
@@ -133,7 +135,8 @@ private:
 };
 
 // Spectral Surgeon: the boxes belong to the song they were drawn on. The adapter's song is the planted case; when another song is
-// played through it (the clean bed, the sweeps) nothing is drawn there, exactly as the app starts a new song without boxes.
+// played through it (the clean bed, the sweeps) nothing is drawn there, exactly as the app starts a new song without boxes. Gate 5
+// makes the case with one adapter and runs the engine with another, and gate 6 runs three at once, so the planted songs are remembered for all of them.
 class DrawnBoxAdapter final : public IEngineTestAdapter {
 public:
     DrawnBoxAdapter(AdapterInfo info, CaseFn caseFn) : info_(std::move(info)), case_(std::move(caseFn)) {}
@@ -144,7 +147,7 @@ public:
     void setBypass(bool b) override { bypass_ = b; }
     std::expected<void, std::string> process(const Signal& in, Signal& out) override {
         const AudioBuffer x = toBuffer(in);
-        const bool drawnHere = std::any_of(songs_.begin(), songs_.end(), [&](const Signal& s) { return bitIdentical(s, in); });
+        const bool drawnHere = isPlanted(print(in));
         e_.setBoxes(drawnHere ? plantedNoiseBoxes() : std::vector<::cw::surgeon::Box>{});
         e_.setBypassed(bypass_);
         if (auto r = e_.setParameter("strength", 100.0 * static_cast<double>(strength_)); !r) return std::unexpected(r.error());
@@ -157,16 +160,28 @@ public:
     }
     ArtifactCase generateArtifactInput(double fs, std::uint64_t seed) const override {
         auto c = case_(fs, seed);
-        songs_.push_back(c.dirty);
+        (void)isPlanted(print(c.dirty), true);
         return c;
     }
     std::string lastRunNote() const override { return note_; }
 
 private:
+    static bool isPlanted(std::uint64_t song, bool add = false) {
+        static std::mutex m;
+        static std::set<std::uint64_t> songs;
+        const std::lock_guard lock(m);
+        if (add) songs.insert(song);
+        return songs.contains(song);
+    }
+    static std::uint64_t print(const Signal& s) { // FNV-1a over the bits of every sample
+        std::uint64_t h = 1469598103934665603ull;
+        for (int c = 0; c < s.channels(); ++c)
+            for (float v : s[c]) h = (h ^ std::bit_cast<std::uint32_t>(v)) * 1099511628211ull;
+        return h;
+    }
     AdapterInfo info_;
     CaseFn case_;
     ::cw::surgeon::SurgeonEngine e_;
-    mutable std::vector<Signal> songs_;
     float strength_ = 0.0f;
     bool bypass_ = true;
     std::string note_;
