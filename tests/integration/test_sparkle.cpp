@@ -11,6 +11,7 @@
 #include "tests/TestHarness.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -171,6 +172,15 @@ TEST(sparkle_leaves_music_that_sounds_a_little_like_it_alone) {
         }
         quiet("glockenspiel", b);
     }
+}
+
+TEST(sparkle_is_quick_on_a_silent_song) {
+    // every bin of a silent song is as loud as the next one: none of them may count as a peak (it took minutes before)
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(clean::findSparkles(AudioBuffer(2, 48000 * 3, 48000.0)).sparkles.empty());
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    INFO("3 s of silence looked through in %.2f s", seconds);
+    CHECK(seconds < 60.0); // well under a second on any computer; far more on one running a thread checker
 }
 
 TEST(sparkle_in_the_clean_chain_is_booked_and_switchable) {

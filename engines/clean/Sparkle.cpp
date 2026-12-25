@@ -185,7 +185,7 @@ std::vector<Candidate> candidates(const AudioBuffer& x, const SparkleConfig& cfg
             if (p.empty()) continue;
             for (std::size_t k = k0 - base; k < k1 - base; ++k) {
                 const double e = p[k];
-                if (e < least || p[k] < p[k - 1] || p[k] < p[k + 1]) continue;
+                if (e <= 0.0 || e < least || p[k] < p[k - 1] || p[k] < p[k + 1]) continue; // (a silent song: least = 0, every bin 0)
                 double side = 0.0;
                 for (std::size_t b = 5; b <= beside; ++b) side += static_cast<double>(p[k - b]) + static_cast<double>(p[k + b]);
                 if (e >= stand * side / static_cast<double>(2 * (beside - 4))) tones[t].push_back({k, p[k]});
