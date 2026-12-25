@@ -1,6 +1,8 @@
 # Phase status (as of 2026-12-17, version 1.3.1)
 
-**Where things stand.** The Studio rack has 27 modules: **18 engine modules on 15 HEM Continuum slots** (declip,
+**Where things stand.** Branch `repairs-clean-start`: 13 SPECTRAL SURGEON is built, so the Studio rack has **19 engine modules on 16
+HEM Continuum slots** and 6 NOT BUILT modules; what else changed on that branch is in `docs/REPAIR_RESEARCH.md`. In version 1.3.1 as released
+the rack has 27 modules: **18 engine modules on 15 HEM Continuum slots** (declip,
 declick, decrackle, dethump, hum, comb, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue; some
 slots drive two or three rack modules), 2 service modules (25 COUNTERWAVE CORE, 27 CONTINUUM master) and **7 honestly
 NOT BUILT** modules (12 VOCAL RECONSTRUCT, 13 SPECTRAL SURGEON, 16 GAP RECOVERY, 18 ALIAS GUARD, 20 DYNAMIC INTEGRITY,

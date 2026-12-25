@@ -12,7 +12,7 @@
 //   --open <song or stem folder>  --stem <n> (stem mode: listen to stem n alone)  --select <1-5>  --seek <seconds>  --zoom <start> <end>  --loop <start> <end>
 //   --boost <dB>  --wait-renders (quick clean: render Gentle + Deep and wait)  --null-audio  --screenshot <file.ppm>  --frames <n>  --size <w> <h>  --play
 //   --ai-rebuild (stem mode: turn the AI Rebuild on when the folder opens)  --ai-pack <folder>
-//   --workspace restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --source <a|b|c>  --spectrum <a|b|c>  --listen <abx|preference|mushra>  --auto
+//   --workspace restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --box <3.10-3.42,2300-3700,down|rebuild>  --source <a|b|c>  --spectrum <a|b|c>  --listen <abx|preference|mushra>  --auto
 #include "apps/studio/CompetitionLabModel.h"
 #include "apps/studio/HemTheme.h"
 #include "apps/studio/Media.h"
@@ -98,6 +98,7 @@ struct Options {
     bool analyze = false, restore = false, autoRun = false;
     std::string preset, diagnose, source, spectrum;
     int tab = 0;
+    std::vector<std::string> boxes; // --box 3.10-3.42,2300-3700,down (repeat for more): boxes for SPECTRAL SURGEON, as if drawn
     std::string listen; // --listen abx|preference|mushra : start a blind test (original vs restored/anchor)
     std::string compete; // --compete quick|full : run the COMPETITION LAB, wait for it, show its tab
     std::string competeOut; // --compete-out folder : where its result files go (default: the current folder)
@@ -130,6 +131,7 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--preset" && i + 1 < argc) o.preset = argv[++i];
         else if (a == "--diagnose" && i + 1 < argc) o.diagnose = argv[++i];
         else if (a == "--tab" && i + 1 < argc) o.tab = std::atoi(argv[++i]);
+        else if (a == "--box" && i + 1 < argc) o.boxes.emplace_back(argv[++i]);
         else if (a == "--listen" && i + 1 < argc) o.listen = argv[++i];
         else if (a == "--compete" && i + 1 < argc) o.compete = argv[++i];
         else if (a == "--compete-out" && i + 1 < argc) o.competeOut = argv[++i];
@@ -226,6 +228,11 @@ public:
             if (opt_.preset.empty() && opt_.restore) report("apply diagnosis", model_.applyDiagnosis());
         }
         if (!opt_.preset.empty()) report("preset", model_.applyPreset(opt_.preset));
+        for (const auto& t : opt_.boxes) {
+            const auto b = surgeon::parseBox(t);
+            const auto r = b ? model_.addBox(*b) : std::expected<int, std::string>(std::unexpected(b.error()));
+            if (!r) std::fprintf(stderr, "box: %s\n", r.error().c_str());
+        }
         if (opt_.restore) {
             report("restore", model_.startRestore());
             model_.waitIdle(3600.0);

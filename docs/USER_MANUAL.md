@@ -61,6 +61,7 @@ Doing it by hand, step by step:
      **19 CODEC RECOVERY** runs **COMB GUARD**: it looks for a comb filter inside each channel (the song plus a copy
      of itself a few milliseconds later, which sounds hollow or "phasey") and, only when it is sure, undoes it
      exactly. It is part of the normal scan. None of the Suno songs tested so far had one.
+     **13 SPECTRAL SURGEON** repairs only the boxes you draw in the SPECTRAL SURGERY tab; see "Drawing repairs" below.
      **26 MASTER & FINISH** runs the **GLUE BUS**: a mix-bus compressor with a 2-band dynamic EQ, for "depth" and glue.
      It is a finish, not a repair, so it is off unless you switch it on (also `continuum --glue`). The slider is the
      wet mix; by default it aims for 2 dB of gain reduction on the loud parts, 2:1, 30 ms attack, AUTO release,
@@ -86,7 +87,21 @@ Doing it by hand, step by step:
 Keys: **Space** play/pause, **1/2/3** A/B/Δ, **Home** start, **L** loop, **←/→** jump 5 seconds (the ⏮ / ⏭ buttons jump to the previous / next detected defect),
 **Ctrl+Z / Ctrl+Y** undo/redo. Shift-drag on the waveform to set a loop.
 
-Tabs under the analysis view: **ANALYSIS** (lanes, spectrogram, maps), **SPECTRAL SURGERY** (spectrogram views),
+**Drawing repairs (13 SPECTRAL SURGEON).** For one noise you can see: a squeak, a phone beep, a chair, a whistle.
+
+1. Open the **SPECTRAL SURGERY** tab and zoom in on the noise with the mouse wheel. The picture gets sharper as you zoom in.
+2. Switch **DRAW BOXES** on and drag a box around the noise, a little larger than it is. The first box switches module 13 on.
+3. Pick the tool. **TURN DOWN** brings what sticks out down to the level of the sound around it and keeps the rest; try it first.
+   **REBUILD** throws away what sticks out and makes it again from the sound before and after (boxes up to 4 seconds).
+4. **ANALYZE** (once per song), then **RESTORE**. Compare with A / B / Δ. **LOOP BOX** plays the box over and over.
+
+Drag a box to move it, its edges to resize it, **Delete** removes the selected one. Blue = turn down, orange = rebuild, grey = the module or
+the master is off. Nothing outside a box is changed. Boxes belong to the song: a new song starts without any.
+
+What it cannot do: bring back a drum hit or a word that was under the noise. Under a singing voice it only helps when the noise is about as
+loud as the voice there; a quieter noise is better left alone. In the pauses between words it works well.
+
+Tabs under the analysis view: **ANALYSIS** (lanes, spectrogram, maps), **SPECTRAL SURGERY** (draw repairs on the spectrogram),
 **WAVEFORM**, **STEM VIEW**, **COMPETITION LAB**, **LISTENING LAB** (blind tests, section 4) and **REPORTS** (plan,
 result, validation, assistant, versions).
 
@@ -141,8 +156,7 @@ In the program folder:
 ## 6. What it does not do (yet)
 
 * Rack modules marked NOT BUILT have no engine of their own: 12 VOCAL RECONSTRUCT (the AI vocal rebuild works on a
-  vocal stem in a stem folder instead), 13 SPECTRAL SURGEON (drawing repairs on the spectrogram; the SPECTRAL SURGERY
-  tab only shows and plays), 16 GAP RECOVERY (built into 01 IMPULSE ZERO, no separate control), 18 ALIAS GUARD,
+  vocal stem in a stem folder instead), 16 GAP RECOVERY (built into 01 IMPULSE ZERO, no separate control), 18 ALIAS GUARD,
   20 DYNAMIC INTEGRITY, 22 STEM SURGERY (stem folders are cleaned on the QUICK CLEAN screen) and 24 GENERATIVE LAB
   (AI Rebuild works on stem folders).
 * No ASIO driver or live input processing; playback uses the Windows audio system.

@@ -105,11 +105,11 @@ RestorationView::RestorationView(StudioSession& session, PlaybackEngine& engine,
     : session_(session), engine_(engine), model_(model), lab_(listening), compete_(competition) {}
 
 RestorationView::~RestorationView() {
-    for (unsigned& t : tex_)
-        if (t) {
-            const GLuint id = t;
+    for (unsigned* t : {&tex_[0], &tex_[1], &tex_[2], &detailTex_})
+        if (*t) {
+            const GLuint id = *t;
             glDeleteTextures(1, &id);
-            t = 0;
+            *t = 0;
         }
 }
 
@@ -118,6 +118,9 @@ void RestorationView::onSongOpened() {
     viewLen_ = session_.song().durationSeconds;
     setLoop(false, 0.0, 0.0);
     specKind_ = SpectrumKind::Original;
+    drawBoxes_ = false;
+    boxSel_ = -1;
+    boxGrab_ = kGrabNone;
 }
 
 void RestorationView::setLoop(bool on, double a, double b) {
@@ -129,7 +132,7 @@ void RestorationView::setLoop(bool on, double a, double b) {
 
 void RestorationView::applyLoop() { engine_.setLoop(loopOn_, loopA_, loopB_); }
 
-bool RestorationView::wantsFrames() const { return model_.busy() || model_.spectrumPending() || engine_.isPlaying() || compete_.running(); }
+bool RestorationView::wantsFrames() const { return model_.busy() || model_.spectrumPending() || model_.spectrumDetailPending() || boxGrab_ != kGrabNone || engine_.isPlaying() || compete_.running(); }
 
 void RestorationView::act(std::expected<void, std::string> r, const std::string& okMsg) {
     if (!actions_.status) return;
@@ -690,23 +693,27 @@ unsigned RestorationView::textureFor(SpectrumKind k) {
     if (texSerial_[i] == model_.spectrumSerial() && (tex_[i] != 0 || !img)) return img ? tex_[i] : 0u;
     texSerial_[i] = model_.spectrumSerial();
     if (!img || !img->valid()) return 0u;
-    std::vector<unsigned> px(static_cast<std::size_t>(img->cols) * static_cast<std::size_t>(img->rows));
-    for (int r = 0; r < img->rows; ++r)
-        for (int c = 0; c < img->cols; ++c)
-            px[static_cast<std::size_t>(r) * static_cast<std::size_t>(img->cols) + static_cast<std::size_t>(c)] = heat(img->at(c, r));
-    if (!tex_[i]) {
+    upload(tex_[i], *img);
+    return tex_[i];
+}
+
+void RestorationView::upload(unsigned& tex, const SpectrumImage& img) {
+    std::vector<unsigned> px(static_cast<std::size_t>(img.cols) * static_cast<std::size_t>(img.rows));
+    for (int r = 0; r < img.rows; ++r)
+        for (int c = 0; c < img.cols; ++c)
+            px[static_cast<std::size_t>(r) * static_cast<std::size_t>(img.cols) + static_cast<std::size_t>(c)] = heat(img.at(c, r));
+    if (!tex) {
         GLuint id = 0;
         glGenTextures(1, &id);
-        tex_[i] = id;
+        tex = id;
     }
-    glBindTexture(GL_TEXTURE_2D, tex_[i]);
+    glBindTexture(GL_TEXTURE_2D, tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img->cols, img->rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-    return tex_[i];
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img.cols, img.rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
 }
 
 void RestorationView::spectrogram(ImDrawList* dl, ImVec2 a, ImVec2 b, SpectrumKind k, bool scales) {
@@ -718,6 +725,17 @@ void RestorationView::spectrogram(ImDrawList* dl, ImVec2 a, ImVec2 b, SpectrumKi
     if (img && tex && img->seconds > 0.0) {
         const float u0 = static_cast<float>(viewStart_ / img->seconds), u1 = static_cast<float>((viewStart_ + viewLen_) / img->seconds);
         dl->AddImage(static_cast<ImTextureID>(tex), ia, ib, ImVec2(u0, 1.0f), ImVec2(u1, 0.0f));
+        // zoomed in: a finer picture of this stretch lies on top as soon as it is measured
+        if (viewLen_ < 0.5 * img->seconds)
+            if (const SpectrumImage* d = model_.spectrumDetail(k, viewStart_, viewLen_)) {
+                if (detailTexSerial_ != model_.spectrumDetailSerial()) {
+                    upload(detailTex_, *d);
+                    detailTexSerial_ = model_.spectrumDetailSerial();
+                }
+                const auto u = [&](double t) { return static_cast<float>((t - d->startSec) / d->seconds); };
+                dl->AddImage(static_cast<ImTextureID>(detailTex_), ia, ib, ImVec2(u(viewStart_), 1.0f), ImVec2(u(viewStart_ + viewLen_), 0.0f));
+            }
+        drawBoxes(dl, ia, ib);
         if (scales) {
             float lastY = 1e9f;
             for (double hz : {50.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0, 16000.0, 20000.0}) {
@@ -829,6 +847,17 @@ void RestorationView::playhead(ImDrawList* dl, float top, float bottom, float x0
         viewStart_ = std::clamp(pos - viewLen_ * 0.05, 0.0, dur - viewLen_);
 }
 
+void RestorationView::wheelZoom(float x0, float w) {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.MouseWheel == 0.0f) return;
+    const double dur = session_.song().durationSeconds;
+    const double anchor = xToTime(io.MousePos.x, x0, w);
+    const double factor = io.MouseWheel > 0 ? 0.8 : 1.25;
+    const double nl = std::clamp(viewLen_ * factor, std::min(dur, 0.02), dur);
+    viewStart_ = std::clamp(anchor - (anchor - viewStart_) * (nl / viewLen_), 0.0, dur - nl);
+    viewLen_ = nl;
+}
+
 void RestorationView::timeInteraction(const char* id, ImVec2 a, ImVec2 b) {
     const double dur = session_.song().durationSeconds;
     if (dur <= 0.0) return;
@@ -842,13 +871,7 @@ void RestorationView::timeInteraction(const char* id, ImVec2 a, ImVec2 b) {
         dl->AddLine(ImVec2(mx, a.y), ImVec2(mx, b.y), hem::rgb(255, 255, 255, 40), 1.0f);
         const std::string t = clock3(xToTime(mx, a.x, aw));
         dl->AddText(f_.small, f_.small->FontSize, ImVec2(mx + 4, b.y - f_.small->FontSize - 3), hem::kText, t.c_str());
-        if (io.MouseWheel != 0.0f) {
-            const double anchor = xToTime(mx, a.x, aw);
-            const double factor = io.MouseWheel > 0 ? 0.8 : 1.25;
-            const double nl = std::clamp(viewLen_ * factor, std::min(dur, 0.02), dur);
-            viewStart_ = std::clamp(anchor - (anchor - viewStart_) * (nl / viewLen_), 0.0, dur - nl);
-            viewLen_ = nl;
-        }
+        wheelZoom(a.x, aw);
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { viewStart_ = 0.0; viewLen_ = dur; }
     }
     if (ImGui::IsItemActivated()) {
@@ -912,8 +935,58 @@ void RestorationView::tabSpectral(float w, float h) {
         if (button(labels[i], ImVec2(190 * s_, 24 * s_), static_cast<int>(specKind_) == i, model_.spectrum(static_cast<SpectrumKind>(i)) != nullptr))
             specKind_ = static_cast<SpectrumKind>(i);
     }
+    // ---- SPECTRAL SURGEON: the boxes
+    const auto& boxes = model_.boxes();
+    if (boxSel_ >= static_cast<int>(boxes.size())) boxSel_ = -1;
+    const bool loaded = session_.song().loaded, can = loaded && !model_.busy();
+    if (boxSel_ >= 0) boxTool_ = boxes[static_cast<std::size_t>(boxSel_)].tool;
+    if (button("DRAW BOXES", ImVec2(104 * s_, 24 * s_), drawBoxes_, can, hem::kAmber)) {
+        drawBoxes_ = !drawBoxes_;
+        boxGrab_ = kGrabNone;
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("On: drag on the picture to draw a box around a noise. Drag a box to move it, its edges to resize it.\nOff: click to listen from there, Shift+drag to loop. The mouse wheel zooms in both.");
+    const struct { const char* label; surgeon::Tool tool; const char* tip; } tools[2] = {
+        {"TURN DOWN", surgeon::Tool::TurnDown, "The box is turned down to the level of the sound around it. Nothing is made louder.\nFor a noise that lies on top of music you want to keep.\nUnder a singing voice it only helps when the noise is about as loud as the voice; in the pauses it works well."},
+        {"REBUILD", surgeon::Tool::Rebuild, "What stands out in the box is thrown away and made again from the sound on both sides of it (boxes up to 4 s).\nFor a noise that has to go completely. What was under it is estimated, not recovered."}};
+    for (const auto& t : tools) {
+        ImGui::SameLine(0, 6 * s_);
+        if (button(t.label, ImVec2(88 * s_, 24 * s_), boxTool_ == t.tool, can)) {
+            boxTool_ = t.tool;
+            if (boxSel_ >= 0) {
+                auto b = boxes[static_cast<std::size_t>(boxSel_)];
+                b.tool = t.tool;
+                act(model_.setBox(boxSel_, b), std::string("This box: ") + surgeon::toString(t.tool) + ". Press RESTORE to hear it.");
+            }
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", t.tip);
+    }
     ImGui::SameLine(0, 16 * s_);
-    ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", "View and listen only: drawing repairs on the spectrogram (module 13) is not built yet.");
+    if (button("LOOP BOX", ImVec2(80 * s_, 24 * s_), false, loaded && boxSel_ >= 0)) {
+        const auto& b = boxes[static_cast<std::size_t>(boxSel_)];
+        setLoop(true, std::max(0.0, b.startSec - 0.5), std::min(session_.song().durationSeconds, b.endSec + 0.5));
+        engine_.seekSeconds(loopA_);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Loops the selected box with half a second on each side.");
+    ImGui::SameLine(0, 6 * s_);
+    if (button("DELETE", ImVec2(66 * s_, 24 * s_), false, can && boxSel_ >= 0)) deleteSelectedBox();
+    ImGui::SameLine(0, 6 * s_);
+    if (button("DELETE ALL", ImVec2(88 * s_, 24 * s_), false, can && !boxes.empty())) {
+        boxSel_ = -1;
+        act(model_.clearBoxes(), "All boxes deleted. The restored song keeps its repairs until you RESTORE again.");
+    }
+    // one line: the box in hand, or what is missing for the boxes to do anything
+    const surgeon::Box* shown = boxGrab_ != kGrabNone ? &boxDraft_ : boxSel_ >= 0 ? &boxes[static_cast<std::size_t>(boxSel_)] : nullptr;
+    if (shown)
+        ImGui::TextColored(hem::toVec(hem::kText), "%s", (clock3(shown->startSec) + " - " + clock3(shown->endSec) + "   " + fmtv("%.0f", shown->loHz) + " - " +
+                                                           fmtv("%.0f Hz", shown->hiHz) + "   " + surgeon::toString(shown->tool)).c_str());
+    else if (!boxes.empty() && (!model_.planLineApproved("surgeon") || model_.masterPct() <= 0.0))
+        ImGui::TextColored(hem::toVec(hem::kAmber), "%s", "The boxes do nothing yet: SPECTRAL SURGEON (13) or the MASTER (27) is off in the rack.");
+    else if (!boxes.empty())
+        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", (std::to_string(boxes.size()) + (boxes.size() == 1 ? " box. " : " boxes. ") +
+                                                             (model_.plan() ? "RESTORE repairs them." : "ANALYZE the song, then RESTORE repairs them.")).c_str());
+    else
+        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", "SPECTRAL SURGEON (13): zoom in on a noise, switch DRAW BOXES on and drag a box around it. Nothing outside a box is changed.");
     ImGui::PopFont();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 o = ImGui::GetCursorScreenPos();
@@ -924,7 +997,115 @@ void RestorationView::tabSpectral(float w, float h) {
     spectrogram(dl, a, b, specKind_, true);
     if (session_.song().loaded) {
         playhead(dl, a.y, b.y, a.x + 40 * s_, w - 86 * s_);
-        timeInteraction("##specHit", ImVec2(a.x + 40 * s_, a.y), ImVec2(b.x - 46 * s_, b.y));
+        const ImVec2 pa(a.x + 40 * s_, a.y), pb(b.x - 46 * s_, b.y);
+        if (drawBoxes_ && model_.spectrum(specKind_)) boxInteraction("##boxHit", pa, pb);
+        else timeInteraction("##specHit", pa, pb);
+    }
+}
+
+BoxCanvas RestorationView::boxCanvas(ImVec2 a, ImVec2 b) const {
+    BoxCanvas c;
+    c.x0 = a.x;
+    c.y0 = a.y;
+    c.x1 = b.x;
+    c.y1 = b.y;
+    c.viewStart = viewStart_;
+    c.viewLen = viewLen_;
+    c.songSeconds = session_.song().durationSeconds;
+    if (const SpectrumImage* img = model_.spectrum(specKind_)) {
+        c.fLo = img->fLo;
+        c.fHi = img->fHi;
+    }
+    return c;
+}
+
+void RestorationView::drawBoxes(ImDrawList* dl, ImVec2 a, ImVec2 b) {
+    const auto& boxes = model_.boxes();
+    if (boxes.empty() && boxGrab_ == kGrabNone) return;
+    const BoxCanvas c = boxCanvas(a, b);
+    const bool on = model_.planLineApproved("surgeon") && model_.masterPct() > 0.0;
+    dl->PushClipRect(a, b, true);
+    const auto one = [&](const surgeon::Box& x, int number, bool selected) {
+        const ImVec2 p(c.xOf(x.startSec), c.yOf(x.hiHz)), q(std::max(c.xOf(x.endSec), p.x + 2.0f), std::max(c.yOf(x.loHz), p.y + 2.0f));
+        if (q.x < a.x || p.x > b.x) return;
+        const ImU32 col = !on && boxGrab_ != kGrabNew ? hem::kTextDim : x.tool == surgeon::Tool::Rebuild ? hem::kAmber : hem::kCyan;
+        dl->AddRectFilled(p, q, (col & 0x00FFFFFFu) | (selected ? 0x30000000u : 0x18000000u));
+        dl->AddRect(p, q, col, 0.0f, 0, (selected ? 2.0f : 1.0f) * s_);
+        if (selected)
+            for (const ImVec2 k : {p, q, ImVec2(p.x, q.y), ImVec2(q.x, p.y)}) dl->AddRectFilled(ImVec2(k.x - 3 * s_, k.y - 3 * s_), ImVec2(k.x + 3 * s_, k.y + 3 * s_), col);
+        const std::string n = std::to_string(number);
+        dl->AddText(f_.small, f_.small->FontSize, ImVec2(std::max(p.x, a.x) + 4 * s_, p.y + 2 * s_), col, n.c_str());
+    };
+    for (int i = 0; i < static_cast<int>(boxes.size()); ++i)
+        if (boxGrab_ == kGrabNone || boxGrab_ == kGrabNew || i != boxSel_) one(boxes[static_cast<std::size_t>(i)], i + 1, i == boxSel_ && boxGrab_ == kGrabNone);
+    if (boxGrab_ != kGrabNone) one(boxDraft_, boxGrab_ == kGrabNew ? static_cast<int>(boxes.size()) + 1 : boxSel_ + 1, true);
+    dl->PopClipRect();
+}
+
+void RestorationView::deleteSelectedBox() {
+    if (boxSel_ < 0) return;
+    act(model_.removeBox(boxSel_), "Box deleted. Press RESTORE to hear the song without that repair.");
+    boxSel_ = -1;
+}
+
+void RestorationView::boxInteraction(const char* id, ImVec2 a, ImVec2 b) {
+    const float aw = b.x - a.x;
+    ImGui::SetCursorScreenPos(a);
+    ImGui::BeginDisabled(model_.busy()); // a job works with the boxes it was started with
+    ImGui::InvisibleButton(id, ImVec2(aw, b.y - a.y));
+    ImGui::EndDisabled();
+    if (model_.busy()) { boxGrab_ = kGrabNone; return; }
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    const BoxCanvas c = boxCanvas(a, b);
+    const auto& boxes = model_.boxes();
+    const float reach = 6.0f * s_;
+    if (ImGui::IsItemHovered() || boxGrab_ != kGrabNone) {
+        const unsigned g = boxGrab_ != kGrabNone ? boxGrab_ : hitBox(c, boxes, boxSel_, m.x, m.y, reach).grab;
+        const bool lr = g & (kGrabLeft | kGrabRight), tb = g & (kGrabTop | kGrabBottom);
+        ImGui::SetMouseCursor(lr && tb ? (((g & kGrabLeft) != 0) == ((g & kGrabTop) != 0) ? ImGuiMouseCursor_ResizeNWSE : ImGuiMouseCursor_ResizeNESW)
+                              : lr ? ImGuiMouseCursor_ResizeEW : tb ? ImGuiMouseCursor_ResizeNS : g & kGrabMove ? ImGuiMouseCursor_ResizeAll : ImGuiMouseCursor_Arrow);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddLine(ImVec2(m.x, a.y), ImVec2(m.x, b.y), hem::rgb(255, 255, 255, 40), 1.0f);
+        dl->AddLine(ImVec2(a.x, m.y), ImVec2(b.x, m.y), hem::rgb(255, 255, 255, 40), 1.0f);
+        const std::string t = clock3(c.timeAt(m.x)) + "  " + fmtv("%.0f Hz", c.hzAt(m.y));
+        dl->AddText(f_.small, f_.small->FontSize, ImVec2(m.x + 6 * s_, m.y + 6 * s_), hem::kText, t.c_str());
+        if (boxGrab_ == kGrabNone) wheelZoom(a.x, aw);
+    }
+    if (ImGui::IsItemActivated()) {
+        const auto h = hitBox(c, boxes, boxSel_, m.x, m.y, reach);
+        boxGrab_ = h.grab;
+        boxPx_ = m.x;
+        boxPy_ = m.y;
+        if (h.index >= 0) {
+            boxSel_ = h.index;
+            boxFrom_ = boxes[static_cast<std::size_t>(h.index)];
+        } else {
+            boxSel_ = -1;
+            boxFrom_ = surgeon::Box{0.0, 0.0, 0.0, 0.0, boxTool_};
+        }
+        boxDraft_ = boxGrab_ == kGrabNew ? dragBox(c, boxFrom_, kGrabNew, m.x, m.y, m.x, m.y) : boxFrom_;
+    }
+    const bool moved = std::fabs(m.x - boxPx_) >= 3.0f || std::fabs(m.y - boxPy_) >= 3.0f;
+    if (ImGui::IsItemActive() && boxGrab_ != kGrabNone && moved) boxDraft_ = dragBox(c, boxFrom_, boxGrab_, boxPx_, boxPy_, m.x, m.y);
+    if (ImGui::IsItemDeactivated() && boxGrab_ != kGrabNone) {
+        const unsigned g = boxGrab_;
+        boxGrab_ = kGrabNone;
+        if (g == kGrabNew && !moved) {
+            engine_.seekSeconds(c.timeAt(m.x)); // a plain click still listens from there
+        } else if (g == kGrabNew) {
+            const bool first = boxes.empty(), wasOff = !model_.planLineApproved("surgeon");
+            if (auto r = model_.addBox(boxDraft_); r) {
+                boxSel_ = *r;
+                if (actions_.status)
+                    actions_.status(std::string(first || wasOff ? "SPECTRAL SURGEON (13) switched on. " : "") + (model_.plan() ? "Press RESTORE to hear the box repaired." : "ANALYZE the song, then RESTORE repairs the box."), false);
+            } else if (actions_.status) {
+                actions_.status(r.error(), true);
+            }
+        } else if (moved && !(boxDraft_ == boxFrom_)) {
+            act(model_.setBox(boxSel_, boxDraft_), "Box changed. Press RESTORE to hear it.");
+        }
     }
 }
 
@@ -1724,6 +1905,7 @@ void RestorationView::handleKeys() {
     if (ImGui::IsKeyPressed(ImGuiKey_L, false) && loopB_ > loopA_) setLoop(!loopOn_, loopA_, loopB_);
     if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) engine_.seekSeconds(std::max(0.0, engine_.positionSeconds() - 5.0));
     if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) engine_.seekSeconds(engine_.positionSeconds() + 5.0);
+    if (tab_ == WorkspaceTab::Spectral && drawBoxes_ && !model_.busy() && boxGrab_ == kGrabNone && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteSelectedBox();
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false) && model_.canUndo()) act(model_.undo(), "Undone.");
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false) && model_.canRedo()) act(model_.redo(), "Redone.");
 }

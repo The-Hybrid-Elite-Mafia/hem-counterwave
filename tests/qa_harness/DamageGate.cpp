@@ -34,7 +34,7 @@ Signal toSignal(const AudioBuffer& b) {
     return s;
 }
 
-cwc::Settings factoryFor(const std::string& slot) {
+cwc::Settings factoryFor(const std::string& slot, const std::vector<::cw::surgeon::Box>& boxes) {
     cwc::Settings st; // Musical DNA + the Normal budget, 100%: the app's own defaults
     for (const char* k : cwc::kSlots)
         if (slot != k) st.skip.insert(k);
@@ -42,6 +42,7 @@ cwc::Settings factoryFor(const std::string& slot) {
     if (slot == "dereverb") st.allowReverbReduction = true;
     if (slot == "transient") st.allowTransientRepair = true;
     if (slot == "air") st.allowGenerative = true;
+    st.boxes = boxes;
     return st;
 }
 
@@ -49,9 +50,9 @@ struct Guarded {
     Signal out; // the input itself when nothing ran
     std::string status;
 };
-Guarded runGuarded(const std::string& slot, const Signal& x) {
+Guarded runGuarded(const std::string& slot, const Signal& x, const std::vector<::cw::surgeon::Box>& boxes = {}) {
     Guarded g{x, {}};
-    const auto st = factoryFor(slot);
+    const auto st = factoryFor(slot, boxes);
     const AudioBuffer b = toBuffer(x);
     auto plan = cwc::analyze(b, st);
     if (!plan) { g.status = "error: " + plan.error(); return g; }
@@ -67,7 +68,11 @@ Guarded runGuarded(const std::string& slot, const Signal& x) {
 }
 
 // The engine alone: same detection and settings, no Musical DNA, no budget.
-Signal runAlone(const std::string& slot, const Signal& x) {
+Signal runAlone(const std::string& slot, const Signal& x, const std::vector<::cw::surgeon::Box>& boxes) {
+    if (slot == "surgeon") {
+        AudioBuffer y;
+        return ::cw::surgeon::repairBoxes(toBuffer(x), boxes, y) ? toSignal(y) : x;
+    }
     if (slot == "spectral") {
         auto s = ::cw::clean::presetSettings(::cw::clean::Preset::GentleClean);
         for (bool& e : s.enableStage) e = false;
@@ -189,10 +194,10 @@ void gate7Damage(Report& r, const std::filesystem::path& outDir, const std::vect
             const DamageCase d = specs[i].make();
             Row& w = rows[i];
             w.module = d.module; w.slot = d.slot; w.material = d.material; w.level = d.level; w.damage = d.c.name; w.unit = d.c.defectUnit;
-            const auto g = d.run ? Guarded{d.run(d.c.dirty), "stem session, Gentle Clean (its DIFFERENCE check is built in)"} : runGuarded(d.slot, d.c.dirty);
+            const auto g = d.run ? Guarded{d.run(d.c.dirty), "stem session, Gentle Clean (its DIFFERENCE check is built in)"} : runGuarded(d.slot, d.c.dirty, d.boxes);
             w.status = g.status;
             w.guarded = drop(d, g.out);
-            w.alone = d.run ? w.guarded : drop(d, runAlone(d.slot, d.c.dirty));
+            w.alone = d.run ? w.guarded : drop(d, runAlone(d.slot, d.c.dirty, d.boxes));
             w.share = w.alone > 0.05 ? std::clamp(w.guarded / w.alone, 0.0, 1.0) : 0.0;
             const auto h = harm(d, g.out);
             w.harmDb = h.worstDb;

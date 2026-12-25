@@ -157,6 +157,7 @@ cwc::Settings optIns(cwc::Settings st, const std::string& slot) {
     if (slot == "dereverb") st.allowReverbReduction = true;
     if (slot == "transient") st.allowTransientRepair = true;
     if (slot == "glue") st.allowGlue = true;
+    if (slot == "surgeon") st.boxes = plantedNoiseBoxes(); // it only works where the user draws
     if (slot == "air") st.allowGenerative = true;
     return st;
 }
@@ -192,7 +193,7 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
             {"denoise", ::cw::denoise::DenoiseEngine{}.capabilities(), false}, {"hum", ::cw::hum::HumEngine{}.capabilities(), false},
             {"stereo", ::cw::stereo::StereoEngine{}.capabilities(), false}, {"dereverb", ::cw::dereverb::DereverbEngine{}.capabilities(), false},
             {"transient", ::cw::transient::TransientEngine{}.capabilities(), false}, {"warble", ::cw::warble::WarbleEngine{}.capabilities(), false},
-            {"comb", ::cw::comb::CombEngine{}.capabilities(), false}, {"glue", ::cw::glue::GlueEngine{}.capabilities(), false},
+            {"comb", ::cw::comb::CombEngine{}.capabilities(), false}, {"surgeon", ::cw::surgeon::SurgeonEngine{}.capabilities(), false}, {"glue", ::cw::glue::GlueEngine{}.capabilities(), false},
             {"neural", ::cw::neural::capabilities(), true},
         };
         for (const auto& c : caps) {

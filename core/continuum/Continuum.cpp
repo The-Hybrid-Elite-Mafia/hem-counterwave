@@ -61,6 +61,9 @@ const SlotInfo kInfo[] = {
     {"comb", "Comb filter removal (Comb Guard)", Scale::Global, residual::Provenance::Deterministic, false, 0, 0, 0.0, 0.0,
      "a fixed short copy of the signal inside a channel (hollow, phasey notches) is undone with its exact inverse",
      "everything else: the inverse filter only cancels the measured echo", "the echo delay and strength (measured)"},
+    {"surgeon", "Repairs you drew (Spectral Surgeon)", Scale::Local, residual::Provenance::Statistical, false, 0, 0, 0.005, 0.005,
+     "only what is inside the boxes you drew on the spectrogram: turned down to the level around the box, or rebuilt from both sides of it",
+     "everything outside the boxes", "what is in a REBUILD box (interpolated from the sound around it)"},
     {"denoise", "Noise-floor reduction", Scale::Global, residual::Provenance::Statistical, false, 0, 0, 0.0, 0.0,
      "the steady hiss floor is reduced", "notes and their tails above the floor", "the noise estimate (statistical)"},
     {"dereverb", "Reverb tail reduction (Space Reclaim)", Scale::Global, residual::Provenance::Statistical, false, 120, 0, 0.0, 0.0,
@@ -103,6 +106,7 @@ std::unique_ptr<IEngine> makeEngine(const std::string& id) {
     if (id == "dereverb") return std::make_unique<dereverb::DereverbEngine>();
     if (id == "transient") return std::make_unique<transient::TransientEngine>();
     if (id == "comb") return std::make_unique<comb::CombEngine>();
+    if (id == "surgeon") return std::make_unique<surgeon::SurgeonEngine>();
     if (id == "glue") return std::make_unique<glue::GlueEngine>();
     if (id == "defizz") return std::make_unique<defizz::DefizzEngine>();
     if (id == "warble") return std::make_unique<warble::WarbleEngine>();
@@ -121,6 +125,7 @@ bool actionable(const std::string& slot, const DetectedEvent& e, bool deep) {
     if (slot == "dereverb") return e.kind == "excess-reverb";
     if (slot == "transient") return e.kind == "smeared-attack";
     if (slot == "comb") return e.kind == "comb-filter";
+    if (slot == "surgeon") return e.kind == "box-turn-down" || e.kind == "box-rebuild";
     if (slot == "glue") return e.kind == "glue-bus";
     if (slot == "defizz") return e.kind == "fizz";
     if (slot == "warble") return e.kind == "warble";
@@ -221,6 +226,7 @@ struct SlotRun {
     double sparkleShare = 0.0;                                      // ... by this much of their level
     AudioBuffer candidate; // only filled for the spectral slot during detection, and by process()
     bool haveCandidate = false;
+    std::vector<std::string> notes; // what the engine said it did (filled by processSlot)
 };
 
 // Detect (and for the spectral slot, also build the candidate).
@@ -290,6 +296,7 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
     auto eng = makeEngine(id);
     if (!eng) return std::unexpected("unknown engine slot " + id);
     if (auto c = eng->configure(y.sampleRate(), y.channels()); !c) return std::unexpected(id + ": " + c.error());
+    if (auto* sg = dynamic_cast<surgeon::SurgeonEngine*>(eng.get())) sg->setBoxes(s.boxes);
     r.detection = eng->detect(y);
     r.approved.engineId = r.detection.engineId;
     r.approved.diagnostics = r.detection.diagnostics;
@@ -314,6 +321,7 @@ std::expected<AudioBuffer, std::string> processSlot(const std::string& id, const
     auto rep = eng->process(y, run.approved, out);
     if (!rep) return std::unexpected(id + ": " + rep.error());
     if (!out.sameShape(y)) return std::unexpected(id + ": engine returned audio of a different shape");
+    run.notes = std::move(rep->notes);
     return out;
 }
 
@@ -364,7 +372,8 @@ std::vector<float> frameMax(const std::vector<double>& w, std::size_t frames, st
 // cover at most 50% of the song (each a padded impulse event), at most 64 hum lines of 4 Hz, and a denoiser is
 // credited only the steady part of its change (removed music follows the notes and is judged). A warbled note whose
 // harmonics were locked to its own pitch is credited the turning of its harmonics; every change of their loudness is
-// judged (Footprint::Turned). Shimmer that was subtracted sparkle by sparkle is credited exactly those tones. The full change's DNA
+// judged (Footprint::Turned). Shimmer that was subtracted sparkle by sparkle is credited exactly those tones. In
+// a box the user drew, the change is what the user asked for and is credited, up to half of the song's time x frequency plane. The full change's DNA
 // ratio is reported on the stage line.
 constexpr double kResonanceCreditDb = 3.0; // a fixed resonance is credited where it lifted the song by this much
 constexpr double kToneCreditHz = 40.0;     // a steady tone is credited this far either side of the pitches it took
@@ -403,8 +412,9 @@ struct Footprint {
         std::vector<double> pitchHz;
     };
     std::vector<Turned> turned;
+    std::vector<surgeon::Box> boxes; // drawn by the user: the change inside them
     bool any() const {
-        return whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty() || hazeAllowed || sparkles || !turned.empty();
+        return !boxes.empty() || whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty() || hazeAllowed || sparkles || !turned.empty();
     }
 };
 
@@ -442,6 +452,15 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
         // exact, all-or-nothing undo of a confirmed whole-song fault (polarity/delay; a feed-forward comb whose delay,
         // gain, persistence and second rahmonic all match): the whole change is the repair
         f.whole = !approved.events.empty();
+        return f;
+    }
+    if (id == "surgeon") {
+        double area = 0.0; // boxes that overlap are counted twice, which only makes the bound stricter
+        for (const auto& e : approved.events) {
+            f.boxes.push_back({static_cast<double>(e.start) / fs, static_cast<double>(e.start + e.length) / fs, e.loHz, e.hiHz, surgeon::Tool::TurnDown});
+            area += static_cast<double>(e.length) * (e.hiHz - e.loHz);
+        }
+        if (area > 0.5 * static_cast<double>(N) * 0.5 * fs) f.boxes.clear(); // too much of the song to credit
         return f;
     }
     if (id == "hum") {
@@ -565,6 +584,7 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
         for (std::size_t i = 0; i < rc.size(); ++i) rc[i] -= bc[i];
     }
     if (f.whole) return r;
+    if (!f.boxes.empty()) return surgeon::insideBoxes(r, f.boxes);
     const std::size_t N = r.frames();
     if (!f.turned.empty()) {
         AudioBuffer turn(r.channels(), N, fs);
@@ -918,6 +938,66 @@ double slotStrengthOf(const Settings& s, const std::string& id) {
     const auto it = s.slotStrength.find(id);
     return it == s.slotStrength.end() ? 1.0 : std::clamp(it->second, 0.0, 1.0);
 }
+
+Action blankAction(const SlotInfo& info) {
+    Action a;
+    a.id = info.id;
+    a.name = info.name;
+    a.scale = info.scale;
+    a.provenance = info.prov;
+    a.generative = info.generative;
+    a.loHz = info.loHz;
+    a.hiHz = info.hiHz;
+    a.change = info.change;
+    a.preserve = info.preserve;
+    a.estimated = info.estimated;
+    return a;
+}
+
+// Fills in the regions, coverage and mean weight of an action from its trajectory, and whether there is anything to propose.
+void whereItActs(Action& a, const std::vector<double>& w, double fs) {
+    const std::size_t N = w.size();
+    std::size_t on = 0;
+    double sum = 0.0;
+    bool inR = false;
+    std::size_t r0 = 0;
+    for (std::size_t i = 0; i < N; ++i) {
+        sum += w[i];
+        const bool active = w[i] > 0.0;
+        on += active;
+        if (active && !inR) { r0 = i; inR = true; }
+        if (!active && inR) { a.regionsSec.push_back({static_cast<double>(r0) / fs, static_cast<double>(i) / fs}); inR = false; }
+    }
+    if (inR) a.regionsSec.push_back({static_cast<double>(r0) / fs, static_cast<double>(N) / fs});
+    a.coverage = static_cast<double>(on) / static_cast<double>(N);
+    a.meanWeight = sum / static_cast<double>(N);
+    a.proposed = on > 0;
+    if (!a.proposed) a.abstainReason = "strength is 0%";
+}
+
+// The step for the boxes the user drew. Their engine measures nothing before it runs: a box is where the user put it.
+std::expected<Action, std::string> boxAction(const AudioBuffer& x, const Settings& s) {
+    const SlotInfo& info = *infoFor("surgeon");
+    Action a = blankAction(info);
+    if (s.boxes.empty()) {
+        a.abstainReason = "no box drawn: it only works where you draw one on the spectrogram";
+        return a;
+    }
+    auto run = detectSlot("surgeon", x, s, 0);
+    if (!run) return std::unexpected(run.error());
+    a.detection = run->detection;
+    a.engineId = run->detection.engineId;
+    a.actionable = run->approved.events.size();
+    std::size_t rebuild = 0;
+    for (const auto& e : run->approved.events) rebuild += e.kind == "box-rebuild";
+    a.detected = std::to_string(a.actionable) + " box(es) you drew: " + std::to_string(a.actionable - rebuild) + " to turn down, " + std::to_string(rebuild) + " to rebuild";
+    if (a.actionable == 0) {
+        a.abstainReason = "the boxes are too small or lie outside the song";
+        return a;
+    }
+    whereItActs(a, slotTrajectory(info, run->approved, x.frames(), x.sampleRate(), s.strength * slotStrengthOf(s, "surgeon")), x.sampleRate());
+    return a;
+}
 } // namespace
 
 std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings& s) {
@@ -925,7 +1005,7 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
     const AudioBuffer& x = finite.get();
     if (x.channels() < 1 || x.frames() == 0) return std::unexpected("Continuum: empty audio");
     for (const auto& id : s.skip)
-        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, comb, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue)"));
+        if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' (use " + std::string("declip, declick, decrackle, dethump, hum, comb, surgeon, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue)"));
     if (!(s.strength >= 0.0 && s.strength <= 1.0)) return std::unexpected("Continuum: strength must be 0-100%");
     for (const auto& [id, v] : s.slotStrength) {
         if (!infoFor(id)) return std::unexpected("Continuum: unknown slot '" + id + "' in the per-module strengths");
@@ -951,20 +1031,16 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
 
     for (const char* id : kSlots) {
         const SlotInfo& info = *infoFor(id);
-        Action a;
-        a.id = id;
-        a.name = info.name;
-        a.scale = info.scale;
-        a.provenance = info.prov;
-        a.generative = info.generative;
-        a.loHz = info.loHz;
-        a.hiHz = info.hiHz;
-        a.change = info.change;
-        a.preserve = info.preserve;
-        a.estimated = info.estimated;
+        Action a = blankAction(info);
         if (s.skip.count(id)) {
             a.abstainReason = "switched off by you";
             p.actions.push_back(std::move(a));
+            continue;
+        }
+        if (id == std::string("surgeon")) { // not in the corruption map: that shows what the engines found, not what you drew
+            auto drawn = boxAction(x, s);
+            if (!drawn) return std::unexpected(drawn.error());
+            p.actions.push_back(std::move(*drawn));
             continue;
         }
         if (id == std::string("dereverb") && !s.allowReverbReduction) {
@@ -1006,22 +1082,7 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
             continue;
         }
         const auto w = slotTrajectory(info, run->approved, N, fs, s.strength * slotStrengthOf(s, id));
-        std::size_t on = 0;
-        double sum = 0.0;
-        bool inR = false;
-        std::size_t r0 = 0;
-        for (std::size_t i = 0; i < N; ++i) {
-            sum += w[i];
-            const bool active = w[i] > 0.0;
-            on += active;
-            if (active && !inR) { r0 = i; inR = true; }
-            if (!active && inR) { a.regionsSec.push_back({static_cast<double>(r0) / fs, static_cast<double>(i) / fs}); inR = false; }
-        }
-        if (inR) a.regionsSec.push_back({static_cast<double>(r0) / fs, static_cast<double>(N) / fs});
-        a.coverage = static_cast<double>(on) / static_cast<double>(N);
-        a.meanWeight = sum / static_cast<double>(N);
-        a.proposed = on > 0;
-        if (!a.proposed) a.abstainReason = "strength is 0%";
+        whereItActs(a, w, fs);
         // Corruption map: the action's frame weights over its band (hum: each tone's own third-octave).
         const auto fw = frameMax(w, T, hop);
         std::vector<unsigned char> inBand(NB, 0);
@@ -1048,6 +1109,23 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
     if (proposed == 0) p.notes.push_back("No engine found anything to repair: the right decision is to leave the song as it is.");
     p.notes.push_back("Nothing has been changed by the scan. Only approved actions run.");
     return p;
+}
+
+std::expected<void, std::string> replanBoxes(Plan& p, const AudioBuffer& xRaw, const Settings& s) {
+    const FiniteInput finite(xRaw);
+    const AudioBuffer& x = finite.get();
+    if (x.frames() == 0 || x.channels() != p.channels || x.sampleRate() != p.sampleRate || x.durationSeconds() != p.seconds)
+        return std::unexpected("Continuum: the plan was made for different audio");
+    for (auto& a : p.actions) {
+        if (a.id != "surgeon") continue;
+        if (s.skip.count("surgeon")) return {};
+        auto drawn = boxAction(x, s);
+        if (!drawn) return std::unexpected(drawn.error());
+        drawn->approved = a.approved && drawn->proposed;
+        a = std::move(*drawn);
+        return {};
+    }
+    return std::unexpected("Continuum: this plan has no Spectral Surgeon step");
 }
 
 std::expected<void, std::string> approve(Plan& p, const std::string& which) {
@@ -1280,6 +1358,10 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             st.status += b;
         }
         if (a.id == "spectral") st.status += fixedResonanceSummary(run->approved, st.weightScale);
+        if (a.id == "surgeon") { // what was done in each box
+            for (std::size_t i = 0; i < run->notes.size() && i < 8; ++i) st.status += "; " + run->notes[i];
+            if (run->notes.size() > 8) st.status += "; and " + std::to_string(run->notes.size() - 8) + " more";
+        }
         std::vector<std::pair<std::string, double>> params{{"events", static_cast<double>(st.eventsAtRun)}, {"strength", s.strength},
                                                            {"back_off", st.weightScale}, {"protected_regions_restored", st.masked ? 1.0 : 0.0}};
         auto added = R.ledger->addStage(a.id, a.name, run->detection.engineId.empty() ? a.id : run->detection.engineId, "continuum-1.0",

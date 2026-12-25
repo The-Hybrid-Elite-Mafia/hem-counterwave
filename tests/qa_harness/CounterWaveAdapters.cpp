@@ -17,6 +17,7 @@
 #include "engines/neural/AiRebuild.h"
 #include "engines/stems/StemSession.h"
 #include "engines/stereo/StereoPhase.h"
+#include "engines/surgeon/Surgeon.h"
 #include "engines/transient/TransientForge.h"
 #include "engines/warble/Warble.h"
 #include "tests/qa_harness/SignalGenerators.h"
@@ -126,6 +127,46 @@ private:
     std::string strengthId_;
     std::map<std::string, double> params_;
     std::unique_ptr<::cw::IEngine> e_;
+    float strength_ = 0.0f;
+    bool bypass_ = true;
+    std::string note_;
+};
+
+// Spectral Surgeon: the boxes belong to the song they were drawn on. The adapter's song is the planted case; when another song is
+// played through it (the clean bed, the sweeps) nothing is drawn there, exactly as the app starts a new song without boxes.
+class DrawnBoxAdapter final : public IEngineTestAdapter {
+public:
+    DrawnBoxAdapter(AdapterInfo info, CaseFn caseFn) : info_(std::move(info)), case_(std::move(caseFn)) {}
+    const AdapterInfo& info() const override { return info_; }
+    std::expected<void, std::string> prepare(double fs, int channels, int) override { return e_.configure(fs, channels); }
+    void reset() override { e_.reset(); }
+    void setStrength(float s) override { strength_ = s; }
+    void setBypass(bool b) override { bypass_ = b; }
+    std::expected<void, std::string> process(const Signal& in, Signal& out) override {
+        const AudioBuffer x = toBuffer(in);
+        const bool drawnHere = std::any_of(songs_.begin(), songs_.end(), [&](const Signal& s) { return bitIdentical(s, in); });
+        e_.setBoxes(drawnHere ? plantedNoiseBoxes() : std::vector<::cw::surgeon::Box>{});
+        e_.setBypassed(bypass_);
+        if (auto r = e_.setParameter("strength", 100.0 * static_cast<double>(strength_)); !r) return std::unexpected(r.error());
+        AudioBuffer y;
+        const auto r = e_.process(x, e_.detect(x), y);
+        if (!r) return std::unexpected(r.error());
+        out = toSignal(y);
+        note_ = std::to_string(e_.boxes().size()) + " box(es) drawn; " + std::to_string(r->eventsRepaired) + " repaired, " + std::to_string(r->samplesModified) + " samples changed";
+        return {};
+    }
+    ArtifactCase generateArtifactInput(double fs, std::uint64_t seed) const override {
+        auto c = case_(fs, seed);
+        songs_.push_back(c.dirty);
+        return c;
+    }
+    std::string lastRunNote() const override { return note_; }
+
+private:
+    AdapterInfo info_;
+    CaseFn case_;
+    ::cw::surgeon::SurgeonEngine e_;
+    mutable std::vector<Signal> songs_;
     float strength_ = 0.0f;
     bool bypass_ = true;
     std::string note_;
@@ -280,6 +321,20 @@ ArtifactCase sibilanceCase(double fs, std::uint64_t seed) {
     gen::addSibilance(c.dirty, 5000.0, 10000.0, 6.0, 1.0, 90.0, seed + 108);
     c.defectDb = bandError(c.clean, 4000.0, 12000.0);
     c.defectUnit = "dB error 4-12 kHz";
+    return c;
+}
+ArtifactCase drawnBoxCase(double fs, std::uint64_t seed) {
+    // a rising squeak, 2.4 to 3.6 kHz in 0.3 s, 10 dB under the music (bed and voice go on under it); the user's box is plantedNoiseBoxes()
+    ArtifactCase c = bedCase(fs, 10.0, seed, "a 0.3 s squeak (2.4 to 3.6 kHz, -10 dB re the music) with a box drawn around it", [&](Signal& s) {
+        const double a = std::sqrt(2.0) * gen::rmsLinear(s) * std::pow(10.0, -10.0 / 20.0);
+        for (std::size_t i = 0; i < s.frames(); ++i) {
+            const double t = static_cast<double>(i) / fs - 3.1;
+            if (t < 0.0 || t >= 0.3) continue;
+            const double v = a * std::min({1.0, t / 0.01, (0.3 - t) / 0.01}) * std::sin(2.0 * kPi * (2400.0 * t + 2000.0 * t * t));
+            s[0][i] = static_cast<float>(s[0][i] + v);
+            s[1][i] = static_cast<float>(s[1][i] + 0.8 * v);
+        }
+    });
     return c;
 }
 ArtifactCase glueCase(double fs, std::uint64_t seed) {
@@ -668,6 +723,10 @@ std::vector<Registered> build() {
         {"warble"}, warbleCase);
     add(engineInfo("comb", "engines/comb", "COMB GUARD: a fixed short echo inside a channel, undone exactly", 10.0), [] { return std::make_unique<e::comb::CombEngine>(); },
         {"comb-filter"}, combCase);
+    v.push_back({"surgeon", "engines/surgeon", [] {
+                     return std::make_unique<DrawnBoxAdapter>(
+                         engineInfo("surgeon", "engines/surgeon", "SPECTRAL SURGEON: turns down or rebuilds what is in the boxes the user draws", 3.0, true), drawnBoxCase);
+                 }});
     {
         auto i = engineInfo("glue", "engines/glue", "GLUE BUS: bus compressor + 2-band dynamic EQ, loudness matched (a finish, opt-in)", 0.5);
         i.changesCleanByDesign = true;
@@ -680,6 +739,8 @@ std::vector<Registered> build() {
     return v;
 }
 } // namespace
+
+std::vector<::cw::surgeon::Box> plantedNoiseBoxes() { return {{3.08, 3.42, 2300.0, 3700.0, ::cw::surgeon::Tool::TurnDown}}; }
 
 const std::vector<Registered>& adapters() {
     static const std::vector<Registered> v = build();

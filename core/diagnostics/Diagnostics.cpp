@@ -358,6 +358,8 @@ const std::vector<SlotValidation>& validationTable() {
         {"air", "not validated", "generative: synthesises a new top band"},
         {"comb", "not validated", "not in the phase S suite; lab: planted combs of 0.8-9 ms found within 1 sample and undone (error -9..-14 dB "
                                    "before, -29..-52 dB after); never offered on clean lab material or the tested Suno songs"},
+        {"surgeon", "not validated", "not in the phase S suite; works only inside the boxes the user draws; lab: planted squeaks, beeps and whistles "
+                                      "turned down or rebuilt, everything outside the box bit-identical; not yet judged by ear"},
         {"dereverb", "not validated", "not in the phase S suite; off unless switched on; lab late-reverb error -1.85 -> -3.66 dB, dry mix kept; "
                                        "not yet judged by ear"},
         {"transient", "not validated", "not in the phase S suite; off unless switched on; lab found 17-19 of 30 smeared hits, smear -1.8 to "

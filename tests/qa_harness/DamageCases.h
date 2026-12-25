@@ -5,6 +5,7 @@
 //   undamaged original changes by no more than -60 dB, and drum hits, bass, tone and stereo end no further from the
 //   original than they were. They are never lowered to make a repair pass. Scores come from the known undamaged
 //   original (or, for warble, a lock-in meter on the known notes), never from an engine's own meter.
+#include "engines/surgeon/Surgeon.h"
 #include "tests/qa_harness/IEngineTestAdapter.h"
 
 #include <filesystem>
@@ -29,6 +30,8 @@ struct DamageCase {
     ArtifactCase c;
     std::vector<std::size_t> hits; // drum hits in the material (empty = none)
     std::function<Signal(const Signal&)> run; // set = not a Continuum slot: how the app runs this repair
+    std::vector<::cw::surgeon::Box> boxes{};  // Spectral Surgeon: the box a user would draw around the planted noise. The undamaged
+                                              // original has no noise to draw around, so there no box is drawn.
 };
 
 // Every case for one seed. The seed used while tuning is kDamageSeed; any other seed is unseen material.

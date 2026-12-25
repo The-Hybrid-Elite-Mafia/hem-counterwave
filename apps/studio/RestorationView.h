@@ -10,6 +10,7 @@
 //
 // Every control drives RestorationModel / PlaybackEngine state; every number shown is measured. Rack modules
 // without an engine say NOT BUILT and cannot be switched on.
+#include "apps/studio/BoxEditor.h"
 #include "apps/studio/CompetitionLabModel.h"
 #include "apps/studio/ListeningLabModel.h"
 #include "apps/studio/PlaybackEngine.h"
@@ -88,6 +89,12 @@ private:
     void maps(ImDrawList* dl, ImVec2 a, ImVec2 b);
     void playhead(ImDrawList* dl, float top, float bottom, float x0, float w);
     void timeInteraction(const char* id, ImVec2 a, ImVec2 b);
+    void wheelZoom(float x0, float w); // the mouse wheel over a time axis
+    // SPECTRAL SURGERY: the boxes on the picture, and drawing / moving / resizing them
+    BoxCanvas boxCanvas(ImVec2 a, ImVec2 b) const;
+    void drawBoxes(ImDrawList* dl, ImVec2 a, ImVec2 b);
+    void boxInteraction(const char* id, ImVec2 a, ImVec2 b);
+    void deleteSelectedBox();
     void meterBar(ImDrawList* dl, ImVec2 a, ImVec2 b, const MeterSnapshot& m, float* peakDisp, float* holdDisp, float* holdAge);
     bool knob(const char* id, float* value, float vmin, float vmax, float radius, const char* fmt, ImU32 accent, bool enabled = true);
     bool button(const char* label, ImVec2 size, bool active, bool enabled = true, ImU32 accent = 0);
@@ -97,6 +104,7 @@ private:
     void selectSource(Source s);
     void nextDefect(int dir);
     unsigned textureFor(SpectrumKind k);
+    static void upload(unsigned& tex, const SpectrumImage& img);
     double timeToX(double t, float x0, float w) const;
     double xToTime(float x, float x0, float w) const;
     std::string modeText() const;
@@ -131,6 +139,16 @@ private:
     // spectrogram textures (OpenGL names), rebuilt when the model's spectrum serial changes
     unsigned tex_[3] = {0, 0, 0};
     std::uint64_t texSerial_[3] = {~0ull, ~0ull, ~0ull};
+    unsigned detailTex_ = 0; // the finer picture of a zoomed-in view
+    std::uint64_t detailTexSerial_ = ~0ull;
+
+    // SPECTRAL SURGERY
+    bool drawBoxes_ = false;                           // DRAW BOXES is on: the mouse draws instead of seeking
+    surgeon::Tool boxTool_ = surgeon::Tool::TurnDown;  // for the next box, and shown for the selected one
+    int boxSel_ = -1;
+    unsigned boxGrab_ = kGrabNone;                     // a drag is under way
+    float boxPx_ = 0.0f, boxPy_ = 0.0f;                // where it started
+    surgeon::Box boxFrom_, boxDraft_;                  // the box at its start / as it is now
 
     // listening lab setup / answers
     int labKind_ = 0;                // 0 ABX, 1 preference, 2 MUSHRA

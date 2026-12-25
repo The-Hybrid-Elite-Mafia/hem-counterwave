@@ -102,6 +102,7 @@ add_library(cw_core STATIC
   engines/defizz/Defizz.cpp
   engines/air/Air.cpp
   engines/declip/Declip.cpp
+  engines/surgeon/Surgeon.cpp
   engines/stereo/StereoPhase.cpp
   engines/hum/HumNull.cpp
   engines/warble/HarmonicLock.cpp
@@ -230,6 +231,7 @@ if(CW_BUILD_STUDIO)
     apps/studio/Media.cpp
     apps/studio/RestorationModel.cpp
     apps/studio/SpectrumImage.cpp
+    apps/studio/BoxEditor.cpp
     apps/studio/ListeningLabModel.cpp
     apps/studio/CompetitionLabModel.cpp
   )
@@ -299,6 +301,7 @@ add_executable(counterwave_tests
   tests/integration/test_sibilance_line.cpp
   tests/integration/test_haze_floor.cpp
   tests/integration/test_one_sided_clicks.cpp
+  tests/integration/test_spectral_surgeon.cpp
   tests/integration/test_sparkle.cpp
   tests/integration/test_fixed_leak.cpp
   tests/integration/test_noise_fizz_air.cpp
@@ -343,6 +346,7 @@ if(CW_BUILD_STUDIO)
     tests/studio/test_media.cpp
     tests/studio/test_restoration_model.cpp
     tests/studio/test_spectrum_image.cpp
+    tests/studio/test_box_editor.cpp
     tests/studio/test_listening_lab.cpp
     tests/studio/test_competition_lab.cpp
     tests/studio/test_realtime_alloc.cpp

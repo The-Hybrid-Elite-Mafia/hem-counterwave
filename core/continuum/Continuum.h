@@ -28,6 +28,7 @@
 #include "core/budget/CorrectionBudget.h"
 #include "core/preservation/MusicalDna.h"
 #include "core/residual/CounterWave.h"
+#include "engines/surgeon/Surgeon.h"
 
 #include <expected>
 #include <optional>
@@ -42,7 +43,7 @@ enum class Scale { Microscopic, Local, Global };
 const char* toString(Scale s) noexcept;
 
 // Engine slots in execution order.
-inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "dethump", "hum", "comb", "denoise",
+inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "dethump", "hum", "comb", "surgeon", "denoise",
                                          "dereverb", "transient", "defizz", "spectral", "warble", "stereo", "air", "glue"};
 
 struct Settings {
@@ -58,6 +59,8 @@ struct Settings {
                                        // unless switched on (--glue). Always last; its Musical DNA / budget results are
                                        // reported, not used to reject it (it changes dynamics on purpose).
     double glueAmountDb = 2.0;        // gain reduction aimed for on the loud half of the song (0.5 - 8 dB)
+    std::vector<surgeon::Box> boxes;  // SPECTRAL SURGEON (rack module 13): the time x frequency boxes the user drew and the tool
+                                      // for each. No box, no change; the scan never draws one.
     std::set<std::string> skip;       // slots the user switched off
     dna::Settings dna;                // Musical DNA profile and user overrides
     budget::Level budget = budget::Level::Normal; // Phase R correction budget (cumulative damage prevention); Off = DNA only
@@ -94,6 +97,9 @@ struct Plan {
 // Analysis only. Never modifies the audio.
 std::expected<Plan, std::string> analyze(const AudioBuffer& x, const Settings& s);
 std::string sampleFingerprint(const AudioBuffer& x);
+// The user drew, moved or deleted a box after the scan: makes the plan's Spectral Surgeon step again from s.boxes. Nothing else
+// in the plan depends on the boxes, so the song need not be scanned again. x must be the audio the plan was made for.
+std::expected<void, std::string> replanBoxes(Plan& p, const AudioBuffer& x, const Settings& s);
 
 // Approve: "all" approves every proposed action, otherwise a comma list of action ids. Unknown ids are an error.
 std::expected<void, std::string> approve(Plan& p, const std::string& which);

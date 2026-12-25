@@ -567,7 +567,8 @@ TEST(engine_matrix_glue_finish) {
 
 TEST(engine_matrix_covers_every_engine_slot) {
     // every Continuum slot that is one IEngine is in the matrix; "spectral" (the Gentle / Deep auto-chain stages) and
-    // "glue" (a finish) have their own checks (test_autochain.cpp, engine_matrix_glue_finish)
+    // "glue" (a finish) have their own checks (test_autochain.cpp, engine_matrix_glue_finish); so has "surgeon", which works only
+    // in boxes the user draws (test_spectral_surgeon.cpp)
     const char* slots[] = {"declip", "declick", "decrackle", "dethump", "hum", "comb", "denoise", "dereverb", "transient",
                            "defizz", "warble", "stereo", "air"};
     for (const char* s : slots) CHECK(probe(s) != nullptr);

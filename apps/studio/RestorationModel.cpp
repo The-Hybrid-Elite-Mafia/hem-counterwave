@@ -33,7 +33,7 @@ constexpr std::array<RackModule, kRackSize> kRackTable = {{
     {10, "HUM NULL", ModuleKind::Engine, "hum", "Hum, buzz and steady tones"},
     {11, "PHASE ARCHITECT", ModuleKind::Engine, "stereo", "Polarity, channel delay, out-of-phase bass (shares one engine with 21)"},
     {12, "VOCAL RECONSTRUCT", ModuleKind::NotBuilt, "", "Not built for a single mix. The AI vocal rebuild works in Stem View (vocal stem)."},
-    {13, "SPECTRAL SURGEON", ModuleKind::NotBuilt, "", "Not built yet: manual spectral editing"},
+    {13, "SPECTRAL SURGEON", ModuleKind::Engine, "surgeon", "Repairs the boxes you draw in the SPECTRAL SURGERY tab (turn down or rebuild). No box, no change"},
     {14, "SPACE RECLAIM", ModuleKind::Engine, "dereverb", "Diffuse room / reverb reduction (stereo). Off unless switched on: reverb is usually meant"},
     {15, "TRANSIENT FORGE", ModuleKind::Engine, "transient", "Smeared-attack repair (pre-echo before hits). Off unless switched on: new"},
     {16, "GAP RECOVERY", ModuleKind::NotBuilt, "", "Built into IMPULSE ZERO (gap arbiter); no separate control"},
@@ -113,7 +113,7 @@ struct RestorationModel::Job {
     std::unique_ptr<continuum::Plan> plan;     // input (restore) / output (analyze)
     std::unique_ptr<continuum::Result> result; // output (restore)
     std::shared_ptr<const SpectrumImage> specRestored, specDiff; // output (restore)
-    std::array<ModuleState, kRackSize> mods{};                  // the rack as it was when RESTORE was pressed
+    std::array<ModuleState, kRackSize> mods{};                  // the rack as it was when RESTORE was pressed (settings.boxes: the boxes)
     std::shared_ptr<const AudioBuffer> restored; // input (validate)
     std::unique_ptr<validation::RealSongReport> report;
     std::string error;
@@ -125,6 +125,16 @@ struct RestorationModel::Job {
 struct RestorationModel::SpecJob {
     std::shared_ptr<const AudioBuffer> x;
     std::shared_ptr<const SpectrumImage> image;
+    std::atomic<bool> done{false};
+};
+
+struct RestorationModel::DetailJob {
+    SpectrumKind kind = SpectrumKind::Original;
+    std::uint64_t serial = 0; // specSerial_ when it was asked for: an older one shows audio that is gone
+    std::shared_ptr<const AudioBuffer> x;
+    std::shared_ptr<const continuum::Result> result; // B and C
+    double startSec = 0.0, lenSec = 0.0;
+    SpectrumImage image;
     std::atomic<bool> done{false};
 };
 
@@ -165,6 +175,9 @@ void RestorationModel::resetForSong() {
     specDiff_.reset();
     specJob_.reset();
     ++specSerial_;
+    detail_.reset();
+    detailJob_.reset();
+    boxes_.clear(); // they were drawn on the other song
     restoredOv_.reset();
     diffOv_.reset();
     validation_.reset();
@@ -224,6 +237,11 @@ bool RestorationModel::update() {
         ++specSerial_;
         changed = true;
     }
+    if (detailJob_ && detailJob_->done.load(std::memory_order_acquire)) {
+        detail_ = std::move(detailJob_);
+        ++detailSerial_;
+        changed = true;
+    }
     if (job_ && job_->done.load(std::memory_order_acquire)) {
         auto j = std::move(job_);
         lastJobSeconds_ = j->seconds;
@@ -248,6 +266,7 @@ bool RestorationModel::update() {
                 v.power[i] = j->mods[i].power;
                 v.strengthPct[i] = j->mods[i].strengthPct;
             }
+            v.boxes = j->settings.boxes;
             for (const auto& a : v.plan->actions)
                 if (a.approved) slots += (slots.empty() ? "" : ", ") + a.id;
             v.seconds = j->seconds;
@@ -396,6 +415,8 @@ void RestorationModel::activateVersion(int index) {
             mods_[i].power = v.power[i];
             mods_[i].strengthPct = v.strengthPct[i];
         }
+        boxes_ = v.boxes;
+        replanBoxes();
         publishRestored();
         measureLoudness(true);
         state_ = WorkState::Restored;
@@ -435,6 +456,80 @@ const SpectrumImage* RestorationModel::spectrum(SpectrumKind k) const {
 }
 
 bool RestorationModel::spectrumPending() const noexcept { return static_cast<bool>(specJob_); }
+
+const SpectrumImage* RestorationModel::spectrumDetail(SpectrumKind k, double startSec, double lenSec) {
+    if (!source_ || !(lenSec > 0.0) || (k != SpectrumKind::Original && !result_)) return nullptr;
+    const double song = source_->durationSeconds();
+    const double from = std::max(0.0, startSec), to = std::min(song, startSec + lenSec);
+    const bool mine = detail_ && detail_->kind == k && detail_->serial == specSerial_ && detail_->image.valid();
+    const bool covers = mine && detail_->startSec <= from && detail_->startSec + detail_->lenSec >= to;
+    // measured half as wide again as the view, so scrolling and small zooms need no new one
+    if (!detailJob_ && !(covers && detail_->lenSec <= 3.0 * lenSec)) {
+        auto j = std::make_shared<DetailJob>();
+        j->kind = k;
+        j->serial = specSerial_;
+        j->x = source_;
+        if (k != SpectrumKind::Original) j->result = result_;
+        j->startSec = std::max(0.0, from - 0.25 * lenSec);
+        j->lenSec = std::min(song, to + 0.25 * lenSec) - j->startSec;
+        detailJob_ = j;
+        std::thread([j] {
+            const AudioBuffer& a = j->kind == SpectrumKind::Restored ? j->result->restored : *j->x;
+            j->image = computeSpectrumStretch(a, j->kind == SpectrumKind::Difference ? &j->result->restored : nullptr, j->startSec, j->lenSec);
+            j->done.store(true, std::memory_order_release);
+        }).detach();
+    }
+    return covers ? &detail_->image : nullptr;
+}
+
+// ------------------------------------------------------------------ boxes (module 13)
+
+namespace {
+const char* const kBoxBusy = "busy: wait for the current job, then change the boxes";
+}
+
+void RestorationModel::replanBoxes() {
+    if (!plan_ || !source_) return;
+    continuum::Settings s; // at full strength, as the scan proposes
+    s.boxes = boxes_;
+    if (auto r = continuum::replanBoxes(*plan_, *source_, s); !r) error_ = r.error();
+}
+
+std::expected<int, std::string> RestorationModel::addBox(const surgeon::Box& b) {
+    if (job_) return std::unexpected(kBoxBusy);
+    if (!source_) return std::unexpected("open a song first");
+    const auto fitted = surgeon::fitBox(b, source_->durationSeconds(), source_->sampleRate());
+    if (!fitted) return std::unexpected(fitted.error());
+    boxes_.push_back(*fitted);
+    replanBoxes();
+    if (!planLineApproved("surgeon")) (void)setPlanLineApproved("surgeon", true);
+    return static_cast<int>(boxes_.size()) - 1;
+}
+
+std::expected<void, std::string> RestorationModel::setBox(int index, const surgeon::Box& b) {
+    if (job_) return std::unexpected(kBoxBusy);
+    if (index < 0 || index >= static_cast<int>(boxes_.size())) return std::unexpected("no such box");
+    const auto fitted = surgeon::fitBox(b, source_->durationSeconds(), source_->sampleRate());
+    if (!fitted) return std::unexpected(fitted.error());
+    boxes_[static_cast<std::size_t>(index)] = *fitted;
+    replanBoxes();
+    return {};
+}
+
+std::expected<void, std::string> RestorationModel::removeBox(int index) {
+    if (job_) return std::unexpected(kBoxBusy);
+    if (index < 0 || index >= static_cast<int>(boxes_.size())) return std::unexpected("no such box");
+    boxes_.erase(boxes_.begin() + index);
+    replanBoxes();
+    return {};
+}
+
+std::expected<void, std::string> RestorationModel::clearBoxes() {
+    if (job_) return std::unexpected(kBoxBusy);
+    boxes_.clear();
+    replanBoxes();
+    return {};
+}
 
 void RestorationModel::publishRestored() {
     engine_.publish(Slot::Restored, nullptr);
@@ -556,6 +651,7 @@ continuum::Settings RestorationModel::settings() const {
     s.allowReverbReduction = mods_[13].power; // SPACE RECLAIM (module 14) is scanned only when switched on
     s.allowTransientRepair = mods_[14].power; // TRANSIENT FORGE (module 15) likewise
     s.allowGlue = mods_[25].power;            // GLUE BUS (module 26): a finish, scanned only when switched on
+    s.boxes = boxes_;                         // SPECTRAL SURGEON (module 13) works only inside these
     for (const auto& r : kRackTable) {
         if (r.kind != ModuleKind::Engine) continue;
         const auto& m = mods_[static_cast<std::size_t>(r.number - 1)];
@@ -723,6 +819,7 @@ std::vector<PlanLine> RestorationModel::planLines() const {
         l.generative = a.generative;
         l.abstain = a.abstainReason;
         if (a.id == "spectral" || a.id == "warble") l.amount = std::to_string(a.regionsSec.size()) + " regions";
+        else if (a.id == "surgeon") l.amount = std::to_string(a.actionable) + (a.actionable == 1 ? " box" : " boxes");
         else if (a.scale == continuum::Scale::Global && a.actionable > 0) l.amount = "continuous";
         else l.amount = std::to_string(a.actionable) + " events";
         for (const auto& r : kRackTable)

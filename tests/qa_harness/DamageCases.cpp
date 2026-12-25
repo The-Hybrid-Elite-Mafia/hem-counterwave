@@ -204,7 +204,7 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
     // one row = three cases: plant(signal, level 0..2)
     auto row = [&](const std::string& module, const std::string& slot, const std::string& material, std::function<Material()> mat,
                    std::array<std::string, 3> names, std::function<void(Signal&, int)> plant,
-                   std::function<void(ArtifactCase&)> score = {}) {
+                   std::function<void(ArtifactCase&)> score = {}, std::vector<::cw::surgeon::Box> boxes = {}) {
         for (int l = 0; l < 3; ++l)
             v.push_back({module, slot, material, kLevels[l], [=] {
                              DamageCase d{module, slot, material, kLevels[l], {}, {}, {}};
@@ -215,6 +215,7 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
                              plant(d.c.dirty, l);
                              if (score) score(d.c);
                              d.hits = std::move(m.hits);
+                             d.boxes = boxes;
                              return d;
                          }});
     };
@@ -432,6 +433,32 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
                          }});
     row("19 Codec Recovery", "comb", "full mix", mix(10, seed), {"3.1 ms echo at 0.15", "3.1 ms echo at 0.3", "3.1 ms echo at 0.6"},
         [](Signal& x, int l) { const double g[] = {0.15, 0.3, 0.6}; gen::combFilter(x, 3.1, g[l]); });
+    // ---- 13 Spectral Surgeon: one noise, one box drawn around it a little too large, as by hand. Levels are re the song's RMS.
+    {
+        using ::cw::surgeon::Tool;
+        // a tone gliding from f0 to f1 Hz between t0 and t1, 10 ms fades, a little quieter on the right
+        auto tone = [fs](Signal& x, double t0, double t1, double f0, double f1, double db) {
+            const double a = std::sqrt(2.0) * gen::rmsLinear(x) * std::pow(10.0, db / 20.0);
+            for (std::size_t i = 0; i < x.frames(); ++i) {
+                const double t = static_cast<double>(i) / fs - t0, len = t1 - t0;
+                if (t < 0.0 || t >= len) continue;
+                const double s = a * std::min({1.0, t / 0.01, (len - t) / 0.01}) * std::sin(2.0 * kPi * (f0 * t + 0.5 * (f1 - f0) / len * t * t));
+                x[0][i] = static_cast<float>(x[0][i] + s);
+                x[1][i] = static_cast<float>(x[1][i] + 0.8 * s);
+            }
+        };
+        const double db[] = {-20.0, -10.0, 0.0};
+        row("13 Spectral Surgeon (turn down)", "surgeon", "full mix", mix(12, seed), {"squeak at -20 dB", "squeak at -10 dB", "squeak at 0 dB"},
+            [=](Signal& x, int l) { tone(x, 3.1, 3.4, 2400.0, 3600.0, db[l]); }, {}, {{3.08, 3.42, 2300.0, 3700.0, Tool::TurnDown}});
+        row("13 Spectral Surgeon (rebuild)", "surgeon", "full mix", mix(12, seed), {"phone beep at -20 dB", "phone beep at -10 dB", "phone beep at 0 dB"},
+            [=](Signal& x, int l) { tone(x, 5.0, 5.5, 1000.0, 1000.0, db[l]); }, {}, {{4.98, 5.52, 900.0, 1100.0, Tool::Rebuild}});
+        // in the breath between two sung phrases (the test voice sings 1.6 s and rests 0.4 s). Under the singing itself a noise quieter
+        // than the voice cannot be boxed out (Surgeon.h, "Not possible"); that is a limit of the tool, not a case of this gate.
+        row("13 Spectral Surgeon (pause)", "surgeon", "vocal stem", stem(12, seed, 2), {"squeak at -20 dB", "squeak at -10 dB", "squeak at 0 dB"},
+            [=](Signal& x, int l) { tone(x, 7.68, 7.93, 2000.0, 3500.0, db[l]); }, {}, {{7.66, 7.95, 1900.0, 3700.0, Tool::TurnDown}});
+        row("13 Spectral Surgeon (long whistle)", "surgeon", "full mix", mix(12, seed), {"6 s whistle at -30 dB", "6 s whistle at -20 dB", "6 s whistle at -10 dB"},
+            [=](Signal& x, int l) { tone(x, 4.0, 10.0, 7300.0, 7300.0, db[l] - 10.0); }, {}, {{3.97, 10.03, 7150.0, 7450.0, Tool::TurnDown}});
+    }
     row("23 Resonance Guard (ringing)", "spectral", "full mix", mix(12, seed), {"3150 Hz rings, +12 dB", "3150 Hz rings, +18 dB", "3150 Hz rings, +24 dB"},
         [](Signal& x, int l) { addRinging(x, 3150.0, 12.0 + 6.0 * l); }, inBand(2000, 5000));
     row("23 Resonance Guard (whistle)", "spectral", "full mix", mix(12, seed), {"whistle at -26 dB", "whistle at -20 dB", "whistle at -14 dB"},

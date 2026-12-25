@@ -8,6 +8,7 @@
 #include <cmath>
 #include <filesystem>
 #include <chrono>
+#include <iterator>
 #include <set>
 #include <thread>
 
@@ -50,8 +51,9 @@ TEST(restoration_rack_is_honest_and_complete) {
         }
         notBuilt += m.kind == ModuleKind::NotBuilt;
     }
-    CHECK(slots.size() == 15u); // every Continuum engine slot is on the rack (v1.2.0: + dereverb 14, transient 15; v1.3.0: + comb 19, glue 26)
-    CHECK(notBuilt == 7); // v1.3.0: 19 (Comb Guard) and 26 (Glue Bus) are built
+    CHECK(slots.size() == 16u); // every Continuum engine slot is on the rack (v1.2.0: + dereverb 14, transient 15; v1.3.0: + comb 19, glue 26; repairs-clean-start: + surgeon 13)
+    CHECK(slots.size() == std::size(continuum::kSlots));
+    CHECK(notBuilt == 6); // v1.3.0: 19 (Comb Guard) and 26 (Glue Bus) are built; repairs-clean-start: 13 (Spectral Surgeon)
 }
 
 TEST(restoration_zero_state_and_controls) {
@@ -70,8 +72,10 @@ TEST(restoration_zero_state_and_controls) {
     for (const auto& [slot, v] : zs.slotStrength) CHECK(v == 0.0);
     CHECK(zs.dna.overrides.disabled.empty());
     // modules that do not exist cannot be switched on; the ledger service is always on; generative needs permission
-    CHECK(!m.setPower(13, true).has_value());
-    CHECK(!m.setStrength(13, 50.0).has_value());
+    CHECK(!m.setPower(12, true).has_value());
+    CHECK(!m.setStrength(12, 50.0).has_value());
+    CHECK(m.setPower(13, true).has_value() && m.settings().boxes.empty()); // Spectral Surgeon is real; without a box it has nothing to do
+    CHECK(m.setPower(13, false).has_value());
     CHECK(m.setPower(14, true).has_value() && m.settings().allowReverbReduction); // Space Reclaim is real and opt-in
     CHECK(m.setPower(14, false).has_value() && !m.settings().allowReverbReduction);
     CHECK(m.setPower(15, true).has_value() && m.settings().allowTransientRepair); // Transient Forge is real and opt-in

@@ -84,6 +84,7 @@ struct RestoreVersion {
     std::shared_ptr<const SpectrumImage> restoredSpectrum, differenceSpectrum;
     std::array<bool, 27> power{};
     std::array<double, 27> strengthPct{};
+    std::vector<surgeon::Box> boxes; // SPECTRAL SURGEON: the boxes it was made with
     double seconds = 0.0;
     std::string label; // "Restore 2: declick, decrackle at 100%"
 };
@@ -123,6 +124,14 @@ public:
     bool allowGenerative() const noexcept { return generative_; }
     void setAllowGenerative(bool on) { generative_ = on; }
     double masterPct() const;                  // module 27 strength when powered, else 0
+
+    // ----- SPECTRAL SURGEON (module 13): the boxes drawn on the spectrogram. They belong to the song; a new song starts with none.
+    // Refused while a job runs. The first box switches module 13 (and the master) on, like ticking a line of the plan.
+    const std::vector<surgeon::Box>& boxes() const noexcept { return boxes_; }
+    std::expected<int, std::string> addBox(const surgeon::Box& b); // the new box's index, or why it cannot be used
+    std::expected<void, std::string> setBox(int index, const surgeon::Box& b);
+    std::expected<void, std::string> removeBox(int index);
+    std::expected<void, std::string> clearBoxes();
 
     // ----- Musical DNA groups
     bool dnaGroup(DnaGroup g) const noexcept { return dna_[static_cast<int>(g)]; }
@@ -177,6 +186,11 @@ public:
     const SpectrumImage* spectrum(SpectrumKind k) const;
     bool spectrumPending() const noexcept;
     std::uint64_t spectrumSerial() const noexcept { return specSerial_; } // changes whenever a spectrum changes
+    // A finer picture of the stretch being looked at, for a zoomed-in view. Asking is cheap and may be done every frame: it is measured in
+    // the background when the newest one does not cover the view. nullptr until one of this kind that covers the view is there.
+    const SpectrumImage* spectrumDetail(SpectrumKind k, double startSec, double lenSec);
+    std::uint64_t spectrumDetailSerial() const noexcept { return detailSerial_; }
+    bool spectrumDetailPending() const noexcept { return static_cast<bool>(detailJob_); }
 
     // ----- loudness (measured, never estimated)
     LoudnessView loudness(bool restored) const { return restored ? loudRestored_ : loudOriginal_; }
@@ -214,11 +228,13 @@ private:
     void measureLoudness(bool restored);
     void activateVersion(int index); // -1 = back to the original
     void advanceAuto();
+    void replanBoxes(); // the plan's Spectral Surgeon step follows the boxes
     AutoStep auto_ = AutoStep::Off;
     std::string autoMsg_;
     std::vector<std::string> autoFiles_;
     bool autoStopRequested_ = false;
     struct SpecJob;
+    struct DetailJob;
 
     StudioSession& session_;
     PlaybackEngine& engine_;
@@ -227,6 +243,7 @@ private:
     std::array<bool, kDnaGroups> dna_{};
     bool deep_ = false, generative_ = false;
     double inGainDb_ = 0.0, outGainDb_ = 0.0;
+    std::vector<surgeon::Box> boxes_;
 
     WorkState state_ = WorkState::Idle;
     std::string error_;
@@ -241,6 +258,8 @@ private:
     std::shared_ptr<const SpectrumImage> specOriginal_, specRestored_, specDiff_;
     std::shared_ptr<SpecJob> specJob_;
     std::uint64_t specSerial_ = 0;
+    std::shared_ptr<DetailJob> detailJob_, detail_; // the one being measured, and the newest finished one
+    std::uint64_t detailSerial_ = 0;
     std::unique_ptr<Track> restored_, solo_track_;
     std::unique_ptr<Overview> restoredOv_, diffOv_;
     double removedDb_ = -400.0;

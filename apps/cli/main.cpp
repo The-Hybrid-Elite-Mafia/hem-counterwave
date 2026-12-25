@@ -78,7 +78,7 @@ int usage() {
         "                        [--budget [normal|strict]] [--budget-report audit.json]   (correction budget audit, report only)\n"
         "                        [--dna mix|vocals|drums|bass|guitars|keys|synth|orchestral [--dna-report r.json] + DNA options]\n"
         "  counterwave_cli continuum <in.wav> [--out folder] [--approve all|declick,hum,...] [--strength 0-100] [--deep]\n"
-        "                          [--skip id,id] [--generative] [--reverb] [--transients] [--glue [--glue-amount 0.5-8]] [--dna mix|vocals|...] [--budget normal|strict|off] + DNA options\n"
+        "                          [--skip id,id] [--generative] [--reverb] [--transients] [--glue [--glue-amount 0.5-8]] [--box 3.10-3.42,2300-3700,down|rebuild (repeat for more)] [--dna mix|vocals|...] [--budget normal|strict|off] + DNA options\n"
         "                          (HEM Continuum full-song plan / restore)\n"
         "  counterwave_cli budget    <original.wav> <candidate.wav> [--level normal|strict] [--report r.json]   (correction budget)\n"
         "  counterwave_cli dna       <in.wav> [--profile mix|vocals|...] [--out folder] + DNA options   (Musical DNA of a recording)\n"
@@ -313,6 +313,12 @@ std::expected<continuum::Settings, std::string> parseContinuumSettings(int argc,
     if (const std::string ga = argValue(argc, argv, "--glue-amount"); !ga.empty()) {
         try { s.glueAmountDb = std::stod(ga); } catch (...) { return std::unexpected("--glue-amount expects dB (0.5-8)"); }
         if (!(s.glueAmountDb >= 0.5 && s.glueAmountDb <= 8.0)) return std::unexpected("--glue-amount expects dB (0.5-8)");
+    }
+    for (int i = 1; i + 1 < argc; ++i) { // --box may be given more than once
+        if (std::strcmp(argv[i], "--box") != 0) continue;
+        auto b = surgeon::parseBox(argv[i + 1]);
+        if (!b) return std::unexpected(b.error());
+        s.boxes.push_back(*b);
     }
     for (const auto& id : splitList(argValue(argc, argv, "--skip"))) s.skip.insert(id);
     auto prof = dna::parseProfile(argValue(argc, argv, "--dna", "mix"));
