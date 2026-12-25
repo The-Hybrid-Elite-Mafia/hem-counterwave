@@ -78,6 +78,7 @@ add_library(cw_core STATIC
   engines/declick/ZeroCrossTicks.cpp
   engines/declick/GapCandidates.cpp
   engines/declick/GapArbiter.cpp
+  engines/declick/OneSidedClicks.cpp
   engines/declick/OutlierDetectors.cpp
   core/competition/Competition.cpp
   core/benchmark/Benchmark.cpp
@@ -297,6 +298,7 @@ add_executable(counterwave_tests
   tests/integration/test_resonance_tone.cpp
   tests/integration/test_sibilance_line.cpp
   tests/integration/test_haze_floor.cpp
+  tests/integration/test_one_sided_clicks.cpp
   tests/integration/test_sparkle.cpp
   tests/integration/test_fixed_leak.cpp
   tests/integration/test_noise_fizz_air.cpp

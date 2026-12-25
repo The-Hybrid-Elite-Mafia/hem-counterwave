@@ -524,6 +524,55 @@ gain nothing from the side look.
 **Not proven.** Not judged by ear. Real songs with hard-panned percussion were not tested: a hard-panned hit shows in
 the side signal as strongly as in its own channel, where it is judged by the same bar as before.
 
+### Impulse Zero on the Windows song (item 11, second part): clicks in one channel, found by their shape (2026-12-25)
+
+**What was wrong.** On the song the Windows run draws, the light case read 2.09 dB (mark 3). The clicks missed are 1 to 6
+samples long, in one channel, 6 to 26 ms behind a drum hit, and quieter than the drum's own crack. The side look above
+helps, but it still judges one sample at a time, and it replaces what lies under the click with a guess.
+
+**Published method (looked up).** A matched filter instead of single samples: a click disturbs the prediction error of an
+AR model of the music in a known pattern, and the filter adds that pattern up [V-tnp]. Detection with click templates
+and a matched filter, joined with the usual AR detector, is reported to improve restoration [NC-tm]. One comparison
+found a simple AR detector better than its matched-filter version [CTU22], so the filter is used here only where it was
+measured to help: on the side signal. That one channel subtracted from the other keeps the clicks and drops the
+centre-panned music is known practice for mono records played in stereo [AUD]. **Not found in a source, my own step:**
+fitting the click itself by least squares in the side signal and subtracting it from the channel it is in.
+
+**What was built (`engines/declick/OneSidedClicks.h`).** Stereo files only. Where the side signal's error peaks, an AR model
+of the 13 ms on each side and the best click of 1 to 8 samples in it. It counts as a click only when all of this holds: 12 times
+over the local level (the bar the app repairs from), at least 75% of what is unusual there explained, nothing much left
+behind, all of it in one channel and none in the other (within 25%, or as far as the measurement itself can tell, never
+more than 35%), not part of an evenly spaced row (a note), and not the edge of a pulse wave (the music comes back to
+where it was). The click is subtracted; what was playing under it stays, and no sample outside it changes. The older search
+runs on the song without these clicks **and** on the song as it came, so nothing clear it found before is lost. Where the
+older search still sees a click at the same place, the defect is longer than the fit (a pop) and goes to the older repair.
+
+**Numbers (Linux, whole chain with safety checks; marks unchanged).** Improvement in dB, light / medium / heavy:
+
+| test song | drawn the Windows way | drawn the Linux way |
+|---|---|---|
+| 31 (the one in the test) | 2.09 / 5.66 / 11.09 -> **8.97 / 28.50 / 34.50** | 3.37 / 7.95 / 13.56 -> **10.07 / 27.39 / 34.21** |
+| 7 | 5.28 / 32.58 / 35.83 | 8.08 / 34.35 / 36.61 |
+| 1234 | 20.58 / 32.08 / 37.23 | 19.13 / 32.37 / 37.30 |
+| 99 | 17.36 / 29.35 / 33.63 | 12.70 / 29.55 / 31.55 |
+| 5 | 31.64 / 39.25 / 35.27 | 12.03 / 40.05 / 22.75 |
+
+The safety checks keep all of it (share 1.00 or more in all 30 cases; the 0.56 named under "known and not fixed" (1) above
+is 1.11 now). Clean song: -61.33 dB, as before.
+
+**The engine's own lab, other clicks on other sounds (12 songs: sung tone, plucks, mix; clicks, pops, ringing hits).**
+All 12 come out better than before, by 0.07 to 1.61 dB. Most of the damage there is long pops, which this does not touch.
+
+**False alarms.** None on the clean test songs, stems, hard and part-panned hats, rim shots and saw bass, and the 4 real clips.
+
+**Known limits.** (1) Mono files gain nothing. (2) A click in both channels, or panned part way, goes to the older search.
+(3) A hard-panned digital tick of up to 8 samples in the music cannot be told from a click. (4) The search for clicks takes about twice as long.
+
+**Found in 1.3.1, not changed:** raw narrow pulse waves (chip-tune synths, no filter) are damaged by the click repair: the change is
+-4 to -50 dB under the sound, where -60 is the mark. The new part changes that by -1 to +1 dB. Told to the owner.
+
+**Not proven.** Not judged by ear. No real song with real clicks was available. Windows still to be read.
+
 ### Crackle Matrix, items 9 and 17
 
 **Published method.** (a) *Looked up, read in full:* Oudre's open reference implementation of the classic AR
@@ -1421,6 +1470,15 @@ Not built in 1.3.1. Researched when their turn comes; nothing is claimed here ye
 - [NC13] M. Niedzwiecki, M. Ciolek, "Elimination of impulsive disturbances from archive audio signals using
   bidirectional processing", IEEE TASLP 2013 (abstract only).
   https://mostwiedzy.pl/en/publication/elimination-of-impulsive-disturbances-from-archive-audio-signals-using-bidirectional-processing,123745-1
+- [NC-tm] M. Niedzwiecki, M. Ciolek, "Localization of impulsive disturbances in audio signals using template matching"
+  (search summary only).
+  https://pub.pg.edu.pl/pl/download/133086-localization-of-impulsive-disturbances-in-audio-signals-using-template-matching
+- [V-tnp] S. Vaseghi, *Advanced Digital Signal Processing and Noise Reduction*, ch. 13, "Transient noise pulses": matched
+  filter for detection, subtraction, interpolation (search summary only). https://studfile.net/preview/339602/page:2/
+- [CTU22] Ozdogru, comparison of AR click detectors, CTU Prague 2022 (search summary only).
+  https://mmtg.fel.cvut.cz/wp-content/uploads/2022/07/NS_047_Ozdogru.pdf
+- [AUD] Audacity forum, "How about removing the stereo pops from mono records?" (search summary only).
+  https://forum.audacityteam.org/t/how-about-removing-the-stereo-pops-from-mono-records/13898
 - [NC17] M. Niedzwiecki, M. Ciolek, semi-causal and noncausal detection of impulsive disturbances (prediction errors
   judged together with leave-one-out interpolation errors), 2017 (abstract only).
   https://mostwiedzy.pl/en/publication/new-semi-causal-and-noncausal-techniques-for-detection-of-impulsive-disturbances-in-multivariate-sig,141122-1
