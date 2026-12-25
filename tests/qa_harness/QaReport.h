@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace qa {
@@ -21,7 +22,21 @@ struct Check {
     std::string unit;
     std::string note;
     bool notBuilt = false;      // the thing does not exist: shown as NOT BUILT, never counted as a pass or a failure
+    bool off = false;           // built, but switched off in this version: shown as OFF, never counted as a pass or a failure
+    bool counted() const noexcept { return !informational && !notBuilt && !off; }
 };
+
+// A row for something the owner switched off: shown, never counted.
+inline Check offRow(std::string gate, std::string subject, std::string name, std::string why) {
+    Check c;
+    c.gate = std::move(gate);
+    c.subject = std::move(subject);
+    c.name = std::move(name);
+    c.note = std::move(why);
+    c.pass = false;
+    c.off = true;
+    return c;
+}
 
 // One row of the per-engine table (NaN = not measured / not applicable).
 struct EngineRow {
@@ -49,6 +64,7 @@ public:
     std::vector<EngineRow> rows() const;
     int failures() const;
     int notBuilt() const;
+    int off() const;
     void setMeta(const std::string& k, const std::string& v);
 
     bool writeJson(const std::filesystem::path& file) const;

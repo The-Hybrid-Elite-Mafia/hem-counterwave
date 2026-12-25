@@ -8,6 +8,7 @@
 #include "core/diagnostics/Diagnostics.h"
 #include "core/preservation/MusicalDna.h"
 #include "engines/air/Air.h"
+#include "engines/clean/AutoChain.h"
 #include "engines/alias/AliasEngine.h"
 #include "engines/dropout/DropoutEngine.h"
 #include "engines/comb/CombGuard.h"
@@ -156,7 +157,6 @@ SlotRun runSlot(const std::string& slot, const AudioBuffer& x, cwc::Settings st)
 }
 
 cwc::Settings optIns(cwc::Settings st, const std::string& slot) {
-    if (slot == "dereverb") st.allowReverbReduction = true;
     if (slot == "transient") st.allowTransientRepair = true;
     if (slot == "glue") st.allowGlue = true;
     if (slot == "surgeon") st.boxes = plantedNoiseBoxes(); // it only works where the user draws
@@ -248,7 +248,6 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
             for (const auto& [k, v] : s.slotStrength)
                 if (k != slot && v != 0.0) othersOff = false;
             check(r, G, subj, "no other slot is switched on by it", othersOff);
-            if (slot == "dereverb") check(r, G, subj, "switching it on opts in to reverb reduction", s.allowReverbReduction);
             if (slot == "transient") check(r, G, subj, "switching it on opts in to transient repair", s.allowTransientRepair);
             if (slot == "glue") check(r, G, subj, "switching it on opts in to the glue finish", s.allowGlue);
             (void)m.setPower(mod.number, false);
@@ -270,6 +269,28 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
             const bool inert = refused && !m.module(mod.number).power && before.slotStrength == after.slotStrength && before.strength == after.strength;
             if (inert) r.add(Check{G, subj, "NOT BUILT: nothing behind this rack slot", false, false, NAN, NAN, {}, mod.role, true});
             else check(r, G, subj, "a slot marked NOT BUILT must refuse power and change nothing", false, NAN, NAN, {}, mod.role);
+        } else if (mod.kind == ModuleKind::Off) {
+            // Switched off by the owner, not fixed. Its own checks are not run and not counted; that it is really off, is.
+            const auto before = m.settings();
+            const bool refused = !m.setPower(mod.number, true).has_value() && !m.setStrength(mod.number, 50.0).has_value();
+            const auto after = m.settings();
+            const cwc::OffModule* off = nullptr;
+            for (const auto& o : cwc::kOffModules)
+                if (std::string(o.name) == mod.name) off = &o;
+            check(r, G, subj, "OFF: refuses power and strength, changes no setting, is no Continuum slot, says it is not fixed",
+                  refused && !m.module(mod.number).power && before.slotStrength == after.slotStrength && before.strength == after.strength && off && !isSlot(off->id) &&
+                      !after.slotStrength.count(off->id) && std::string(off->why).find("not fixed") != std::string::npos, NAN, NAN, {}, mod.role);
+            if (off) {
+                const auto bed = gen::musicBed(48000.0, 4.0, 11);
+                cwc::Settings st;
+                for (const char* k : cwc::kSlots) st.skip.insert(k);
+                auto plan = cwc::analyze(toBuffer(bed.mix), st);
+                bool named = false;
+                if (plan)
+                    for (const auto& a : plan->actions) named = named || a.id == off->id;
+                check(r, G, subj, "OFF: the scan does not know it and asking for it by name is refused", plan && !named && !cwc::approve(*plan, off->id).has_value());
+            }
+            r.add(offRow(G, subj, "OFF in this version, not fixed: its repair checks are not run and not counted", mod.role));
         } else if (mod.kind == ModuleKind::Service) {
             check(r, G, subj, "service module (always on): refuses power, never changes audio", !m.setPower(mod.number, true).has_value());
         } else {
@@ -295,6 +316,25 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
         const double change = run.ran ? nullResidualDb(c.dirty, toSignal(run.restored)) : -400.0;
         check(r, G, slot, "rack module drives a live Continuum stage on its defect (" + c.name + ")", run.proposed && run.ran && change > -200.0, change, NAN,
               "dB change re song", run.ran ? run.status : run.error);
+    }
+    // ---- SIBILANCE ZERO on a full mix was dropped by the owner: loud S sounds in a full mix must come out untouched by it
+    {
+        for (const auto& s : damageSpecs(48000.0, kDamageSeed)) {
+            if (s.module != "08 Sibilance Zero" || s.level != "heavy") continue;
+            const auto d = s.make();
+            auto cs = ::cw::clean::presetSettings(::cw::clean::Preset::DeepClean);
+            for (bool& e : cs.enableStage) e = false;
+            cs.enableStage[3] = true;
+            AudioBuffer y;
+            const auto rep = ::cw::clean::runCleanupStages(toBuffer(d.c.dirty), cs, y, false);
+            const bool mix = s.material == "full mix";
+            const double change = diffEnergy(d.c.dirty, toSignal(y)) > 0.0 ? nullResidualDb(d.c.dirty, toSignal(y)) : -400.0;
+            if (mix)
+                check(r, G, "08 SIBILANCE ZERO", "OFF on a full mix: loud S sounds in it are left alone, bit for bit, and it says so", rep.sibilanceLeftMixAlone && change <= -399.0, change, NAN, "dB re song");
+            else
+                check(r, G, "08 SIBILANCE ZERO", "still on for a vocal stem: the same S sounds are turned down there", !rep.sibilanceLeftMixAlone && !rep.sibilants.empty() && change > -60.0, change, NAN, "dB re song");
+        }
+        r.add(offRow(G, "08 SIBILANCE ZERO", "OFF on a full mix: those checks are not run and not counted", "Dropped from this version, not fixed. It works on a vocal stem"));
     }
     // ---- source wiring of the COMPETITION LAB tab and the badge colour
     {
@@ -456,6 +496,8 @@ void gate5ContinuumGuards(Report& r, const std::filesystem::path& work) {
               "dB re song", m2.autoText());
     }
     // ---- 3. every slot alone through Continuum with the guards on: a legitimate repair must survive
+    for (const auto& o : cwc::kOffModules)
+        r.add(offRow(G, o.id, std::string(o.name) + " is off in this version: not run and not counted", o.why));
     for (const char* k : cwc::kSlots) {
         const std::string slot = k;
         const ArtifactCase c = caseFor(slot, fs, 31);

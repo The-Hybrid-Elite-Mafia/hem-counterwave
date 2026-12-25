@@ -24,17 +24,17 @@ constexpr std::array<RackModule, kRackSize> kRackTable = {{
     {1, "IMPULSE ZERO", ModuleKind::Engine, "declick", "Click and pop repair (AR detection + LSAR gap repair)"},
     {2, "POP SURGE", ModuleKind::Engine, "dethump", "Low pulses and thumps"},
     {3, "CRACKLE MATRIX", ModuleKind::Engine, "decrackle", "Dense crackle"},
-    {4, "FIZZ ERASER", ModuleKind::Engine, "defizz", "Random high-frequency fizz spikes"},
+    {4, "FIZZ ERASER", ModuleKind::Off, "", continuum::kOffModules[0].why},
     {5, "ATMOS AIR CLEAN", ModuleKind::Engine, "spectral", "Haze / shimmer cleanup (shares one engine with 08 and 23)"},
     {6, "ATMOS AIR REBUILD", ModuleKind::Engine, "air", "Synthesises a missing top band: GENERATIVE, needs permission"},
     {7, "CLIP REBUILD", ModuleKind::Engine, "declip", "Hard-clipping repair (A-SPADE)"},
-    {8, "SIBILANCE ZERO", ModuleKind::Engine, "spectral", "Harsh S / T / CH (shares one engine with 05 and 23)"},
+    {8, "SIBILANCE ZERO", ModuleKind::Engine, "spectral", "Harsh S / T / CH on a vocal stem. Does nothing on a full mix (shares one engine with 05 and 23)"},
     {9, "NOISE PHANTOM", ModuleKind::Engine, "denoise", "Steady hiss / noise floor"},
     {10, "HUM NULL", ModuleKind::Engine, "hum", "Hum, buzz and steady tones"},
     {11, "PHASE ARCHITECT", ModuleKind::Engine, "stereo", "Polarity, channel delay, out-of-phase bass (shares one engine with 21)"},
     {12, "VOCAL RECONSTRUCT", ModuleKind::NotBuilt, "", "Not built for a single mix. The AI vocal rebuild works in Stem View (vocal stem)."},
     {13, "SPECTRAL SURGEON", ModuleKind::Engine, "surgeon", "Repairs the boxes you draw in the SPECTRAL SURGERY tab (turn down or rebuild). No box, no change"},
-    {14, "SPACE RECLAIM", ModuleKind::Engine, "dereverb", "Diffuse room / reverb reduction (stereo). Off unless switched on: reverb is usually meant"},
+    {14, "SPACE RECLAIM", ModuleKind::Off, "", continuum::kOffModules[1].why},
     {15, "TRANSIENT FORGE", ModuleKind::Engine, "transient", "Smeared-attack repair (pre-echo before hits). Off unless switched on: new"},
     {16, "GAP RECOVERY", ModuleKind::NotBuilt, "", "Built into IMPULSE ZERO (gap arbiter); no separate control"},
     {17, "HARMONIC INTEGRITY", ModuleKind::Engine, "warble", "Unsteady (warbling) harmonics"},
@@ -101,6 +101,7 @@ const char* toString(WorkState s) noexcept {
     case WorkState::Analyzed: return "analyzed";
     case WorkState::Restoring: return "restoring";
     case WorkState::Restored: return "restored";
+    case WorkState::NothingRepaired: return "nothing repaired";
     case WorkState::Failed: return "failed";
     }
     return "";
@@ -183,6 +184,7 @@ void RestorationModel::resetForSong() {
     validation_.reset();
     diagnosis_.reset();
     removedDb_ = -400.0;
+    repaired_ = false;
     solo_ = 0;
     error_.clear();
     state_ = WorkState::Idle;
@@ -248,7 +250,7 @@ bool RestorationModel::update() {
         changed = true;
         if (!j->error.empty()) {
             error_ = j->error;
-            state_ = plan_ ? (result_ ? WorkState::Restored : WorkState::Analyzed) : WorkState::Failed;
+            state_ = plan_ ? (result_ ? resultState() : WorkState::Analyzed) : WorkState::Failed;
             if (j->kind != Job::Kind::Validate && !plan_) state_ = WorkState::Failed;
         } else if (j->kind == Job::Kind::Analyze) {
             plan_ = std::move(j->plan);
@@ -351,8 +353,8 @@ void RestorationModel::advanceAuto() {
         for (const auto& a : plan_->actions) total += a.approved; // plan_ is the approved copy the restore ran
         for (const auto& st : result_->stages)
             if (st.status.rfind("kept", 0) == 0 || st.status.rfind("backed off", 0) == 0) ++kept;
-        if (kept == 0)
-            autoMsg_ = "Done, but the safety checks rejected every repair: the restored song is the same as the original. Report saved next to the song (" +
+        if (!repaired_)
+            autoMsg_ = "Done, but nothing was repaired: no repair passed the safety checks, so the song is as it was. Only the reports were saved next to the song (" +
                        std::to_string(autoFiles_.size()) + " files).";
         else
             autoMsg_ = "Done. " + std::to_string(kept) + " of " + std::to_string(total) + " repairs kept (removed " + fmt1(removedDb_) +
@@ -400,6 +402,7 @@ void RestorationModel::activateVersion(int index) {
         restoredOv_.reset();
         diffOv_.reset();
         removedDb_ = -400.0;
+        repaired_ = false;
         loudRestored_ = {};
         publishRestored(); // unpublishes
         if (engine_.requestedSource() == Source::Restored || engine_.requestedSource() == Source::RestoredDifference ||
@@ -419,7 +422,7 @@ void RestorationModel::activateVersion(int index) {
         replanBoxes();
         publishRestored();
         measureLoudness(true);
-        state_ = WorkState::Restored;
+        state_ = resultState();
     }
     ++specSerial_;
 }
@@ -542,6 +545,7 @@ void RestorationModel::publishRestored() {
     restoredOv_ = std::make_unique<Overview>(buildOverview(*restored_));
     if (const Track* o = session_.track(Slot::Original)) diffOv_ = std::make_unique<Overview>(buildDifferenceOverview(*o, *restored_));
     removedDb_ = validation::correctionEnergyDb(*source_, result_->restored);
+    repaired_ = continuum::repairedAnything(*source_, *result_);
     engine_.publish(Slot::Restored, restored_.get());
 }
 
@@ -567,6 +571,7 @@ std::expected<void, std::string> RestorationModel::setPower(int number, bool on)
     if (number < 1 || number > kRackSize) return std::unexpected("no such module");
     const auto& m = info(number);
     if (m.kind == ModuleKind::NotBuilt) return std::unexpected(std::string(m.name) + ": " + m.role);
+    if (m.kind == ModuleKind::Off) return std::unexpected(std::string(m.name) + " is off in this version. " + m.role);
     if (m.kind == ModuleKind::Service) return std::unexpected(std::string(m.name) + " is always on: it only records, it never changes audio");
     if (on && m.kind == ModuleKind::Engine && std::string(m.slot) == "air" && !generative_)
         return std::unexpected("ATMOS AIR REBUILD synthesises new content: allow generative reconstruction first");
@@ -578,6 +583,7 @@ std::expected<void, std::string> RestorationModel::setPower(int number, bool on)
 std::expected<void, std::string> RestorationModel::setStrength(int number, double pct) {
     if (number < 1 || number > kRackSize) return std::unexpected("no such module");
     const auto& m = info(number);
+    if (m.kind == ModuleKind::Off) return std::unexpected(std::string(m.name) + " is off in this version. " + m.role);
     if (m.kind == ModuleKind::NotBuilt || m.kind == ModuleKind::Service) return std::unexpected(std::string(m.name) + " has no strength control");
     if (!(pct >= 0.0 && pct <= 100.0)) return std::unexpected("strength must be 0-100%");
     mods_[static_cast<std::size_t>(number - 1)].strengthPct = pct;
@@ -648,8 +654,7 @@ continuum::Settings RestorationModel::settings() const {
     s.strength = masterPct() / 100.0;
     s.deepSpectral = deep_;
     s.allowGenerative = generative_;
-    s.allowReverbReduction = mods_[13].power; // SPACE RECLAIM (module 14) is scanned only when switched on
-    s.allowTransientRepair = mods_[14].power; // TRANSIENT FORGE (module 15) likewise
+    s.allowTransientRepair = mods_[14].power; // TRANSIENT FORGE (module 15) is scanned only when switched on
     s.allowGlue = mods_[25].power;            // GLUE BUS (module 26): a finish, scanned only when switched on
     s.boxes = boxes_;                         // SPECTRAL SURGEON (module 13) works only inside these
     for (const auto& r : kRackTable) {
@@ -688,6 +693,8 @@ std::string RestorationModel::statusText() const {
     case WorkState::Restoring: return "Restoring...";
     case WorkState::Restored:
         return "Restored. Compare A ORIGINAL / B RESTORED / DIFFERENCE, then EXPORT. Removed: " + fmt1(removedDb_) + " dB re the song.";
+    case WorkState::NothingRepaired:
+        return "Nothing was repaired: no repair passed the safety checks, so the song is as it was (B is the same as A). EXPORT saves only the reports.";
     case WorkState::Failed: return "Failed: " + error_;
     }
     return "";
@@ -929,9 +936,11 @@ std::expected<std::vector<std::string>, std::string> RestorationModel::exportAll
     const std::string restoredPath = base + "_RESTORED.wav";
     std::error_code eq;
     if (fs::exists(songPath) && fs::equivalent(songPath, pathFromUtf8(restoredPath), eq)) return std::unexpected("refused: would overwrite the original");
-    if (auto r = writeWavUtf8(restoredPath, result_->restored, eo); !r) return std::unexpected(r.error());
-    written.push_back(restoredPath);
-    if (result_->ledger) {
+    if (repaired_) { // nothing repaired: no file may be called restored
+        if (auto r = writeWavUtf8(restoredPath, result_->restored, eo); !r) return std::unexpected(r.error());
+        written.push_back(restoredPath);
+    }
+    if (repaired_ && result_->ledger) {
         if (auto r = writeWavUtf8(base + "_DIFFERENCE.wav", result_->ledger->removedDifference(), eo); !r) return std::unexpected(r.error());
         written.push_back(base + "_DIFFERENCE.wav");
     }

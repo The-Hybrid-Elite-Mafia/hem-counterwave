@@ -36,6 +36,14 @@ enum class Preset { GentleClean, DeepClean };
 // level of everything below 4 kHz.
 inline constexpr double kSibilanceLineDb = 8.5;
 
+// Is this a whole song and not one stem? Bass and kick are in it: what comes and goes at 30 to 80 Hz, against 200 Hz to 4 kHz.
+// (Numbers for the test songs: docs/REPAIR_RESEARCH.md, item 5. A song with no bass and no kick reads as a stem; a stem with a lot
+// of bass bleed reads as a song, and Stem View, which knows it has a stem, treats it.)
+struct Field; // CleanStages.h
+inline constexpr double kFullMixLowEndDb = -12.0;
+double lowEndDb(const Field& magnitude, double sampleRate, std::size_t fftSize);
+bool isFullMix(const Field& magnitude, double sampleRate, std::size_t fftSize);
+
 struct ChainSettings {
     std::string presetName = "Gentle Clean";
     double strength = 0.6;               // 0..1, master strength for stages 1-4 (0 = exact bypass)
@@ -55,9 +63,10 @@ struct ChainSettings {
     double sibilanceLineDb = kSibilanceLineDb;
     double sibilanceLineRatio = 1.0;    // share of the excess that goes = min(1, stage strength x this)
     double sibilanceLineMaxCutDb = 6.0; // largest cut of one sibilant
-    // Repair list item 5, full mix: with the line rule on, a song with hats has its S sounds looked for in what the hats
-    // leave, and judged against 500 Hz to 4 kHz (HatSibilance.h). false = the line rule alone.
-    bool hatSibilance = true;
+    // Repair list item 5, full mix: S sounds beside the hats of a full mix (HatSibilance.h). DROPPED from this version by
+    // the owner (2026-12-25), not fixed: no preset, button or command sets this. The code is kept and its own tests run it.
+    // false = stage 3 works on a voice on its own and leaves a full mix alone (isFullMix below).
+    bool hatSibilance = false;
     // Repair list items 15 and 19: before the level-based bleed rule, stage 1 looks for fixed leaks (FixedLeak.h: another
     // loaded stem that sits in this one as a fixed copy) and subtracts stage strength x the leak. false = the 1.3.1 stage.
     bool fixedLeak = true;
@@ -176,6 +185,7 @@ struct ChainReport {
     double outputPeakDbfs = -400.0;
     std::vector<RemovedResonance> staticResonances; // stage 4, fixed resonances removed (empty: none found)
     std::vector<RemovedTone> steadyTones;           // stage 4, steady tones turned down (empty: none found)
+    bool sibilanceLeftMixAlone = false;             // stage 3 did not run: this is a full mix (see ChainSettings::hatSibilance)
     std::vector<RemovedSibilant> sibilants;         // stage 3, sibilants over the line turned down (empty: none)
     RemovedHaze haze;                               // stage 2, a haze floor found in the gaps
     RemovedSparkles shimmer;                        // stage 2, sparkles subtracted

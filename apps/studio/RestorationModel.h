@@ -36,7 +36,7 @@
 
 namespace cw::studio {
 
-enum class ModuleKind { Engine, Master, Service, NotBuilt };
+enum class ModuleKind { Engine, Master, Service, NotBuilt, Off }; // Off: built, but switched off in this version (continuum::kOffModules)
 
 struct RackModule {
     int number = 0;            // 1..27 as printed on the rack
@@ -59,7 +59,7 @@ inline constexpr int kDnaGroups = 6;
 const char* dnaGroupName(DnaGroup g) noexcept;
 std::vector<std::string> dnaGroupCriteria(DnaGroup g);
 
-enum class WorkState { Idle, Analyzing, Analyzed, Restoring, Restored, Failed };
+enum class WorkState { Idle, Analyzing, Analyzed, Restoring, Restored, NothingRepaired, Failed }; // NothingRepaired: RESTORE ran and the song is as it was
 const char* toString(WorkState s) noexcept;
 
 // One line of the RESTORATION PLAN panel: an engine slot the scan found something for.
@@ -214,7 +214,7 @@ public:
     std::string autoText() const;        // plain English, one line
     const std::vector<std::string>& autoFiles() const noexcept { return autoFiles_; }
 
-    // ----- export: <song>_RESTORED.wav, _DIFFERENCE.wav (32-bit float), reports (.txt/.json), plan, validation
+    // ----- export (when nothing was repaired: only the reports, no _RESTORED and no _DIFFERENCE file): <song>_RESTORED.wav, _DIFFERENCE.wav (32-bit float), reports (.txt/.json), plan, validation
     std::expected<std::vector<std::string>, std::string> exportAll(const std::string& folderUtf8 = {}) const;
 
     // The settings the next restore will use (exposed for tests and the report).
@@ -263,6 +263,8 @@ private:
     std::unique_ptr<Track> restored_, solo_track_;
     std::unique_ptr<Overview> restoredOv_, diffOv_;
     double removedDb_ = -400.0;
+    bool repaired_ = false; // the current result changed the song (continuum::repairedAnything)
+    WorkState resultState() const noexcept { return repaired_ ? WorkState::Restored : WorkState::NothingRepaired; }
     int solo_ = 0;
     LoudnessView loudOriginal_, loudRestored_;
     std::unique_ptr<validation::RealSongReport> validation_;

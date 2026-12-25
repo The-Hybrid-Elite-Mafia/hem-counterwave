@@ -156,6 +156,7 @@ std::string RestorationView::modeText() const {
         if (r.kind == ModuleKind::Engine && model_.module(r.number).power && model_.module(r.number).strengthPct > 0.0) anyOn = true;
     std::string m;
     if (model_.state() == WorkState::Restored) m = "RESTORED (REVIEW)";
+    else if (model_.state() == WorkState::NothingRepaired) m = "NOTHING REPAIRED";
     else if (anyOn && model_.masterPct() > 0.0) m = "MANUAL RESTORATION (ARMED)";
     else if (model_.plan()) m = "ANALYSIS ONLY";
     else m = "IDLE (ZERO-STATE)";
@@ -460,7 +461,7 @@ void RestorationView::drawRack(float w, float h) {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float rw = ImGui::GetContentRegionAvail().x;
         const ModuleState& ms = model_.module(r.number);
-        const bool built = r.kind != ModuleKind::NotBuilt;
+        const bool built = r.kind != ModuleKind::NotBuilt && r.kind != ModuleKind::Off;
         const bool lit = r.kind == ModuleKind::Service || (ms.power && (r.kind != ModuleKind::Engine || ms.strengthPct > 0.0));
         if (r.number % 2 == 0) dl->AddRectFilled(p, ImVec2(p.x + rw, p.y + rowH), hem::rgb(255, 255, 255, 6));
         if (model_.solo() == r.number) dl->AddRectFilled(p, ImVec2(p.x + rw, p.y + rowH), hem::rgb(0xFF, 0x8C, 0x00, 30));
@@ -484,8 +485,8 @@ void RestorationView::drawRack(float w, float h) {
         dl->AddText(f_.small, f_.small->FontSize, ImVec2(nameX, ty), !built ? hem::rgb(0x55, 0x5C, 0x68) : lit ? hem::kText : hem::rgb(0xB8, 0xC0, 0xCC), r.name);
         const float ctrlX = p.x + rw * 0.56f;
         const float sW = 30 * s_;
-        if (r.kind == ModuleKind::NotBuilt) {
-            dl->AddText(f_.small, f_.small->FontSize * 0.9f, ImVec2(ctrlX, ty + 1), hem::rgb(0x55, 0x5C, 0x68), "NOT BUILT");
+        if (!built) {
+            dl->AddText(f_.small, f_.small->FontSize * 0.9f, ImVec2(ctrlX, ty + 1), hem::rgb(0x55, 0x5C, 0x68), r.kind == ModuleKind::Off ? "OFF IN THIS VERSION" : "NOT BUILT");
             ImGui::SetCursorScreenPos(ImVec2(nameX, p.y));
             ImGui::InvisibleButton("nb", ImVec2(p.x + rw - nameX, rowH));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.role);

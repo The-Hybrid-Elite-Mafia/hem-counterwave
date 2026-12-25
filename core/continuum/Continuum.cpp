@@ -272,6 +272,7 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
             }
             r.detection.diagnostics["sibilants_turned_down"] = static_cast<double>(chain.sibilants.size());
             r.detection.diagnostics["sibilant_largest_cut_db"] = largest;
+            r.detection.diagnostics["sibilance_left_mix_alone"] = chain.sibilanceLeftMixAlone ? 1.0 : 0.0;
         }
         // A haze floor the chain's stage 2 found in the gaps of the song and turned down (engines/clean/HazeFloor.h):
         // reported with its numbers, and the guards credit what that rule took out of each cell (explainedChange).
@@ -406,6 +407,7 @@ std::vector<float> frameMax(const std::vector<double>& w, std::size_t frames, st
 constexpr double kResonanceCreditDb = 3.0; // a fixed resonance is credited where it lifted the song by this much
 constexpr double kToneCreditHz = 40.0;     // a steady tone is credited this far either side of the pitches it took
 constexpr double kLockTopHz = 7500.0;      // the turn of a locked note's harmonics is credited up to here
+constexpr double kSteadyLoHz = 3900.0, kSteadyTopHz = 20500.0; // where steady harmonics (fizz) are credited
 
 struct Footprint {
     bool whole = false;
@@ -440,9 +442,16 @@ struct Footprint {
         std::vector<double> pitchHz;
     };
     std::vector<Turned> turned;
+    // Held notes whose top harmonics were set back to their own steady level (SteadyHarmonics.h): that repair takes a
+    // flicker of a few milliseconds out of each harmonic over 4 kHz and leaves its average level (in dB, over +-0.1 s)
+    // alone. So in every frame of the note (two pitch periods) and every harmonic's band over 4 kHz the change is
+    // credited at the band's OLD average level, and only where the band got steadier and the harmonic stands out of
+    // what lies between it and the next (a drum in the band is not the note). A band that got quieter or louder, or a slow
+    // pumping, is not credited, and neither is anything outside the note, under 4 kHz or over kSteadyTopHz: the guards judge that.
+    std::vector<Turned> steadied;
     std::vector<surgeon::Box> boxes; // drawn by the user: the change inside them
     bool any() const {
-        return !boxes.empty() || whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty() || hazeAllowed || sparkles || !turned.empty();
+        return !boxes.empty() || whole || stationary || diffuse || !spans.empty() || !bandsHz.empty() || !cells.empty() || hazeAllowed || sparkles || !turned.empty() || !steadied.empty();
     }
 };
 
@@ -537,6 +546,15 @@ Footprint footprintFor(const std::string& id, const DetectionResult& approved, s
             if (e.pitchHz.empty() || e.length == 0 || e.start >= N) continue;
             const double lo = *std::min_element(e.pitchHz.begin(), e.pitchHz.end());
             if (lo > 0.0) f.turned.push_back({e.channel, e.start, std::min(N, e.start + e.length), lo, e.pitchHz});
+        }
+        return f;
+    }
+    if (id == "defizz") {
+        // lowered spikes (events without a pitch line) are judged by the guards as before
+        for (const auto& e : approved.events) {
+            if (e.pitchHz.empty() || e.length == 0 || e.start >= N) continue;
+            const double lo = *std::min_element(e.pitchHz.begin(), e.pitchHz.end());
+            if (lo > 0.0) f.steadied.push_back({e.channel, e.start, std::min(N, e.start + e.length), lo, e.pitchHz});
         }
         return f;
     }
@@ -664,6 +682,102 @@ AudioBuffer explainedChange(const AudioBuffer& before, const AudioBuffer& after,
             for (std::size_t i = t.start; i < t.end; ++i) o[i] += c[i - a];
         }
         return turn;
+    }
+    if (!f.steadied.empty()) {
+        AudioBuffer steady(r.channels(), N, fs);
+        for (const auto& t : f.steadied) {
+            if (t.channel < 0 || t.channel >= r.channels() || t.end <= t.start || t.pitchHz.empty()) continue;
+            std::size_t n = 256; // two periods of the lowest pitch: short enough to see the flicker itself
+            while (n < 16384 && static_cast<double>(n) < 2.0 * fs / t.loHz) n *= 2;
+            const std::size_t hop = n / 4, a = t.start > 2 * n ? t.start - 2 * n : 0, b = std::min(N, t.end + 2 * n);
+            const auto first = static_cast<std::size_t>(std::ceil(kSteadyLoHz * static_cast<double>(n) / fs));
+            const auto top = std::min(n / 2, static_cast<std::size_t>(kSteadyTopHz * static_cast<double>(n) / fs));
+            if (first >= top) continue;
+            const auto& bc = before.channel(t.channel);
+            const auto& ch = r.channel(t.channel);
+            const std::vector<double> was(bc.begin() + static_cast<std::ptrdiff_t>(a), bc.begin() + static_cast<std::ptrdiff_t>(b));
+            auto now = was; // with the change of this note only
+            for (std::size_t i = t.start; i < t.end; ++i) now[i - a] += ch[i];
+            const auto pitchAt = [&](std::size_t fr) {
+                const double mid = static_cast<double>(a) + static_cast<double>(fr * hop) - static_cast<double>(n - hop) + 0.5 * static_cast<double>(n);
+                const double at = (mid - static_cast<double>(t.start)) / static_cast<double>(t.end - t.start) * static_cast<double>(t.pitchHz.size());
+                return t.pitchHz[static_cast<std::size_t>(std::clamp(at, 0.0, static_cast<double>(t.pitchHz.size() - 1)))];
+            };
+            const auto bandOf = [&](std::size_t k, double f0) { return static_cast<std::size_t>(static_cast<double>(k) * fs / static_cast<double>(n) / f0 + 0.5); };
+            const std::size_t bands = bandOf(top, t.loHz) + 1;
+            // level (nepers) of every harmonic's band, frame by frame, before and after
+            using Levels = std::vector<std::vector<double>>;
+            const auto levels = [&](const std::vector<double>& x) {
+                Levels l;
+                stft::forEachFrame(x, n, hop, [&](std::size_t fr, const std::vector<std::complex<double>>& Z) {
+                    auto& row = l.emplace_back(bands, 0.0);
+                    const double f0 = pitchAt(fr);
+                    for (std::size_t k = first; k <= top;) {
+                        const std::size_t h = bandOf(k, f0);
+                        double e = 1e-24;
+                        for (; k <= top && bandOf(k, f0) == h; ++k) e += std::norm(Z[k]);
+                        if (h < bands) row[h] = 0.5 * std::log(e);
+                    }
+                });
+                return l;
+            };
+            const Levels lw = levels(was), ln = levels(now);
+            const std::size_t frames = std::min(lw.size(), ln.size());
+            // How far each harmonic stands out of what lies half way to its neighbours, after the repair, in frames twice
+            // as long: other sound (a drum, breath) in a band is not the note, whatever was done to it.
+            const std::size_t m = 2 * n;
+            Levels out;
+            stft::forEachFrame(now, m, m / 4, [&](std::size_t fr, const std::vector<std::complex<double>>& Z) {
+                auto& row = out.emplace_back(bands, 0.0);
+                const double per = pitchAt(fr > 0 ? 2 * fr - 1 : 0) * static_cast<double>(m) / fs; // bins from one harmonic to the next
+                const auto power = [&](double u) {
+                    const auto k = static_cast<std::size_t>(std::lround(u));
+                    return k <= m / 2 ? std::norm(Z[k]) : 0.0;
+                };
+                for (std::size_t h = 1; h < bands; ++h) {
+                    const double u = static_cast<double>(h) * per;
+                    const double own = std::max({power(u - 0.5), power(u), power(u + 0.5)}), gap = 0.5 * (power(u - 0.5 * per) + power(u + 0.5 * per));
+                    row[h] = std::clamp(10.0 * std::log10((own + 1e-24) / (gap + 1e-24)) / 3.0, 0.0, 1.0); // none under 0 dB, all from 3
+                }
+            });
+            // The band's average level over +-0.1 s is put back, and only a change that made the band steadier counts.
+            const std::size_t half = std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(0.1 * fs / static_cast<double>(hop))));
+            std::vector<double> win(half + 1);
+            for (std::size_t j = 0; j <= half; ++j) win[j] = 0.5 + 0.5 * std::cos(std::numbers::pi * static_cast<double>(j) / static_cast<double>(half + 1));
+            Levels back(frames, std::vector<double>(bands, 1.0)), count(frames, std::vector<double>(bands, 0.0));
+            for (std::size_t h = 0; h < bands; ++h)
+                for (std::size_t fr = 0; fr < frames; ++fr) {
+                    double q = 0.0, w1 = 0.0, w2 = 0.0, n1 = 0.0, n2 = 0.0;
+                    for (std::size_t j = fr > half ? fr - half : 0; j <= std::min(frames - 1, fr + half); ++j) {
+                        const double g = win[j > fr ? j - fr : fr - j], u = lw[j][h] - lw[fr][h], v = ln[j][h] - ln[fr][h];
+                        q += g;
+                        w1 += g * u;
+                        w2 += g * u * u;
+                        n1 += g * v;
+                        n2 += g * v * v;
+                    }
+                    w1 /= q;
+                    n1 /= q;
+                    const double shookWas = w2 / q - w1 * w1, shakesNow = n2 / q - n1 * n1;
+                    back[fr][h] = std::exp((lw[fr][h] + w1) - (ln[fr][h] + n1));
+                    const double steadier = shookWas > 0.0 ? std::clamp((1.0 - shakesNow / shookWas) / 0.3, 0.0, 1.0) : 0.0;
+                    count[fr][h] = steadier * (out.empty() ? 0.0 : out[std::min(out.size() - 1, (fr + 1) / 2)][h]);
+                }
+            const auto inBands = [&](const std::vector<double>& x, bool level) {
+                return stft::transform(x, n, hop, [&](std::size_t fr, std::vector<std::complex<double>>& D) {
+                    const double f0 = pitchAt(fr);
+                    for (std::size_t k = 0; k <= n / 2; ++k) {
+                        if (k < first || k > top || fr >= frames) { D[k] = 0.0; continue; }
+                        const std::size_t h = std::min(bands - 1, bandOf(k, f0));
+                        D[k] *= count[fr][h] * (level ? back[fr][h] : 1.0);
+                    }
+                });
+            };
+            const auto old = inBands(was, false), fresh = inBands(now, true);
+            auto& o = steady.channel(t.channel);
+            for (std::size_t i = t.start; i < t.end; ++i) o[i] += fresh[i - a] - old[i - a];
+        }
+        return steady;
     }
     if (f.sparkles) {
         AudioBuffer known(r.channels(), N, fs);
@@ -1035,6 +1149,25 @@ std::expected<Action, std::string> boxAction(const AudioBuffer& x, const Setting
 }
 } // namespace
 
+bool repairedAnything(const AudioBuffer& original, const Result& r) {
+    if (std::none_of(r.stages.begin(), r.stages.end(), [](const StageOutcome& st) { return st.status.rfind("kept", 0) == 0 || st.status.rfind("backed off", 0) == 0; })) return false;
+    if (!r.restored.sameShape(original)) return true;
+    double change = 0.0, song = 0.0;
+    for (int c = 0; c < original.channels(); ++c)
+        for (std::size_t i = 0; i < original.frames(); ++i) {
+            const double a = original.channel(c)[i], d = r.restored.channel(c)[i] - a;
+            change += d * d;
+            song += a * a;
+        }
+    return change > 1e-12 * song; // 120 dB under the song: rounding, not a repair
+}
+
+const OffModule* offModule(const std::string& id) noexcept {
+    for (const auto& m : kOffModules)
+        if (id == m.id) return &m;
+    return nullptr;
+}
+
 std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings& s) {
     const FiniteInput finite(xRaw); // NaN / Inf read as silence (the fingerprint is of the cleaned samples, as in execute)
     const AudioBuffer& x = finite.get();
@@ -1104,6 +1237,7 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
             char cb[64];
             std::snprintf(cb, sizeof cb, " (regions; change %.1f dB re song)", run->detection.diagnostics["change_db_re_song"]);
             det << cb;
+            if (run->detection.diagnostics["sibilance_left_mix_alone"] > 0.0) det << "; S sounds not touched: this is a full mix, SIBILANCE ZERO works on a vocal stem";
         }
         a.detected = det.str();
         if (a.actionable == 0) {
@@ -1178,6 +1312,7 @@ std::expected<void, std::string> approve(Plan& p, const std::string& which) {
                 if (!a.proposed) return std::unexpected("action '" + id + "' was not proposed (" + a.abstainReason + ")");
                 a.approved = true;
             }
+        if (const auto* off = offModule(id); off && !found) return std::unexpected(std::string(off->name) + " is off in this version. " + off->why);
         if (!found) return std::unexpected("unknown action '" + id + "'");
     }
     return {};

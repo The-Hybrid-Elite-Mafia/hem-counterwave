@@ -172,7 +172,9 @@ TEST(diagnostics_reverb_comb_and_smear_are_checked_by_their_modules) {
             if (h.id == id) return h.slot;
         return std::string("(none)");
     };
-    CHECK(slotOf(Symptom::Underwater, "reverb") == "dereverb"); // Space Reclaim exists since v1.2.0
+    CHECK(slotOf(Symptom::Underwater, "reverb").empty()); // Space Reclaim is off in this version: nothing measures reverb
+    for (const auto s : {Symptom::Metallic, Symptom::Underwater, Symptom::Static, Symptom::Clicks, Symptom::ArtificialCymbals, Symptom::TooMuchAir, Symptom::LostAir, Symptom::UnnaturalVoice, Symptom::DistortedBass, Symptom::StrangeStereo, Symptom::HumBuzz, Symptom::Distortion, Symptom::Unknown}) // ... and nothing sends you to a module that is off
+        for (const auto& h : hypothesesFor(s)) CHECK(continuum::offModule(h.slot) == nullptr);
     CHECK(slotOf(Symptom::Underwater, "smear") == "transient");
     CHECK(slotOf(Symptom::Metallic, "comb") == "comb");
     CHECK(slotOf(Symptom::StrangeStereo, "comb") == "comb");
@@ -182,18 +184,18 @@ TEST(diagnostics_reverb_comb_and_smear_are_checked_by_their_modules) {
         CHECK(h.why.find("no CounterWave engine measures or removes reverb") == std::string::npos);
 
     const AudioBuffer x = lab::makeCleanStereo(lab::Material::Mix, kFs, 4.0, 17);
-    // Space Reclaim off (the default): the assistant must say it was not measured, never "not found"
+    // Space Reclaim is off in this version: the assistant must say it was not measured, never "not found"
     const auto off = run(x, "the singer sounds far away, like too much reverb");
     const auto* rv = finding(off, "reverb");
     CHECK(rv != nullptr && rv->verdict == Verdict::CannotCheck);
-    CHECK(rv != nullptr && rv->evidence.find("Switch it on") != std::string::npos);
-    // switched on: it is really measured (a dry lab mix has no excess reverb, so nothing is proposed)
+    CHECK(rv != nullptr && rv->evidence.find("off in this version") != std::string::npos);
+    // the old opt-in setting does not bring it back; Transient Forge, switched on, is really measured
     continuum::Settings on;
     on.allowReverbReduction = true;
     on.allowTransientRepair = true;
     const auto d = run(x, "the singer sounds far away, like too much reverb", on);
     const auto* rv2 = finding(d, "reverb");
-    CHECK(rv2 != nullptr && rv2->verdict != Verdict::CannotCheck);
+    CHECK(rv2 != nullptr && rv2->verdict == Verdict::CannotCheck);
     const auto* sm = finding(d, "smear");
     CHECK(sm != nullptr && sm->verdict != Verdict::CannotCheck);
     CHECK(!proposes(d, "dereverb"));

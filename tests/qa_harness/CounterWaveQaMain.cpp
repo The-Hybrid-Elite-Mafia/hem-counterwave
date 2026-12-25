@@ -5,6 +5,7 @@
 //
 // Writes qa_report.json and qa_report.md to the report folder. Exit code 0 only when every gated check passes.
 // --dump writes the signals and the C++ measurements for reference_python/verify_reference.py (Gate 6 cross-check).
+#include "core/continuum/Continuum.h"
 #include "tests/qa_harness/CounterWaveAdapters.h"
 #include "tests/qa_harness/CounterWaveGates.h"
 #include "tests/qa_harness/DamageCases.h"
@@ -119,6 +120,12 @@ int main(int argc, char** argv) {
     if (gates.count("1")) qa::cw::gate1Wiring(report, sourceRoot);
     for (const auto& a : all) {
         if (!wanted(a.id)) continue;
+        if (const auto* off = cw::continuum::offModule(a.id)) { // switched off by the owner: one row a gate, nothing run, nothing counted
+            for (const char* g : {"2", "3", "4", "6"})
+                if (gates.count(g))
+                    report.add(qa::offRow(std::string("G") + g, a.id, std::string(off->name) + " is off in this version: this gate is not run and not counted", off->why));
+            continue;
+        }
         std::printf("---- %s\n", a.id.c_str());
         std::fflush(stdout);
         if (gates.count("2")) qa::gate2RealWork(a.make, report, opt);
@@ -136,7 +143,7 @@ int main(int argc, char** argv) {
     const bool okJ = report.writeJson(reportDir / "qa_report.json");
     const bool okM = report.writeMarkdown(reportDir / "qa_report.md");
     const int fails = report.failures();
-    std::printf("\nqa_report: %s, %s\n%d gated check(s) failed, %d NOT BUILT, %.1f s\n", (reportDir / "qa_report.json").string().c_str(), (reportDir / "qa_report.md").string().c_str(), fails, report.notBuilt(),
+    std::printf("\nqa_report: %s, %s\n%d gated check(s) failed, %d NOT BUILT, %d OFF, %.1f s\n", (reportDir / "qa_report.json").string().c_str(), (reportDir / "qa_report.md").string().c_str(), fails, report.notBuilt(), report.off(),
                 secs);
     return (fails == 0 && okJ && okM) ? 0 : 1;
 }

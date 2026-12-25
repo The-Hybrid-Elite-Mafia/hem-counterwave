@@ -25,9 +25,7 @@
 #include "engines/warble/Warble.h"
 #include "engines/declip/Declip.h"
 #include "engines/stereo/StereoPhase.h"
-#include "engines/defizz/Defizz.h"
 #include "engines/denoise/Denoise.h"
-#include "engines/dereverb/Dereverb.h"
 #include "engines/transient/TransientForge.h"
 #include "engines/alias/AliasEngine.h"
 #include "engines/dropout/DropoutEngine.h"
@@ -80,7 +78,7 @@ int usage() {
         "                        [--budget [normal|strict]] [--budget-report audit.json]   (correction budget audit, report only)\n"
         "                        [--dna mix|vocals|drums|bass|guitars|keys|synth|orchestral [--dna-report r.json] + DNA options]\n"
         "  counterwave_cli continuum <in.wav> [--out folder] [--approve all|declick,hum,...] [--strength 0-100] [--deep]\n"
-        "                          [--skip id,id] [--generative] [--reverb] [--transients] [--glue [--glue-amount 0.5-8]] [--box 3.10-3.42,2300-3700,down|rebuild (repeat for more)] [--dna mix|vocals|...] [--budget normal|strict|off] + DNA options\n"
+        "                          [--skip id,id] [--generative] [--transients] [--glue [--glue-amount 0.5-8]] [--box 3.10-3.42,2300-3700,down|rebuild (repeat for more)] [--dna mix|vocals|...] [--budget normal|strict|off] + DNA options\n"
         "                          (HEM Continuum full-song plan / restore)\n"
         "  counterwave_cli budget    <original.wav> <candidate.wav> [--level normal|strict] [--report r.json]   (correction budget)\n"
         "  counterwave_cli dna       <in.wav> [--profile mix|vocals|...] [--out folder] + DNA options   (Musical DNA of a recording)\n"
@@ -95,13 +93,11 @@ int usage() {
         "  counterwave_cli decrackle <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 3-20]\n"
         "  counterwave_cli dethump   <in.wav> [<out.wav>] [--difference removed.wav] [--sensitivity 4-60]\n"
         "  counterwave_cli denoise   <in.wav> [<out.wav>] [--difference removed.wav] [--set reduction_db=3-30] [--set force=1]\n"
-        "  counterwave_cli defizz    <in.wav> [<out.wav>] [--difference removed.wav] [--set threshold_db=1.5-12]\n"
         "  counterwave_cli declip    <in.wav> [<out.wav>] [--difference removed.wav]   (hard clipping, A-SPADE)\n"
         "  counterwave_cli stereo    <in.wav> [<out.wav>]   (polarity, channel delay, out-of-phase bass; width, mono loss)\n"
         "  counterwave_cli air       <in.wav> [<out.wav>] [--difference removed.wav] [--set level_db=-24-0]\n"
         "  counterwave_cli hum       <in.wav> [<out.wav>] [--difference removed.wav]   (mains hum family, steady whines)\n"
-        "  counterwave_cli warble    <in.wav> [<out.wav>] [--difference removed.wav] [--set threshold_cents=0.5-20]\n"        "  counterwave_cli dereverb  <in.wav> [<out.wav>] [--difference removed.wav] [--set reduction_db=3-24] [--set t60_ms=100-5000]\n"
-        "                          [--set force=1]   (SPACE RECLAIM: diffuse room / reverb reduction, stereo)\n"
+        "  counterwave_cli warble    <in.wav> [<out.wav>] [--difference removed.wav] [--set threshold_cents=0.5-20]\n"
         "  counterwave_cli transient <in.wav> [<out.wav>] [--difference removed.wav] [--set min_smear_ms=2-40]\n"
         "                          [--set reduction_db=3-30] [--set enhance_db=0-6]   (TRANSIENT FORGE: smeared attacks)\n"
         "  counterwave_cli dropout   <in.wav> [<out.wav>] [--difference restored.wav]  (short level drop-outs: the whole sound falls and comes back)\n"
@@ -115,15 +111,12 @@ int usage() {
         "'air' measures a hard treble cutoff (encoder low-pass). With an output it adds a SYNTHESISED high band above\n"
         "the cutoff (copied and tilted from the octave below; not recovered original audio). The difference file then\n"
         "holds minus the added band.\n"
-        "'decrackle' / 'dethump' / 'denoise' / 'defizz' without an output only report what they find (crackle: dense\n"
+        "'decrackle' / 'dethump' / 'denoise' without an output only report what they find (crackle: dense\n"
         "tiny clicks; dethump: smooth pops and short thumps the click repair misses; denoise: a steady hiss/static floor,\n"
-        "repaired only when it is confirmed stationary and audible between the notes; defizz: frame-to-frame flicker of\n"
-        "high-frequency band energy). --set id=value sets any engine parameter.\n"
-        "'dereverb' (Space Reclaim) turns down sound that is diffuse (decorrelated between left and right), which is what a\n"
-        "room or reverb adds; dry sound placed in the stereo field is kept, attacks and everything below 120 Hz are never\n"
-        "cut. It repairs only when the song's tails are clearly more diffuse than its onsets ('excess-reverb'); --set force=1\n"
-        "overrides that. It cannot tell reverb from deliberately wide parts (double-tracked guitars). In 'continuum' it\n"
-        "only runs with --reverb.\n"
+        "repaired only when it is confirmed stationary and audible between the notes). --set id=value sets any engine\n"
+        "parameter.\n"
+        "Off in this version, not fixed: FIZZ ERASER (parked until it can be tested on a real fizzy song), SPACE RECLAIM and\n"
+        "SIBILANCE ZERO on a full mix (dropped). SIBILANCE ZERO works on a vocal stem.\n"
         "'transient' (Transient Forge) finds hits whose attack is smeared: energy that swells in over 5 ms or more before\n"
         "the hit (pre-echo, blur). It turns only that swell down to the level before it; the hit itself and everything after\n"
         "it are never touched, so timing and groove stay. --set enhance_db lifts every attack instead: a subjective\n"
@@ -311,7 +304,7 @@ std::expected<continuum::Settings, std::string> parseContinuumSettings(int argc,
     }
     s.deepSpectral = hasFlag(argc, argv, "--deep");
     s.allowGenerative = hasFlag(argc, argv, "--generative");
-    s.allowReverbReduction = hasFlag(argc, argv, "--reverb");
+    if (hasFlag(argc, argv, "--reverb")) return std::unexpected("--reverb: SPACE RECLAIM is off in this version. " + std::string(continuum::offModule("dereverb")->why));
     s.allowTransientRepair = hasFlag(argc, argv, "--transients");
     s.allowGlue = hasFlag(argc, argv, "--glue");
     if (const std::string ga = argValue(argc, argv, "--glue-amount"); !ga.empty()) {
@@ -350,6 +343,13 @@ int continuumRestoreAndWrite(const std::string& in, const AudioBuffer& audio, co
     EncodeOptions eo; eo.format = SampleFormat::Float32;
     const std::string restoredPath = out + "/CONTINUUM_RESTORED.wav";
     if (samePath(in, restoredPath)) { std::cerr << "refused: would overwrite the original\n"; return 3; }
+    writeText(out + "/continuum_result.txt", continuum::toPlainText(*res) + residual::toPlainText(*res->ledger));
+    writeText(out + "/continuum_result.json", continuum::toJson(*res));
+    writeText(out + "/counterwave_ledger.json", residual::toJson(*res->ledger));
+    if (!continuum::repairedAnything(audio, *res)) {
+        std::printf("Nothing was repaired: no repair passed the safety checks, so the song is as it was. Only the reports were written to %s\n", out.c_str());
+        return 0;
+    }
     if (auto r = writeWav(restoredPath, res->restored, eo); !r) { std::cerr << "error: " << r.error() << "\n"; return 1; }
     (void)writeWav(out + "/CONTINUUM_REMOVED_DIFFERENCE.wav", res->ledger->removedDifference(), eo);
     for (const auto& st : res->ledger->stages()) {
@@ -357,9 +357,6 @@ int continuumRestoreAndWrite(const std::string& in, const AudioBuffer& audio, co
         std::snprintf(nm, sizeof nm, "/stage_%d_%s_RESIDUAL.wav", st.index, st.id.c_str());
         (void)writeWav(out + nm, res->ledger->stageResidual(st.index), eo);
     }
-    writeText(out + "/continuum_result.txt", continuum::toPlainText(*res) + residual::toPlainText(*res->ledger));
-    writeText(out + "/continuum_result.json", continuum::toJson(*res));
-    writeText(out + "/counterwave_ledger.json", residual::toJson(*res->ledger));
     std::printf("Restored song, what was removed, every stage's residual and the reports written to %s\n", out.c_str());
     return 0;
 }
@@ -1301,16 +1298,18 @@ int main(int argc, char** argv) {
     if (cmd == "ai-check") return cmdAiCheck(argc, argv);
     if (cmd == "ai-rebuild" && argc >= 3) return cmdAiRebuild(argc, argv, "");
     if (cmd == "ai-vocal" && argc >= 3) return cmdAiRebuild(argc, argv, "vocals");
+    if (const auto* off = continuum::offModule(cmd)) {
+        std::fprintf(stderr, "%s is off in this version. %s.\n", off->name, off->why);
+        return 2;
+    }
     if (cmd == "decrackle" && argc >= 3) { decrackle::DecrackleEngine e; return cmdImpulseEngine(argc, argv, e, "crackle", "3"); }
     if (cmd == "dethump" && argc >= 3) { dethump::DethumpEngine e; return cmdImpulseEngine(argc, argv, e, "pulses/thumps", "4"); }
     if (cmd == "denoise" && argc >= 3) { denoise::DenoiseEngine e; return cmdImpulseEngine(argc, argv, e, "noise floor", nullptr); }
-    if (cmd == "dereverb" && argc >= 3) { dereverb::DereverbEngine e; return cmdImpulseEngine(argc, argv, e, "room / reverb", nullptr); }
     if (cmd == "transient" && argc >= 3) { transient::TransientEngine e; return cmdImpulseEngine(argc, argv, e, "smeared attacks", nullptr); }
     if (cmd == "dropout" && argc >= 3) { dropout::DropoutEngine e; return cmdImpulseEngine(argc, argv, e, "level drop-outs", nullptr); }
     if (cmd == "alias" && argc >= 3) { alias::AliasEngine e; return cmdImpulseEngine(argc, argv, e, "mirrored copies", nullptr); }
     if (cmd == "comb" && argc >= 3) { comb::CombEngine e; return cmdImpulseEngine(argc, argv, e, "comb filtering", nullptr); }
     if (cmd == "glue" && argc >= 3) { glue::GlueEngine e; return cmdImpulseEngine(argc, argv, e, "glue bus", nullptr); }
-    if (cmd == "defizz" && argc >= 3) { defizz::DefizzEngine e; return cmdImpulseEngine(argc, argv, e, "fizz", nullptr); }
     if (cmd == "declip" && argc >= 3) { declip::DeclipEngine e; return cmdImpulseEngine(argc, argv, e, "hard clipping", nullptr); }
     if (cmd == "stereo" && argc >= 3) { stereo::StereoEngine e; (void)e.setParameter("apply_fixes", 1.0); return cmdImpulseEngine(argc, argv, e, "stereo/phase defects", nullptr); }
     if (cmd == "air" && argc >= 3) { air::AirEngine e; return cmdImpulseEngine(argc, argv, e, "band limit (lost air)", nullptr); }

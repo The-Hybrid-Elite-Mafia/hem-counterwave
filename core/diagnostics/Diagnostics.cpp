@@ -296,14 +296,14 @@ std::vector<Hypothesis> hypothesesFor(Symptom s) {
     const Hypothesis haze{"haze", "AI haze / shimmer smeared over the high frequencies", "spectral",
                           "Generated audio often carries a thin, smeared high-frequency layer that sounds metallic or washed out."};
     const Hypothesis sib{"sibilance", "over-bright S / T / CH sounds and resonances", "spectral",
-                         "Exaggerated sibilance and narrow resonances make vocals and cymbals harsh or airy."};
+                         "Exaggerated sibilance and narrow resonances make vocals and cymbals harsh or airy. S sounds are turned down on a vocal stem only, not in a full mix."};
     const Hypothesis warble{"warble", "unsteady harmonics (each overtone wobbling on its own)", "warble",
                             "When the overtones of a note drift independently the sound turns watery, robotic or metallic; real vibrato moves them together."};
     const Hypothesis tones{"steady-tones", "steady artificial tones or whines", "hum",
                            "Fixed tones that do not follow the music add a ringing, metallic colour."};
     const Hypothesis hum{"hum", "a hum, buzz or steady tone", "hum", "A hum family (50/60 Hz and multiples) or a whine sits under the music."};
-    const Hypothesis fizz{"fizz", "fizz: random high-frequency spikes", "defizz",
-                          "Short random spikes above about 4 kHz sound like sizzle on cymbals and S sounds."};
+    const Hypothesis fizz{"fizz", "fizz: random high-frequency spikes", "",
+                          "Short random spikes above about 4 kHz sound like sizzle on cymbals and S sounds. FIZZ ERASER (module 4) is off in this version."};
     const Hypothesis band{"band-limit", "a cut-off top end (missing air band)", "air",
                           "Audio that stops at a frequency like 16-18 kHz sounds muffled or dull; that information is gone and can only be synthesised."};
     const Hypothesis noise{"noise-floor", "a steady hiss / noise floor", "denoise", "A constant broadband noise floor is heard as hiss or static."};
@@ -315,9 +315,8 @@ std::vector<Hypothesis> hypothesesFor(Symptom s) {
                             "A flipped or delayed channel makes the stereo image hollow, lopsided or phasey, and can thin the bass."};
     const Hypothesis soft{"soft-saturation", "soft saturation / harmonic distortion", "",
                           "Rounded (soft) clipping and added harmonics: no CounterWave engine measures this yet."};
-    const Hypothesis reverb{"reverb", "too much reverb / room", "dereverb",
-                            "Excess diffuse reverb makes a voice sound distant and washed out. SPACE RECLAIM (module 14) measures it "
-                            "when it is switched on; reverb in a mix is usually intended, so it is off by default."};
+    const Hypothesis reverb{"reverb", "too much reverb / room", "",
+                            "Excess diffuse reverb makes a voice sound distant and washed out. SPACE RECLAIM (module 14) is off in this version."};
     const Hypothesis comb{"comb", "comb filtering (a fixed short echo inside a channel)", "comb",
                           "A copy of the sound delayed by under 12 ms cuts regular notches into the spectrum: hollow, phasey, metallic."};
     const Hypothesis mirror{"mirror", "mirrored copies from a bad sample-rate change", "alias",
@@ -356,7 +355,6 @@ const std::vector<SlotValidation>& validationTable() {
         {"dethump", "experimental", "finds about half of the lab pulses"},
         {"hum", "experimental", "can mistake long sustained plucked notes for steady tones"},
         {"spectral", "not validated", "not in the phase S suite; the budget showed its sibilance part can dull the top end"},
-        {"defizz", "not validated", "not in the phase S suite"},
         {"warble", "not validated", "not in the phase S suite; its real-song flags are unconfirmed by ear"},
         {"stereo", "not validated", "not in the phase S suite"},
         {"air", "not validated", "generative: synthesises a new top band"},
@@ -368,8 +366,6 @@ const std::vector<SlotValidation>& validationTable() {
                                       "material; misses those whose edge falls on a hit or a new note; not yet judged by ear, no real song with this fault tested"},
         {"surgeon", "not validated", "not in the phase S suite; works only inside the boxes the user draws; lab: planted squeaks, beeps and whistles "
                                       "turned down or rebuilt, everything outside the box bit-identical; not yet judged by ear"},
-        {"dereverb", "not validated", "not in the phase S suite; off unless switched on; lab late-reverb error -1.85 -> -3.66 dB, dry mix kept; "
-                                       "not yet judged by ear"},
         {"transient", "not validated", "not in the phase S suite; off unless switched on; lab found 17-19 of 30 smeared hits, smear -1.8 to "
                                         "-2.6 dB, attacks untouched; not yet judged by ear"},
         {"glue", "not validated (finish)", "a finish, not a repair, so it has no clean original to score against; every control measured "
@@ -407,7 +403,7 @@ Diagnosis diagnose(const std::string& description, const continuum::Plan& plan, 
             f.hypothesis = h;
             if (h.slot.empty()) {
                 f.verdict = Verdict::CannotCheck;
-                f.evidence = "no CounterWave engine measures this yet";
+                f.evidence = h.id == "fizz" ? "FIZZ ERASER is off in this version" : h.id == "reverb" ? "SPACE RECLAIM is off in this version" : "no CounterWave engine measures this yet";
             } else if (settings.skip.count(h.slot)) {
                 f.verdict = Verdict::CannotCheck;
                 f.evidence = "the " + h.slot + " module is switched off";
@@ -415,7 +411,7 @@ Diagnosis diagnose(const std::string& description, const continuum::Plan& plan, 
                 f.verdict = Verdict::CannotCheck;
                 f.evidence = "the scan has no result for " + h.slot;
             } else if (a->abstainReason.rfind("off unless you switch it on", 0) == 0) {
-                // opt-in modules (Space Reclaim, Transient Forge) are not scanned unless switched on: never report
+                // opt-in modules (Transient Forge) are not scanned unless switched on: never report
                 // "not found" for something that was not measured
                 f.verdict = Verdict::CannotCheck;
                 f.evidence = "not measured: " + a->name + " is " + a->abstainReason + ". Switch it on and ANALYZE again to check";

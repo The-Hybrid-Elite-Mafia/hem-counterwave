@@ -101,6 +101,7 @@ add_library(cw_core STATIC
   engines/comb/CombGuard.cpp
   engines/glue/GlueBus.cpp
   engines/defizz/Defizz.cpp
+  engines/defizz/SteadyHarmonics.cpp
   engines/air/Air.cpp
   engines/declip/Declip.cpp
   engines/surgeon/Surgeon.cpp
@@ -314,6 +315,7 @@ add_executable(counterwave_tests
   tests/integration/test_noise_fizz_air.cpp
   tests/integration/test_declip_stereo.cpp
   tests/integration/test_harmonic_lock.cpp
+  tests/integration/test_steady_harmonics.cpp
   tests/integration/test_hum_warble.cpp
   tests/integration/test_stems.cpp
   tests/integration/test_ai_rebuild.cpp

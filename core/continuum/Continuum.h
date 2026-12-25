@@ -44,15 +44,24 @@ const char* toString(Scale s) noexcept;
 
 // Engine slots in execution order.
 inline constexpr const char* kSlots[] = {"declip", "declick", "decrackle", "dethump", "dropout", "hum", "alias", "comb", "surgeon", "denoise",
-                                         "dereverb", "transient", "defizz", "spectral", "warble", "stereo", "air", "glue"};
+                                         "transient", "spectral", "warble", "stereo", "air", "glue"};
+
+// Modules that are OFF in this version by the owner's decision (2026-12-25). They are NOT fixed. Their engines stay in the
+// build and keep their own tests, but they are no slot: nothing scans with them, no switch, setting or command reaches them.
+// To bring one back: put it into kSlots (dereverb before transient, defizz after it) and into the studio's rack table.
+struct OffModule { const char* id; const char* name; const char* why; };
+inline constexpr OffModule kOffModules[] = {
+    {"defizz", "FIZZ ERASER", "Parked, not fixed: off until it can be tested on a real fizzy song"},
+    {"dereverb", "SPACE RECLAIM", "Dropped from this version, not fixed: it did not take the room out well enough"},
+};
+const OffModule* offModule(const std::string& id) noexcept; // nullptr: not one of them
 
 struct Settings {
     double strength = 1.0;            // 0..1, master strength applied to every trajectory
     std::map<std::string, double> slotStrength; // 0..1 per slot, multiplies the master strength (missing = 1); the studio rack
     bool deepSpectral = false;        // spectral slot (haze / sibilance / resonance) uses Deep Clean settings instead of Gentle
     bool allowGenerative = false;     // the air rebuild synthesises new content: never proposed unless allowed
-    bool allowReverbReduction = false; // Space Reclaim (dereverb): reverb in a mix is usually intended, so the slot is
-                                       // not even scanned unless the user switched it on (rack module 14 / --reverb)
+    bool allowReverbReduction = false; // Space Reclaim (dereverb): off in this version (kOffModules), so this does nothing
     bool allowTransientRepair = false; // Transient Forge: new in v1.2.0 and not yet judged by ear on real songs, so the slot
                                        // is not scanned unless the user switched it on (rack module 15 / --transients)
     bool allowGlue = false;           // GLUE BUS (rack module 26): a mastering-style finish, not a repair. Never proposed
@@ -138,6 +147,9 @@ struct Result {
 
 // Runs the approved actions. Fails if nothing is approved or the plan was made for different audio.
 std::expected<Result, std::string> execute(const AudioBuffer& x, const Plan& plan, const Settings& s);
+// Did the run repair anything? false: no stage was kept, or the output is the input but for rounding. Then nothing may call the
+// result "restored" and no file may be named so.
+bool repairedAnything(const AudioBuffer& original, const Result& result);
 
 // Strength trajectory (exposed for the independent reference check): 1 on [start - margin, end + margin), raised-cosine
 // ramps of 'ramp' samples outside that, max over events, times 'strength'. Samples.

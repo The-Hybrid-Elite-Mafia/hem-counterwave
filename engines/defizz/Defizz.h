@@ -18,6 +18,10 @@
 // above the mean (dB) of its two neighbouring windows is lowered toward that mean (by strength x excess, dB). Band gains are
 // interpolated per bin on a log-frequency axis between band centres, so there are no band-edge steps. Dips cannot be
 // filled without inventing signal, so they are left alone. Gains are <= 1: nothing is added.
+//
+// Held notes (0.4 s or more) are repaired first by the steady-harmonics method (SteadyHarmonics.h): its events carry the
+// note's pitch line. The repair of a note is kept only when the note, measured again, flickers by a third less. The spike
+// rule above is for everything outside those notes.
 #include "core/engine/Engine.h"
 
 #include <cstddef>

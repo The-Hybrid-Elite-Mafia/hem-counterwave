@@ -4,6 +4,7 @@
 #include "core/numerics/Stft.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -235,7 +236,13 @@ HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& clo
         }
         i = e;
     }
-    std::vector<double> power(F, 1.0); // per frame: what an S here is multiplied by, in power
+    struct Found {
+        std::size_t f0, f1;            // frames of the gain field
+        double levelDb, over;          // its level, and how far that stands over the line
+        bool voice;                    // somebody sings within a quarter of a second of it
+        std::array<double, 8> shape{}; // dB: what is left of it after the hats in eight equal slices of 4.5-12 kHz, about their mean
+    };
+    std::vector<Found> sounds;
     for (const Burst& burst : bursts) {
         const double level = burst.peak;
         auto open = [&](std::size_t i) { return hats[i] < 0.25 * left[i]; };
@@ -305,18 +312,47 @@ HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& clo
         bool voice = false;
         const std::size_t near = static_cast<std::size_t>(0.25 / hopSec);
         for (std::size_t f = f0 >= near ? f0 - near : 0; f < std::min(F, f1 + near) && !voice; ++f) voice = voiced[f] > 0.7 && vlev[f] >= vMax - 40.0;
-        if (!voice) continue;
-        ++r.found;
         double loud = 0.0;
         std::size_t count = 0;
         for (std::size_t i = from; i < to; ++i)
             if (open(i) && left[i] > 0.5 * level) { loud += left[i]; ++count; }
-        const double over = dB(close.scale * loud / static_cast<double>(std::max<std::size_t>(1, count))) - line;
-        CW_HS_TRACE("  S, over %.2f", over);
-        if (over < 0.2) continue; // at the line, as near as this can be measured
-        const double cut = std::min(1.0, share) * std::min(maxCutDb, over);
-        for (std::size_t f = f0; f < f1; ++f) power[f] = std::min(power[f], fromDb(-cut));
-        r.events.push_back({f0, f1, over, cut});
+        Found one{f0, f1, dB(close.scale * loud / static_cast<double>(std::max<std::size_t>(1, count))), 0.0, voice, {}};
+        one.over = one.levelDb - line;
+        CW_HS_TRACE("  S%s, over %.2f", voice ? "" : " with no voice at it", one.over);
+        double middle = 0.0;
+        for (std::size_t q = 0; q < one.shape.size(); ++q) {
+            const std::size_t k0 = s0 + (s1 - s0) * q / one.shape.size(), k1 = s0 + (s1 - s0) * (q + 1) / one.shape.size();
+            double e = kEps;
+            for (std::size_t f = f0; f < f1; ++f)
+                for (std::size_t k = k0; k < k1; ++k) e += rest.at(f, k - a);
+            one.shape[q] = dB(e / static_cast<double>(std::max<std::size_t>(1, k1 - k0)));
+            middle += one.shape[q] / static_cast<double>(one.shape.size());
+        }
+        for (double& v : one.shape) v -= middle;
+        sounds.push_back(one);
+    }
+    // An S can stand alone: after a stopped note, before an entry, under a break in the voice. It counts when the song
+    // has the same sound at a voice again and again: three times at least, and twice as often as away from one (a
+    // shaker or a noise shot falls where it likes).
+    auto same = [](const Found& x, const Found& y) {
+        double d = 0.0;
+        for (std::size_t q = 0; q < x.shape.size(); ++q) d += (x.shape[q] - y.shape[q]) * (x.shape[q] - y.shape[q]);
+        return std::fabs(x.levelDb - y.levelDb) <= 4.0 && d <= 9.0 * static_cast<double>(x.shape.size());
+    };
+    std::vector<double> power(F, 1.0); // per frame: what an S here is multiplied by, in power
+    for (const Found& one : sounds) {
+        if (!one.voice) {
+            std::size_t with = 0, without = 0;
+            for (const Found& other : sounds)
+                if (same(one, other)) ++(other.voice ? with : without);
+            CW_HS_TRACE("alone at frame %zu: the same %zu times at a voice, %zu times not", one.f0, with, without);
+            if (with < 3 || with < 2 * without) continue;
+        }
+        ++r.found;
+        if (one.over < 0.2) continue; // at the line, as near as this can be measured
+        const double cut = std::min(1.0, share) * std::min(maxCutDb, one.over);
+        for (std::size_t f = one.f0; f < one.f1; ++f) power[f] = std::min(power[f], fromDb(-cut));
+        r.events.push_back({one.f0, one.f1, one.over, cut});
     }
     if (r.events.empty()) return r;
     r.gains = Field(F, mag.bins, 1.0);

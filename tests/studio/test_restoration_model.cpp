@@ -39,7 +39,7 @@ std::filesystem::path tempDir(const char* name) {
 TEST(restoration_rack_is_honest_and_complete) {
     CHECK(rack().size() == 27u);
     std::set<std::string> slots;
-    int notBuilt = 0;
+    int notBuilt = 0, off = 0;
     for (int i = 0; i < kRackSize; ++i) {
         const auto& m = rack()[static_cast<std::size_t>(i)];
         CHECK(m.number == i + 1);
@@ -50,8 +50,14 @@ TEST(restoration_rack_is_honest_and_complete) {
             slots.insert(m.slot);
         }
         notBuilt += m.kind == ModuleKind::NotBuilt;
+        if (m.kind == ModuleKind::Off) { // switched off by the owner: says so, says it is not fixed, and reaches no slot
+            ++off;
+            CHECK(std::string(m.slot).empty() && std::string(m.role).find("not fixed") != std::string::npos);
+            CHECK(std::any_of(std::begin(continuum::kOffModules), std::end(continuum::kOffModules), [&](const auto& o) { return std::string(o.name) == m.name; }));
+        }
     }
-    CHECK(slots.size() == 18u); // every Continuum engine slot is on the rack (v1.2.0: + dereverb 14, transient 15; v1.3.0: + comb 19, glue 26; repairs-clean-start: + surgeon 13, alias 18, dropout 20)
+    CHECK(slots.size() == 16u); // every Continuum engine slot is on the rack (v1.2.0: + transient 15; v1.3.0: + comb 19, glue 26; repairs-clean-start: + surgeon 13, alias 18, dropout 20)
+    CHECK(off == static_cast<int>(std::size(continuum::kOffModules)) && off == 2); // repairs-clean-start: 04 (Fizz Eraser, parked), 14 (Space Reclaim, dropped)
     CHECK(slots.size() == std::size(continuum::kSlots));
     CHECK(notBuilt == 4); // v1.3.0: 19 (Comb Guard) and 26 (Glue Bus) are built; repairs-clean-start: 13 (Spectral Surgeon), 18 (Alias Guard), 20 (Dynamic Integrity)
 }
@@ -76,8 +82,13 @@ TEST(restoration_zero_state_and_controls) {
     CHECK(!m.setStrength(12, 50.0).has_value());
     CHECK(m.setPower(13, true).has_value() && m.settings().boxes.empty()); // Spectral Surgeon is real; without a box it has nothing to do
     CHECK(m.setPower(13, false).has_value());
-    CHECK(m.setPower(14, true).has_value() && m.settings().allowReverbReduction); // Space Reclaim is real and opt-in
-    CHECK(m.setPower(14, false).has_value() && !m.settings().allowReverbReduction);
+    for (const int n : {4, 14}) { // Fizz Eraser and Space Reclaim are off in this version: no switch, no strength, no setting
+        const auto p = m.setPower(n, true);
+        CHECK(!p.has_value() && p.error().find("off in this version") != std::string::npos);
+        CHECK(!m.setStrength(n, 50.0).has_value());
+        CHECK(!m.module(n).power && m.module(n).strengthPct == 0.0);
+    }
+    CHECK(!m.settings().allowReverbReduction && !m.settings().slotStrength.count("dereverb") && !m.settings().slotStrength.count("defizz"));
     CHECK(m.setPower(15, true).has_value() && m.settings().allowTransientRepair); // Transient Forge is real and opt-in
     CHECK(m.setPower(15, false).has_value() && !m.settings().allowTransientRepair);
     CHECK(!m.setPower(25, true).has_value());
@@ -250,20 +261,20 @@ TEST(restoration_opt_in_module_switched_on_after_the_scan_is_not_a_silent_no_op)
     RestorationModel m(s, eng);
     s.openBuffer(clickySong(31), (tempDir("cw_restoration_optin") / "song.wav").string(), "WAV", true);
     m.update();
-    CHECK(m.startAnalyze().has_value()); // module 14 (SPACE RECLAIM) is off: not scanned
+    CHECK(m.startAnalyze().has_value()); // module 15 (TRANSIENT FORGE) is off: not scanned
     CHECK(m.waitIdle(300.0));
     CHECK(m.applyPreset("Clicks only").has_value());
-    CHECK(m.setPower(14, true).has_value());
-    CHECK(m.setStrength(14, 100.0).has_value());
+    CHECK(m.setPower(15, true).has_value());
+    CHECK(m.setStrength(15, 100.0).has_value());
     const auto r = m.startRestore();
     CHECK(!r.has_value());
-    CHECK(!r.has_value() && r.error().find("14 SPACE RECLAIM") != std::string::npos && r.error().find("ANALYZE again") != std::string::npos);
-    // analyze again with it on: it is scanned now, so RESTORE runs (it may or may not find excess reverb)
+    CHECK(!r.has_value() && r.error().find("15 TRANSIENT FORGE") != std::string::npos && r.error().find("ANALYZE again") != std::string::npos);
+    // analyze again with it on: it is scanned now, so RESTORE runs (it may or may not find a smeared hit)
     CHECK(m.startAnalyze().has_value());
     CHECK(m.waitIdle(300.0));
     bool scanned = false;
     for (const auto& a : m.plan()->actions)
-        if (a.id == "dereverb") scanned = a.abstainReason.rfind("off unless", 0) != 0;
+        if (a.id == "transient") scanned = a.abstainReason.rfind("off unless", 0) != 0;
     CHECK(scanned);
     CHECK(m.startRestore().has_value());
     CHECK(m.waitIdle(300.0));

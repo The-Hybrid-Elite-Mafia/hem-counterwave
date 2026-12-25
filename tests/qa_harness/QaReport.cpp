@@ -49,7 +49,7 @@ const char* jbool(bool b) { return b ? "true" : "false"; }
 
 void Report::add(Check c) {
     std::lock_guard<std::mutex> l(m_);
-    std::printf("%s %-4s %-14s %s%s%s%s\n", c.notBuilt ? "NOT BUILT" : c.informational ? "INFO" : (c.pass ? "PASS" : "FAIL"), c.gate.c_str(), c.subject.c_str(), c.name.c_str(),
+    std::printf("%s %-4s %-14s %s%s%s%s\n", c.off ? "OFF" : c.notBuilt ? "NOT BUILT" : c.informational ? "INFO" : (c.pass ? "PASS" : "FAIL"), c.gate.c_str(), c.subject.c_str(), c.name.c_str(),
                 std::isnan(c.value) ? "" : (": " + fmtNum(c.value, 3) + (c.unit.empty() ? "" : " " + c.unit)).c_str(),
                 std::isnan(c.limit) ? "" : (" (limit " + fmtNum(c.limit, 3) + ")").c_str(), c.note.empty() ? "" : ("  [" + c.note + "]").c_str());
     std::fflush(stdout);
@@ -82,7 +82,14 @@ std::vector<EngineRow> Report::rows() const {
 int Report::failures() const {
     std::lock_guard<std::mutex> l(m_);
     int n = 0;
-    for (const auto& c : checks_) n += (!c.informational && !c.notBuilt && !c.pass) ? 1 : 0;
+    for (const auto& c : checks_) n += (c.counted() && !c.pass) ? 1 : 0;
+    return n;
+}
+
+int Report::off() const {
+    std::lock_guard<std::mutex> l(m_);
+    int n = 0;
+    for (const auto& c : checks_) n += c.off ? 1 : 0;
     return n;
 }
 
@@ -107,7 +114,7 @@ bool Report::writeJson(const std::filesystem::path& file) const {
         std::lock_guard<std::mutex> l(m_);
         for (std::size_t i = 0; i < meta_.size(); ++i) o << (i ? ", " : "") << "\"" << jsonEscape(meta_[i].first) << "\": \"" << jsonEscape(meta_[i].second) << "\"";
     }
-    o << "},\n  \"failures\": " << failures() << ",\n  \"not_built\": " << notBuilt() << ",\n  \"checks_total\": " << cs.size() << ",\n  \"engines\": [\n";
+    o << "},\n  \"failures\": " << failures() << ",\n  \"not_built\": " << notBuilt() << ",\n  \"off\": " << off() << ",\n  \"checks_total\": " << cs.size() << ",\n  \"engines\": [\n";
     for (std::size_t i = 0; i < rs.size(); ++i) {
         const auto& r = rs[i];
         o << "    {\"id\": \"" << jsonEscape(r.id) << "\", \"description\": \"" << jsonEscape(r.description) << "\", \"model\": \"" << r.model
@@ -123,7 +130,7 @@ bool Report::writeJson(const std::filesystem::path& file) const {
     o << "  ],\n  \"checks\": [\n";
     for (std::size_t i = 0; i < cs.size(); ++i) {
         const auto& c = cs[i];
-        o << "    {\"gate\": \"" << c.gate << "\", \"subject\": \"" << jsonEscape(c.subject) << "\", \"name\": \"" << jsonEscape(c.name) << "\", \"pass\": " << jbool(c.pass && !c.notBuilt) << ", \"not_built\": " << jbool(c.notBuilt)
+        o << "    {\"gate\": \"" << c.gate << "\", \"subject\": \"" << jsonEscape(c.subject) << "\", \"name\": \"" << jsonEscape(c.name) << "\", \"pass\": " << jbool(c.pass && !c.notBuilt && !c.off) << ", \"not_built\": " << jbool(c.notBuilt) << ", \"off\": " << jbool(c.off)
           << ", \"informational\": " << jbool(c.informational) << ", \"value\": " << jnum(c.value) << ", \"limit\": " << jnum(c.limit) << ", \"unit\": \""
           << jsonEscape(c.unit) << "\", \"note\": \"" << jsonEscape(c.note) << "\"}" << (i + 1 < cs.size() ? "," : "") << "\n";
     }
@@ -142,13 +149,14 @@ bool Report::writeMarkdown(const std::filesystem::path& file) const {
         std::lock_guard<std::mutex> l(m_);
         for (const auto& [k, v] : meta_) o << "- **" << k << ":** " << v << "\n";
     }
-    int gated = 0, failed = 0, missing = 0;
+    int gated = 0, failed = 0, missing = 0, switchedOff = 0;
     for (const auto& c : cs) {
-        gated += (c.informational || c.notBuilt) ? 0 : 1;
+        gated += c.counted() ? 1 : 0;
+        switchedOff += c.off ? 1 : 0;
         missing += c.notBuilt ? 1 : 0;
-        failed += (!c.informational && !c.notBuilt && !c.pass) ? 1 : 0;
+        failed += (c.counted() && !c.pass) ? 1 : 0;
     }
-    o << "\n**Result: " << (failed ? "FAIL" : "PASS") << "** (" << gated - failed << " of " << gated << " gated checks passed, " << missing << " NOT BUILT, " << cs.size() - static_cast<std::size_t>(gated + missing)
+    o << "\n**Result: " << (failed ? "FAIL" : "PASS") << "** (" << gated - failed << " of " << gated << " gated checks passed, " << missing << " NOT BUILT, " << switchedOff << " OFF, " << cs.size() - static_cast<std::size_t>(gated + missing + switchedOff)
       << " measurements reported)\n\n";
     o << "## Per-engine metrics\n\n";
     o << "| Engine | Model | Artifact delta (loudness-matched) | Clean null | Clean Bark max | True peak in -> out | Allocations | Rates / blocks / determinism | Bypass + 0% exact | Monotonic | Faults (NaN/Inf/+100 dB) | Denormal ratio |\n";
@@ -177,14 +185,18 @@ bool Report::writeMarkdown(const std::filesystem::path& file) const {
     if (!missing) o << "None.\n";
     for (const auto& c : cs)
         if (c.notBuilt) o << "- " << c.subject << ": NOT BUILT" << (c.note.empty() ? "" : " - " + c.note) << "\n";
+    o << "\n## OFF in this version (not fixed, not counted)\n\n";
+    if (!switchedOff) o << "None.\n";
+    for (const auto& c : cs)
+        if (c.off) o << "- " << c.gate << " " << c.subject << ": " << c.name << (c.note.empty() ? "" : " - " + c.note) << "\n";
     o << "\n## Failed checks\n\n";
     if (!failed) o << "None.\n";
     for (const auto& c : cs)
-        if (!c.informational && !c.notBuilt && !c.pass)
+        if (c.counted() && !c.pass)
             o << "- " << c.gate << " " << c.subject << ": " << c.name << " = " << fmtNum(c.value, 3) << " " << c.unit << " (limit " << fmtNum(c.limit, 3) << ")" << (c.note.empty() ? "" : " - " + c.note) << "\n";
     o << "\n## Every check\n\n| Gate | Subject | Check | Result | Value | Limit | Note |\n|---|---|---|---|---|---|---|\n";
     for (const auto& c : cs)
-        o << "| " << c.gate << " | " << c.subject << " | " << c.name << " | " << (c.notBuilt ? "**NOT BUILT**" : c.informational ? "info" : (c.pass ? "pass" : "**FAIL**")) << " | " << fmtNum(c.value, 3) << " " << c.unit
+        o << "| " << c.gate << " | " << c.subject << " | " << c.name << " | " << (c.off ? "**OFF**" : c.notBuilt ? "**NOT BUILT**" : c.informational ? "info" : (c.pass ? "pass" : "**FAIL**")) << " | " << fmtNum(c.value, 3) << " " << c.unit
           << " | " << fmtNum(c.limit, 3) << " | " << c.note << " |\n";
     std::ofstream f(file, std::ios::binary);
     f << o.str();

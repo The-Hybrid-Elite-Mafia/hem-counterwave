@@ -6,9 +6,13 @@
 #include "core/numerics/StreamingStft.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <deque>
+#include <mutex>
 #include <numbers>
 #include <utility>
 
@@ -357,7 +361,8 @@ void measure(const std::vector<double>& x, double fs, LockedNote& n, std::size_t
 }
 } // namespace
 
-std::vector<LockedNote> findNotes(const std::vector<double>& song, double songFs, const LockConfig& cfg) {
+namespace {
+std::vector<LockedNote> searchNotes(const std::vector<double>& song, double songFs, const LockConfig& cfg) {
     std::vector<LockedNote> out;
     if (static_cast<double>(song.size()) < cfg.minNoteSec * songFs) return out;
     const auto copy = decimated(song, songFs);
@@ -392,6 +397,36 @@ std::vector<LockedNote> findNotes(const std::vector<double>& song, double songFs
         t = e;
     }
     return out;
+}
+
+} // namespace
+
+// Harmonic Integrity and Fizz Eraser look for the same notes in the same song, one after the other. The last few answers are
+// kept, each under a 128-bit fingerprint of the samples and of every setting the search uses, so the second one is free.
+std::vector<LockedNote> findNotes(const std::vector<double>& song, double songFs, const LockConfig& cfg) {
+    using Key = std::array<std::uint64_t, 2>;
+    static std::mutex mu;
+    static std::deque<std::pair<Key, std::vector<LockedNote>>> known;
+    Key key{0xCBF29CE484222325ULL, 0x9E3779B97F4A7C15ULL};
+    const auto mix = [&](double v) {
+        const auto b = std::bit_cast<std::uint64_t>(v);
+        key[0] = (key[0] ^ b) * 0x100000001B3ULL;
+        key[0] ^= key[0] >> 29;
+        key[1] = (key[1] + b) * 0xBF58476D1CE4E5B9ULL;
+        key[1] ^= key[1] >> 31;
+    };
+    for (double v : {songFs, static_cast<double>(song.size()), cfg.minHz, cfg.maxHz, cfg.topHz, cfg.minScoreDb, cfg.minNoteSec, cfg.hopSec, cfg.smoothSec}) mix(v);
+    for (double v : song) mix(v);
+    {
+        const std::lock_guard<std::mutex> hold(mu);
+        for (const auto& [k, notes] : known)
+            if (k == key) return notes;
+    }
+    auto notes = searchNotes(song, songFs, cfg);
+    const std::lock_guard<std::mutex> hold(mu);
+    known.emplace_front(key, notes);
+    if (known.size() > 4) known.pop_back();
+    return notes;
 }
 
 bool isWarbled(const LockedNote& n, const LockConfig& cfg) {

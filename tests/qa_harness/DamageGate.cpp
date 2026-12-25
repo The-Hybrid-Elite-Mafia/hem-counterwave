@@ -14,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 
 namespace qa::cw {
@@ -39,7 +40,6 @@ cwc::Settings factoryFor(const std::string& slot, const std::vector<::cw::surgeo
     for (const char* k : cwc::kSlots)
         if (slot != k) st.skip.insert(k);
     // these slots only run once switched on in the rack; switching one on changes nothing else
-    if (slot == "dereverb") st.allowReverbReduction = true;
     if (slot == "transient") st.allowTransientRepair = true;
     if (slot == "air") st.allowGenerative = true;
     st.boxes = boxes;
@@ -185,6 +185,19 @@ void gate7Damage(Report& r, const std::filesystem::path& outDir, const std::vect
     std::vector<DamageSpec> specs;
     for (auto& s : damageSpecs(48000.0, seed))
         if (only.empty() || std::any_of(only.begin(), only.end(), [&](const std::string& o) { return s.slot == o || s.module.rfind(o, 0) == 0; })) specs.push_back(std::move(s));
+    // Switched off by the owner (2026-12-25), not fixed: one row each, nothing run, nothing counted.
+    {
+        std::set<std::string> named;
+        std::erase_if(specs, [&](const DamageSpec& s) {
+            const auto* off = cwc::offModule(s.slot);
+            const bool mixSibilance = s.module == "08 Sibilance Zero" && s.material == "full mix";
+            if (!off && !mixSibilance) return false;
+            const std::string subj = off ? s.module : s.module + ", " + s.material;
+            if (named.insert(subj).second)
+                r.add(offRow(G, subj, "OFF in this version: not run and not counted", off ? off->why : "Dropped from this version, not fixed. SIBILANCE ZERO works on a vocal stem"));
+            return true;
+        });
+    }
     std::vector<Row> rows(specs.size());
     std::map<std::string, double> cleanDone; // module + material -> change on the undamaged original
     std::mutex mx;

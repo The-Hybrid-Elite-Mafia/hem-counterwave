@@ -65,6 +65,30 @@ TfCache buildCache(const AudioBuffer& in) {
     return c;
 }
 
+} // namespace
+
+double lowEndDb(const Field& mag, double fs, std::size_t n) {
+    auto bin = [&](double hz) { return std::min(mag.bins, static_cast<std::size_t>(std::ceil(hz * static_cast<double>(n) / fs))); };
+    double low = 0.0, voice = 0.0;
+    std::vector<double> level(mag.frames);
+    for (std::size_t k = bin(30.0); k < bin(80.0) && mag.frames > 0; ++k) {
+        // What is always there (mains hum) is no bass line and no kick: each bin counts above the level it hardly ever goes under.
+        for (std::size_t f = 0; f < mag.frames; ++f) level[f] = mag.at(f, k);
+        const auto tenth = level.begin() + static_cast<std::ptrdiff_t>(mag.frames / 10);
+        std::nth_element(level.begin(), tenth, level.end());
+        const double always = *tenth * *tenth;
+        for (std::size_t f = 0; f < mag.frames; ++f) low += std::max(0.0, mag.at(f, k) * mag.at(f, k) - always);
+    }
+    for (std::size_t f = 0; f < mag.frames; ++f)
+        for (std::size_t k = bin(200.0); k < bin(4000.0); ++k) voice += mag.at(f, k) * mag.at(f, k);
+    if (low <= 0.0) return -200.0;
+    return voice > 0.0 ? 10.0 * std::log10(low / voice) : 200.0;
+}
+
+bool isFullMix(const Field& mag, double fs, std::size_t n) { return lowEndDb(mag, fs, n) > kFullMixLowEndDb; }
+
+namespace {
+
 // Stages 2-4 at per-stage strengths (str[0..2] = stages 2, 3, 4). Returns the combined gain and per-stage gains.
 double hazeFloorCutDb(const ChainSettings& s, double stageStrength) {
     return s.hazeFloorMaxCutDb * std::clamp(stageStrength * s.hazeFloorRatio, 0.0, 1.0);
@@ -141,8 +165,9 @@ void ledgerAdd(residual::CorrectionLedger* L, ChainReport& r, int which, residua
     if (!ok) r.notes.push_back("CounterWave ledger: " + ok.error());
 }
 
-ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
+ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& asked, AudioBuffer& out, bool stemsLoaded,
                           residual::CorrectionLedger* ledger) {
+    ChainSettings s = asked;
     if (ledger && !(ledger->current().sameShape(input) && [&] {
             for (int c = 0; c < input.channels(); ++c)
                 if (ledger->current().channel(c) != input.channel(c)) return false;
@@ -191,10 +216,16 @@ ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& s, Audi
     if (!tfBypassed) {
         keptCache.emplace(buildCache(in));
         const TfCache& cache = *keptCache;
+        if (s.enableStage[3] && s.sibilanceLineDb > 0.0 && !s.hatSibilance && !stemsLoaded && isFullMix(cache.mag, fs, cache.n)) {
+            s.enableStage[3] = false;
+            r.sibilanceLeftMixAlone = true;
+            r.notes.push_back("Stage 3: S sounds were not touched. Bass and kick are in this file, so it counts as a full mix, and SIBILANCE ZERO works on a vocal stem only. A vocal stem with that much bleed in it: open the stem folder in Stem View.");
+            tfBypassed = !(s.enableStage[2] || s.enableStage[4]); // nothing left to do here: the audio is not even transformed
+        }
         // Stage 2: a haze floor in the gaps of the song, found once on the input
         if (s.hazeFloor && s.enableStage[2] && str[0] > 0.0) hazeFloor = findHazeFloor(cache.mag, fs, cache.n);
         const DifferenceProbe probe(in);
-        for (int step = 0;; ++step) {
+        for (int step = 0; !tfBypassed; ++step) {
             Field each[3];
             const Field g = tfGains(cache, fs, s, str, st, each, &sibilantEvents, hazeFloor.found ? &hazeFloor : nullptr);
             tfOut = applyGains(cache, in, g);

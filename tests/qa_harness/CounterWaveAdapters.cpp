@@ -346,11 +346,13 @@ ArtifactCase bandLimitCase(double fs, std::uint64_t seed) {
     c.defectUnit = "dB shortfall of the 12.5-20 kHz band";
     return c;
 }
+// On the vocal stem since 2026-12-25: SIBILANCE ZERO on a full mix was dropped by the owner, so the same bursts, at the same
+// level against their own track, sit on the lead vocal alone. The marks are the same.
 ArtifactCase sibilanceCase(double fs, std::uint64_t seed) {
     ArtifactCase c;
-    c.name = "harsh 5-10 kHz sibilant bursts on the lead vocal (+6 dB re the music)";
+    c.name = "harsh 5-10 kHz sibilant bursts on the lead vocal stem (+6 dB re the stem)";
     const auto bed = gen::musicBed(fs, 8.0, seed);
-    c.clean = bed.mix;
+    c.clean = bed.stems[2];
     c.dirty = c.clean;
     gen::addSibilance(c.dirty, 5000.0, 10000.0, 6.0, 1.0, 90.0, seed + 108);
     c.defectDb = bandError(c.clean, 4000.0, 12000.0);

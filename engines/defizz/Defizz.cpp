@@ -1,4 +1,5 @@
 #include "engines/defizz/Defizz.h"
+#include "engines/defizz/SteadyHarmonics.h"
 
 #include "core/numerics/StreamingStft.h"
 
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <numbers>
 #include <tuple>
 
@@ -218,7 +220,8 @@ EngineCapabilities DefizzEngine::capabilities() const {
     c.id = "cw.defizz";
     c.name = "CounterWave Fizz";
     c.version = "0.1.0";
-    c.algorithm = "1/3-octave band-energy trajectories above 4 kHz; isolated single-frame spikes (above both neighbours, "
+    c.algorithm = "Held notes: the note's harmonics over 4 kHz are followed along its pitch line and set back to their own steady level "
+                  "(steady harmonics). Elsewhere: 1/3-octave band-energy trajectories above 4 kHz; isolated single-frame spikes (above both neighbours, "
                   "outside broadband attacks) are lowered toward the louder neighbour; chance level calibrated on white noise";
     c.modifiesAudio = true;
     c.realtimeCapable = false;
@@ -249,6 +252,42 @@ FizzConfig DefizzEngine::config() const {
     return c;
 }
 
+namespace {
+constexpr double kProvenShare = 0.67; // a steadied note must shake by a third less when it is measured again
+
+// One thread for every channel; channels do not depend on each other.
+template <class F> void inChannels(int channels, const F& f) {
+    std::vector<std::thread> crew;
+    for (int c = 1; c < channels; ++c) crew.emplace_back([&f, c] { f(c); });
+    if (channels > 0) f(0);
+    for (auto& t : crew) t.join();
+}
+
+// The held notes of the song (SteadyHarmonics.h). A stereo song whose sides are quieter than its middle: looked for once,
+// in the middle, and used for both channels. Otherwise every channel is looked at on its own.
+std::vector<std::vector<warble::LockedNote>> heldNotes(const AudioBuffer& in) {
+    const auto channels = static_cast<std::size_t>(in.channels());
+    std::vector<std::vector<warble::LockedNote>> out(channels);
+    if (channels == 2) {
+        std::vector<double> m(in.frames());
+        double em = 0.0, es = 0.0;
+        for (std::size_t i = 0; i < m.size(); ++i) {
+            const double l = in.channel(0)[i], r = in.channel(1)[i];
+            m[i] = 0.5 * (l + r);
+            em += m[i] * m[i];
+            es += 0.25 * (l - r) * (l - r);
+        }
+        if (em > es) {
+            out[0] = warble::findNotes(m, in.sampleRate(), {});
+            out[1] = out[0];
+            return out;
+        }
+    }
+    for (std::size_t c = 0; c < channels; ++c) out[c] = warble::findNotes(in.channel(static_cast<int>(c)), in.sampleRate(), {});
+    return out;
+}
+} // namespace
+
 DetectionResult DefizzEngine::detect(const AudioBuffer& inRaw) const {
     const FiniteInput finite(inRaw);
     const AudioBuffer& in = finite.get();
@@ -257,11 +296,37 @@ DetectionResult DefizzEngine::detect(const AudioBuffer& inRaw) const {
     const auto cfg = config();
     const double chance = chanceIndex(cfg, in.sampleRate());
     r.diagnostics["chance_index_pct"] = 100.0 * chance;
+    const auto held = heldNotes(in);
+    std::vector<std::vector<FizzNote>> read(held.size()); // every held note measured in every channel
+    inChannels(in.channels(), [&](int c) {
+        const auto k = static_cast<std::size_t>(c);
+        for (const auto& n : held[k]) read[k].push_back(measureNote(in.channel(c), in.sampleRate(), n, {}));
+    });
     for (int c = 0; c < in.channels(); ++c) {
         const auto a = analyzeFizz(in.channel(c), in.sampleRate(), cfg);
         const std::string ch = std::to_string(c);
         r.diagnostics["fizz_index_pct_ch" + ch] = 100.0 * a.index;
         r.diagnostics["spikes_ch" + ch] = static_cast<double>(a.spikes);
+        // Held notes whose top harmonics flicker: events that carry the note's pitch line.
+        std::size_t flickering = 0;
+        double worst = 0.0;
+        for (const auto& m : read[static_cast<std::size_t>(c)]) {
+            if (!hasFizz(m, {})) continue;
+            const auto& n = m.note;
+            DetectedEvent ev;
+            ev.channel = c;
+            ev.start = n.start;
+            ev.length = n.length;
+            ev.kind = "fizz";
+            ev.peakScore = m.topShakeDb;
+            ev.confidence = std::clamp(0.5 + m.topShakeDb / 4.0, 0.0, 1.0);
+            ev.pitchHz = n.f0;
+            worst = std::max(worst, m.topShakeDb);
+            ++flickering;
+            r.events.push_back(std::move(ev));
+        }
+        r.diagnostics["fizz_notes_ch" + ch] = static_cast<double>(flickering);
+        r.diagnostics["worst_note_flicker_db_ch" + ch] = worst;
         if (a.spikes == 0) continue;
         DetectedEvent ev;
         ev.channel = c;
@@ -285,20 +350,75 @@ std::expected<ProcessReport, std::string> DefizzEngine::process(const AudioBuffe
     const double w = params_.at("strength") / 100.0;
     if (bypassed_ || w == 0.0) { rep.notes.push_back("bypassed: output is bit-identical to input"); return rep; }
     const auto cfg = config();
-    for (int c = 0; c < in.channels(); ++c) {
-        bool ok = false;
-        for (const auto& e : approved.events) ok |= (e.channel == c && e.kind == "fizz");
-        if (!ok) continue;
-        DefizzStats st;
-        const auto y = defizzChannel(in.channel(c), in.sampleRate(), cfg, w, &st);
-        auto& o = out.channel(c);
+    const double fs = in.sampleRate();
+    struct Steadied {
+        std::vector<double> change;
+        std::vector<std::pair<std::size_t, std::size_t>> done; // where
+        std::size_t unproven = 0, skipped = 0;
+        bool spikes = false;
+    };
+    std::vector<Steadied> all(static_cast<std::size_t>(in.channels()));
+    // Held notes first: their top harmonics are set back to their own steady level. Every change is made from the input.
+    inChannels(in.channels(), [&](int c) {
         const auto& x = in.channel(c);
-        for (std::size_t i = 0; i < x.size(); ++i) { // samples the gains did not touch keep their exact original value
-            if (std::fabs(y[i] - x[i]) > 1e-12) { o[i] = y[i]; ++rep.samplesModified; }
+        auto& s = all[static_cast<std::size_t>(c)];
+        s.change.assign(x.size(), 0.0);
+        for (const auto& e : approved.events) {
+            if (e.channel != c || e.kind != "fizz") continue;
+            if (e.pitchHz.empty()) { s.spikes = true; continue; }
+            warble::LockedNote n;
+            n.start = e.start;
+            n.length = e.length;
+            n.f0 = e.pitchHz;
+            if (n.length == 0 || n.start + n.length > x.size()) { ++s.skipped; continue; }
+            const auto full = steadyChange(x, fs, n, {});
+            auto now = x; // proof: the note is measured again after the repair
+            for (std::size_t i = 0; i < full.size(); ++i) now[n.start + i] += full[i];
+            if (measureNote(now, fs, n, {}).topShakeDb > kProvenShare * measureNote(x, fs, n, {}).topShakeDb) {
+                ++s.unproven;
+                ++s.skipped;
+                continue;
+            }
+            const auto part = w < 1.0 ? steadyChange(x, fs, n, {}, w) : full;
+            for (std::size_t i = 0; i < part.size(); ++i) s.change[n.start + i] += part[i];
+            s.done.emplace_back(n.start, n.start + n.length);
         }
-        ++rep.eventsRepaired;
-        char buf[128];
-        std::snprintf(buf, sizeof buf, "channel %d: %zu band spikes lowered, mean cut %.1f dB", c, st.spikesLowered, st.meanCutDb);
+    });
+    std::size_t steadied = 0, unproven = 0;
+    for (int c = 0; c < in.channels(); ++c) {
+        const auto& x = in.channel(c);
+        auto& o = out.channel(c);
+        auto& [change, done, bad, skipped, spikes] = all[static_cast<std::size_t>(c)];
+        steadied += done.size();
+        unproven += bad;
+        rep.eventsRepaired += done.size();
+        rep.eventsSkipped += skipped;
+        if (spikes) {
+            // Everywhere else: single spikes are lowered. Faded out over 20 ms where a held note was steadied.
+            DefizzStats st;
+            const auto y = defizzChannel(x, fs, cfg, w, &st);
+            const double ramp = std::max(1.0, 0.02 * fs);
+            std::size_t at = 0;
+            for (std::size_t i = 0; i < x.size(); ++i) {
+                const double d = y[i] - x[i];
+                if (std::fabs(d) <= 1e-12) continue;
+                while (at < done.size() && i >= done[at].second) ++at;
+                double keep = 1.0;
+                if (at < done.size() && i >= done[at].first)
+                    keep = std::max(0.0, 1.0 - std::min(static_cast<double>(i + 1 - done[at].first), static_cast<double>(done[at].second - i)) / ramp);
+                change[i] += keep * d;
+            }
+            ++rep.eventsRepaired;
+            char buf[128];
+            std::snprintf(buf, sizeof buf, "channel %d: %zu band spikes lowered, mean cut %.1f dB", c, st.spikesLowered, st.meanCutDb);
+            rep.notes.emplace_back(buf);
+        }
+        for (std::size_t i = 0; i < x.size(); ++i) // samples nothing touched keep their exact original value
+            if (change[i] != 0.0) { o[i] = x[i] + change[i]; ++rep.samplesModified; }
+    }
+    if (steadied + unproven > 0) {
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "%zu held notes: flicker taken out of their top harmonics; %zu left alone (measured again, they were no better)", steadied, unproven);
         rep.notes.emplace_back(buf);
     }
     for (const auto& e : approved.events) rep.eventsSkipped += e.kind == "fizz" ? 0 : 1;
