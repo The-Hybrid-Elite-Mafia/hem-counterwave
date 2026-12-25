@@ -486,7 +486,7 @@ void RestorationView::drawRack(float w, float h) {
         const float ctrlX = p.x + rw * 0.56f;
         const float sW = 30 * s_;
         if (!built) {
-            dl->AddText(f_.small, f_.small->FontSize * 0.9f, ImVec2(ctrlX, ty + 1), hem::rgb(0x55, 0x5C, 0x68), r.kind == ModuleKind::Off ? "OFF IN THIS VERSION" : "NOT BUILT");
+            dl->AddText(f_.small, f_.small->FontSize * 0.9f, ImVec2(ctrlX, ty + 1), hem::rgb(0x55, 0x5C, 0x68), r.kind == ModuleKind::Off ? "OFF IN THIS VERSION" : r.number == 16 ? "PART OF 01" : "NOT BUILT"); // 16: runs inside IMPULSE ZERO
             ImGui::SetCursorScreenPos(ImVec2(nameX, p.y));
             ImGui::InvisibleButton("nb", ImVec2(p.x + rw - nameX, rowH));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.role);

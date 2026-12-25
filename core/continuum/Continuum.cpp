@@ -106,7 +106,13 @@ const SlotInfo* infoFor(const std::string& id) {
 
 std::unique_ptr<IEngine> makeEngine(const std::string& id) {
     if (id == "declip") return std::make_unique<declip::DeclipEngine>();
-    if (id == "declick") return std::make_unique<declick::DeclickEngine>();
+    if (id == "declick") {
+        // Rack 16, GAP RECOVERY: for every hole a click leaves, the ways of filling it compete on sound next to it whose original is
+        // there, the best one fills it, and where none does well enough the sound stays as it is (engines/declick/GapArbiter.h).
+        auto e = std::make_unique<declick::DeclickEngine>();
+        if (!e->setParameter("method", 2.0)) return nullptr;
+        return e;
+    }
     if (id == "decrackle") return std::make_unique<decrackle::DecrackleEngine>();
     if (id == "dethump") return std::make_unique<dethump::DethumpEngine>();
     if (id == "dropout") return std::make_unique<dropout::DropoutEngine>();
