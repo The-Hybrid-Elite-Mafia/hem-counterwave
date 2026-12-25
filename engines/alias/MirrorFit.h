@@ -5,10 +5,11 @@
 // Sound that was made at an old rate fo and brought up to today's rate fs without a proper filter carries copies of itself: a part at f' comes back at k*fo - f' and k*fo + f' (k = 1, 2, ...), folded
 // at fs/2. A copy is tied to its original cell by cell: same time, same strength ratio G(f), phase that runs with k*fo. Nothing in music does that.
 //
-// 1. Finder: for every sum S of two frequencies, cells mirrored about S/2 are multiplied (each cell first brought to about the same size, so loud notes do not decide alone) and added up over 3 kHz.
-//    The sum turns at S modulo the frame rate, so a 64-frame spectrum of it gives S to a fraction of a hertz. A true mirror is one sharp peak; chance likeness in tonal music is a plateau.
-// 2. Old rate: the usual sample rates whose mirrors lie on such peaks are compared by fitting (10 s): up to 5 of them, the exact rate checked by the way the phase of the copies runs. The winner must explain
-//    five times more than any unrelated peak: overtones of raw synth waves line up under many shifts by accident, a converter has one.
+// 1. Old rate: on the loudest 10 seconds the first copies of every usual sample rate are fitted, then the best few with three orders of copies. Rates that put their copies in the same places are told apart
+//    by which explains most, a low rate before a high one.
+// 2. Proof: overtones of raw synth waves line up under many shifts by accident, a converter has one. So the pair map (for every sum S of two frequencies, cells mirrored about S/2 are multiplied, each first
+//    brought to about the same size, and added up over 3 kHz) names the strongest other shifts in the song, and none of them may explain even a fifth as much as the old rate does. A copy must also belong
+//    to its own moment: a drone matches what it was 1.4 seconds ago just as well.
 // 3. Fit, on up to a minute from the loudest stretch: the part of the song below fo/2 is shifted by k*fo in the wave itself and each shifted copy gets a complex gain G_k(f).
 //    a) A usual bad converter (nearest sample, straight line, cubic, 4-point polynomial, short sinc) has a known G_k(f); only its start phase is fitted. Then the copies under the music are known too.
 //    b) What is left, or everything if no known one fits, gets free gains, smooth over frequency, least squares, in rounds of three orders. The minute is split in two halves (alternating seconds);

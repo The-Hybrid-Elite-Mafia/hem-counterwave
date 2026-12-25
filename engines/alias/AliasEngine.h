@@ -2,7 +2,7 @@
 #pragma once
 // cw.alias: ALIAS GUARD (rack module 18). Removes the mirrored and shifted copies a bad sample-rate change leaves in a song (metallic, gritty top end that does not follow the key).
 //
-// How the copies are found, fitted and subtracted: MirrorFit.h. What it needs to act: a sharp mirror line in the pair map at one of the usual sample rates, copies whose size and phase, fitted on one half
+// How the copies are found, fitted and subtracted: MirrorFit.h. What it needs to act: one of the usual sample rates whose copies have a size and phase that, fitted on one half
 // of the loudest minute, predict the other half, five times more of them than any unrelated rate explains, and at least -80 dB of them. Music, single tones, chip sounds and properly converted songs do not have that and come back bit-identical.
 //
 // What it cannot do: bring back sound that was folded down on top of itself when a song was made at a LOWER rate without a filter (the original is gone, there is nothing to compare with), or take the

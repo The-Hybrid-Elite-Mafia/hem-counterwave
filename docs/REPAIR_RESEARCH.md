@@ -28,8 +28,8 @@ Read this first.
 "Passes" = every check of that repair in the damage test set (gate 7) passes on GitHub's Windows run with the marks
 unchanged. Nothing on this branch has been judged by ear, and no real AI song or real codec file has been run through it.
 
-Last Windows run read in full: commit 31f6f6b (clicks in one channel, run 51715812587): unit, Python and app tests all pass, **47 failed checks**
-(gate 1: 1, gate 2: 2, gate 5: 6, gate 7: 36, gate 8: 2) and 7 "not built" rows; the thread checker passes. (Warble commit e569603: 54. Shimmer commit 722b3df: 49.) When this branch started it was 127 failed checks (gate 7:
+Last Windows run read in full: commit 9555709 (Spectral Surgeon, run 51729126229): unit, Python and app tests all pass, **47 failed checks**
+(gate 1: 1, gate 2: 2, gate 5: 6, gate 7: 36, gate 8: 2) and 6 "not built" rows; the thread checker passes. (Clicks in one channel, commit 31f6f6b: 47 and 7 rows. Warble commit e569603: 54. Shimmer commit 722b3df: 49.) When this branch started it was 127 failed checks (gate 7:
 105) and the same 7 rows.
 
 ### Done: in the app, tested, pushed
@@ -51,7 +51,7 @@ Last Windows run read in full: commit 31f6f6b (clicks in one channel, run 517158
 | 13 | Harmonic Integrity, warble (6), and its part of the safety checks (20) | passes, 20 of 20 (6.4 to 6.9 dB) |
 | 14 | Atmos Air Clean, the shimmer half (4), and its part of the safety checks (20) | passes, 10 of 10 (3.9 / 5.1 / 6.5 dB) |
 | 15 | Impulse Zero on the Windows song (11) | passes, 10 of 10 (8.97 / 28.49 / 34.49 dB) |
-| 16 | Spectral Surgeon (21) | **new; Linux: passes, 40 of 40. Windows still to be read** |
+| 16 | Spectral Surgeon (21) | **new; passes on Windows and Linux, 40 of 40** |
 | 17 | Alias Guard (22) | **new; Linux: passes, 30 of 30. Windows still to be read** |
 
 ### Half done
