@@ -7,11 +7,13 @@
 // were written (printed by INFO); they are floors against regression, not targets.
 #include "core/lab/DegradationLab.h"
 #include "core/lab/SpectralDefects.h"
+#include "core/numerics/Stft.h"
 #include "engines/clean/AutoChain.h"
 #include "tests/TestHarness.h"
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <functional>
 #include <string>
 #include <utility>
@@ -200,8 +202,6 @@ TEST(sibilance_line_off_is_the_old_rule) {
 }
 
 // ---- the same rule in a full mix with hats (HatSibilance.h) ----
-// Dropped from this version by the owner, not fixed: nothing in the app sets hatSibilance. The tests below set it and keep the
-// parked code honest; sibilance_line_leaves_a_full_mix_alone checks what ships.
 
 namespace {
 struct MixSong {
@@ -249,59 +249,17 @@ MixSong mixSong(unsigned seed, double boostDb, double fs = kFs) {
     return m;
 }
 
-AudioBuffer runHats(const AudioBuffer& in, clean::Preset p, clean::ChainReport* rep = nullptr) {
-    auto s = stage3(p);
-    s.hatSibilance = true;
-    AudioBuffer out;
-    auto r = clean::runAutoChain(in, s, out);
-    CHECK(r.has_value());
-    if (rep && r) *rep = *r;
-    return out;
-}
-
 double closer(const MixSong& s, const AudioBuffer& out) {
     return db(lab::bandEnergy(diff(s.loud, s.natural), 4000.0, 13000.0) / lab::bandEnergy(diff(out, s.natural), 4000.0, 13000.0));
 }
 } // namespace
-
-TEST(sibilance_line_leaves_a_full_mix_alone) {
-    // What ships: the same loud S sounds are turned down in the vocal stem, and left alone, bit for bit, once bass and kick are in the file.
-    // Mains hum under the stem does not make it a mix.
-    for (double fs : {44100.0, 48000.0, 96000.0})
-        for (auto p : {clean::Preset::GentleClean, clean::Preset::DeepClean}) {
-            const auto voice = lab::makeCleanStereo(lab::Material::HarmonicVoice, fs, 12.0, 5);
-            std::vector<std::pair<std::size_t, std::size_t>> where;
-            const auto ess = lab::makeSibilance(voice, kNaturalDb, 26, &where);
-            AudioBuffer stem = voice;
-            lab::addInto(stem, ess, std::pow(10.0, 14.0 / 20.0));
-            const double body = std::sqrt(lab::bandEnergy(voice, 200.0, 4000.0) / static_cast<double>(2 * voice.frames()));
-            AudioBuffer hummy = stem, mix = stem;
-            for (int c = 0; c < 2; ++c)
-                for (std::size_t i = 0; i < stem.frames(); ++i) {
-                    const double t = static_cast<double>(i) / fs, beat = std::fmod(t, 0.5);
-                    hummy.channel(c)[i] += 0.5 * body * std::sin(2.0 * 3.14159265358979 * 50.0 * t);
-                    mix.channel(c)[i] += 4.0 * body * std::exp(-beat / 0.12) * std::sin(2.0 * 3.14159265358979 * 55.0 * beat); // a kick every half second
-                }
-            clean::ChainReport a, b, h;
-            const auto onStem = run(stem, p, &a), onMix = run(mix, p, &b);
-            (void)run(hummy, p, &h);
-            INFO("%.0f Hz: stem: %zu S turned down; with hum: %zu; with a kick in it: %zu, left alone %d", fs, a.sibilants.size(), h.sibilants.size(), b.sibilants.size(), b.sibilanceLeftMixAlone ? 1 : 0);
-            CHECK(!a.sibilanceLeftMixAlone && !a.sibilants.empty());
-            CHECK(!h.sibilanceLeftMixAlone && !h.sibilants.empty());
-            CHECK(b.sibilanceLeftMixAlone && b.sibilants.empty());
-            bool same = true;
-            for (int c = 0; c < 2; ++c) same = same && onMix.channel(c) == mix.channel(c);
-            CHECK(same);
-            CHECK(std::any_of(b.notes.begin(), b.notes.end(), [](const std::string& n) { return n.find("full mix") != std::string::npos; }));
-        }
-}
 
 TEST(sibilance_line_finds_a_loud_s_beside_the_hats_of_a_mix) {
     for (double fs : {44100.0, 48000.0, 96000.0})
         for (double boost : {10.0, 14.0}) {
             const auto s = mixSong(5, boost, fs);
             clean::ChainReport rep;
-            const auto out = runHats(s.loud, clean::Preset::GentleClean, &rep);
+            const auto out = run(s.loud, clean::Preset::GentleClean, &rep);
             INFO("mix with hats, %.0f Hz, S +%.0f dB: %zu of %zu S turned down, error 4-13 kHz down %.1f dB", fs, boost, rep.sibilants.size(), s.sounds, closer(s, out));
             CHECK(rep.sibilants.size() * 10 >= s.sounds * 7);
             CHECK(rep.sibilants.size() <= s.sounds);
@@ -313,7 +271,7 @@ TEST(sibilance_line_leaves_a_clean_mix_with_hats_alone) {
     for (unsigned seed : {5u, 6u, 7u}) {
         const auto s = mixSong(seed, 0.0);
         clean::ChainReport rep;
-        const auto out = runHats(s.natural, clean::Preset::DeepClean, &rep);
+        const auto out = run(s.natural, clean::Preset::DeepClean, &rep);
         INFO("clean mix with hats and natural S, seed %u: %zu turned down, change %.1f dB re song", seed, rep.sibilants.size(), changeDb(out, s.natural));
         CHECK(rep.sibilants.empty());
         CHECK(changeDb(out, s.natural) < -200.0);
@@ -324,7 +282,7 @@ TEST(sibilance_line_keeps_the_hats_level_beside_a_loud_s) {
     // What the repair takes out is the S: where there is no S, the hats come back bit for bit but for rounding, and the
     // top end (13-16 kHz), where the hats are and an S is not, keeps its level over the whole song.
     const auto s = mixSong(5, 14.0);
-    const auto out = runHats(s.loud, clean::Preset::DeepClean);
+    const auto out = run(s.loud, clean::Preset::DeepClean);
     const double top = db(lab::bandEnergy(out, 13500.0, 16000.0) / lab::bandEnergy(s.loud, 13500.0, 16000.0));
     INFO("13.5-16 kHz changes by %.3f dB", top);
     CHECK(std::fabs(top) < 0.05);
@@ -362,7 +320,7 @@ TEST(sibilance_line_finds_an_s_that_stands_alone) {
     for (unsigned seed : {5u, 6u, 7u}) {
         std::vector<std::pair<std::size_t, std::size_t>> where;
         const auto s = brokenVoice(seed, 14.0, [](std::size_t k) { return k % 4 == 1; }, where);
-        const auto out = runHats(s.loud, clean::Preset::GentleClean);
+        const auto out = run(s.loud, clean::Preset::GentleClean);
         for (std::size_t k = 1; k < where.size(); k += 4) {
             double before = 0.0, after = 0.0;
             for (int c = 0; c < 2; ++c)
@@ -385,7 +343,7 @@ TEST(sibilance_line_leaves_noise_shots_away_from_the_voice) {
     for (unsigned seed : {5u, 6u, 7u}) {
         std::vector<std::pair<std::size_t, std::size_t>> where;
         const auto s = brokenVoice(seed, 14.0, [](std::size_t k) { return k % 4 != 1; }, where);
-        const auto out = runHats(s.loud, clean::Preset::DeepClean);
+        const auto out = run(s.loud, clean::Preset::DeepClean);
         for (std::size_t k = 0; k < where.size(); ++k) {
             if (k % 4 == 1) continue;
             double before = 0.0, after = 0.0;
@@ -401,4 +359,55 @@ TEST(sibilance_line_leaves_noise_shots_away_from_the_voice) {
     INFO("%zu noise shots with no voice at them, %zu turned down", alone, changed);
     CHECK(alone >= 12);
     CHECK(changed * 10 <= alone);
+}
+
+namespace {
+// Noise from 4 to 11 kHz in the middle, where the singer is: attack (straight up), hold, decay (time to 1/e), in ms.
+struct Noise { const char* name; double attack, hold, decay, every; };
+AudioBuffer strokes(const Noise& k, std::size_t frames, double level, unsigned seed) {
+    std::uint64_t s = seed * 2654435761u + 777u;
+    const std::size_t n = std::size_t{1} << 20;
+    std::vector<std::complex<double>> v(n);
+    for (auto& q : v) {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        q = static_cast<double>(s >> 40) / 8388608.0 - 1.0;
+    }
+    const stft::FftPlan plan(n);
+    plan.forward(v);
+    for (std::size_t i = 0; i < n; ++i) {
+        const double hz = static_cast<double>(std::min(i, n - i)) * kFs / static_cast<double>(n);
+        if (hz < 4000.0 || hz > 11000.0) v[i] = 0.0;
+    }
+    plan.inverse(v);
+    double power = 0.0;
+    for (const auto& q : v) power += q.real() * q.real() / static_cast<double>(n);
+    AudioBuffer x(2, frames, kFs);
+    for (double t = 0.45; t + 1.0 < static_cast<double>(frames) / kFs; t += k.every) {
+        const auto at = static_cast<std::size_t>(t * kFs), len = static_cast<std::size_t>((k.attack + k.hold + 6.0 * k.decay) * kFs / 1000.0);
+        for (std::size_t i = 0; i < len && at + i < std::min(frames, n); ++i) {
+            const double ms = 1000.0 * static_cast<double>(i) / kFs;
+            const double env = ms < k.attack ? ms / k.attack : ms < k.attack + k.hold ? 1.0 : std::exp(-(ms - k.attack - k.hold) / k.decay);
+            for (int c = 0; c < 2; ++c) x.channel(c)[at + i] = level / std::sqrt(power) * env * v[at + i].real();
+        }
+    }
+    return x;
+}
+} // namespace
+
+// Where the hats stand to one side, the singer's own part is taken out of the mix by its place (AutoChain.cpp, from the
+// owner's zip). A shaker, a riser or a crash in the middle has the same place, so only its shape can tell it from an S.
+TEST(sibilance_line_leaves_noise_in_the_singers_place_alone) {
+    const Noise kinds[] = {{"shaker", 25.0, 10.0, 25.0, 0.91}, {"riser", 330.0, 0.0, 5.0, 0.91}, {"crash", 2.0, 20.0, 600.0, 1.82}};
+    for (const Noise& k : kinds)
+        for (unsigned seed : {5u, 6u}) {
+            auto song = lab::makeCleanStereo(lab::Material::HarmonicVoice, kFs, 12.0, seed);
+            const double body = std::sqrt(lab::bandEnergy(song, 20.0, 20000.0) / static_cast<double>(2 * song.frames()));
+            lab::addInto(song, hats(song.frames(), kFs, 2.0 * body, seed));
+            lab::addInto(song, strokes(k, song.frames(), body, seed));
+            clean::ChainReport rep;
+            const auto out = run(song, clean::Preset::DeepClean, &rep);
+            INFO("%s, seed %u: %zu taken for an S, change %.1f dB re song", k.name, seed, rep.sibilants.size(), changeDb(out, song));
+            CHECK(rep.sibilants.empty());
+            CHECK(changeDb(out, song) < -120.0);
+        }
 }

@@ -8,7 +8,6 @@
 #include "core/diagnostics/Diagnostics.h"
 #include "core/preservation/MusicalDna.h"
 #include "engines/air/Air.h"
-#include "engines/clean/AutoChain.h"
 #include "engines/alias/AliasEngine.h"
 #include "engines/dropout/DropoutEngine.h"
 #include "engines/comb/CombGuard.h"
@@ -316,25 +315,6 @@ void gate1Wiring(Report& r, const std::filesystem::path& root) {
         const double change = run.ran ? nullResidualDb(c.dirty, toSignal(run.restored)) : -400.0;
         check(r, G, slot, "rack module drives a live Continuum stage on its defect (" + c.name + ")", run.proposed && run.ran && change > -200.0, change, NAN,
               "dB change re song", run.ran ? run.status : run.error);
-    }
-    // ---- SIBILANCE ZERO on a full mix was dropped by the owner: loud S sounds in a full mix must come out untouched by it
-    {
-        for (const auto& s : damageSpecs(48000.0, kDamageSeed)) {
-            if (s.module != "08 Sibilance Zero" || s.level != "heavy") continue;
-            const auto d = s.make();
-            auto cs = ::cw::clean::presetSettings(::cw::clean::Preset::DeepClean);
-            for (bool& e : cs.enableStage) e = false;
-            cs.enableStage[3] = true;
-            AudioBuffer y;
-            const auto rep = ::cw::clean::runCleanupStages(toBuffer(d.c.dirty), cs, y, false);
-            const bool mix = s.material == "full mix";
-            const double change = diffEnergy(d.c.dirty, toSignal(y)) > 0.0 ? nullResidualDb(d.c.dirty, toSignal(y)) : -400.0;
-            if (mix)
-                check(r, G, "08 SIBILANCE ZERO", "OFF on a full mix: loud S sounds in it are left alone, bit for bit, and it says so", rep.sibilanceLeftMixAlone && change <= -399.0, change, NAN, "dB re song");
-            else
-                check(r, G, "08 SIBILANCE ZERO", "still on for a vocal stem: the same S sounds are turned down there", !rep.sibilanceLeftMixAlone && !rep.sibilants.empty() && change > -60.0, change, NAN, "dB re song");
-        }
-        r.add(offRow(G, "08 SIBILANCE ZERO", "OFF on a full mix: those checks are not run and not counted", "Dropped from this version, not fixed. It works on a vocal stem"));
     }
     // ---- source wiring of the COMPETITION LAB tab and the badge colour
     {

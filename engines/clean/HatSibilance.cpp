@@ -47,6 +47,8 @@ CloseLook closeLook(const AudioBuffer& in, std::size_t n) {
     auto bin = [&](double x) { return std::min(m / 2, static_cast<std::size_t>(std::lround(x / hz))); };
     const std::size_t s0 = bin(4500.0), s1 = bin(12000.0), t0 = bin(13000.0), t1 = bin(16000.0), T = N / c.hop + 1;
     std::vector<double> w(m), band(T, 0.0), top(T, 0.0), sum(m / 2 + 1);
+    const bool stereo = in.channels() == 2;
+    std::vector<double> mm(stereo ? T : 0, 0.0), ss(stereo ? T : 0, 0.0), ms(stereo ? T : 0, 0.0);
     for (std::size_t i = 0; i < m; ++i) w[i] = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(m));
     const stft::FftPlan plan(m);
     std::vector<std::complex<double>> x(m);
@@ -67,20 +69,77 @@ CloseLook closeLook(const AudioBuffer& in, std::size_t n) {
             for (std::size_t k = s0; k < t1; ++k) {
                 const auto p = x[k], q = std::conj(x[m - k]);
                 sum[k] += (std::abs(p + q) + (two ? std::abs(p - q) : 0.0)) * 0.5 / static_cast<double>(in.channels());
+                if (stereo && k < s1) {
+                    const auto l = 0.5 * (p + q), r = std::complex<double>(0.0, -0.5) * (p - q);
+                    const auto mid = 0.5 * (l + r), side = 0.5 * (l - r);
+                    mm[i] += std::norm(mid);
+                    ss[i] += std::norm(side);
+                    ms[i] += (side * std::conj(mid)).real();
+                }
             }
         }
         for (std::size_t k = s0; k < s1; ++k) band[i] += sum[k] * sum[k];
         for (std::size_t k = t0; k < t1; ++k) top[i] += sum[k] * sum[k];
     }
     // over three windows
-    c.band.resize(T);
-    c.top.resize(T);
-    for (std::size_t i = 0; i < T; ++i) {
-        const std::size_t a = i ? i - 1 : 0, b = std::min(T - 1, i + 1);
-        c.band[i] = (band[a] + band[i] + band[b]) / 3.0;
-        c.top[i] = (top[a] + top[i] + top[b]) / 3.0;
-    }
+    auto smooth = [&](const std::vector<double>& raw) {
+        std::vector<double> y(raw.size());
+        for (std::size_t i = 0; i < raw.size(); ++i) y[i] = (raw[i ? i - 1 : 0] + raw[i] + raw[std::min(raw.size() - 1, i + 1)]) / 3.0;
+        return y;
+    };
+    c.band = smooth(band);
+    c.top = smooth(top);
+    c.middle = smooth(mm);
+    c.side = smooth(ss);
+    c.common = smooth(ms);
     return c;
+}
+
+std::vector<double> apartFrom(const CloseLook& c, double voice, double other) {
+    std::vector<double> p(c.middle.size());
+    const double d = (voice - other) * (voice - other);
+    for (std::size_t i = 0; i < p.size(); ++i) p[i] = std::max(0.0, c.side[i] - 2.0 * other * c.common[i] + other * other * c.middle[i]) / d;
+    return p;
+}
+
+bool shapedLikeAnS(const std::vector<double>& p, double tick, double from, double till) {
+    const std::size_t T = p.size();
+    auto at = [&](double s) { return std::min(T, static_cast<std::size_t>(std::lround(std::max(0.0, s) / tick))); };
+    const std::size_t first = at(from), end = std::min(T, std::max(at(till), first + 1)), longest = at(0.4), around = at(2.0);
+    if (first >= end) return false;
+    // its level: the middle of what is within 6 dB of its peak
+    std::size_t top = first;
+    for (std::size_t i = first; i < end; ++i)
+        if (p[i] > p[top]) top = i;
+    std::vector<double> loud;
+    for (std::size_t i = first; i < end; ++i)
+        if (p[i] > 0.25 * p[top]) loud.push_back(p[i]);
+    if (loud.empty() || !(p[top] > 0.0)) return false;
+    std::nth_element(loud.begin(), loud.begin() + static_cast<std::ptrdiff_t>(loud.size() / 2), loud.end());
+    const double level = loud[loud.size() / 2];
+    std::size_t lo = top, hi = top + 1;
+    while (lo > 0 && hi - lo <= longest && p[lo - 1] > 0.05 * level) --lo;
+    while (hi < T && hi - lo <= longest && p[hi] > 0.05 * level) ++hi;
+    if (hi - lo > longest) return false;
+    std::size_t a = lo, b = hi;
+    while (a < b && !(p[a] > 0.25 * level)) ++a;
+    while (b > a && !(p[b - 1] > 0.25 * level)) --b;
+    if (static_cast<double>(b - a) * tick < 0.055) return false;
+    const std::size_t half = (a + b) / 2;
+    double h1 = 0.0, h2 = 0.0;
+    for (std::size_t i = a; i < b; ++i) (i < half ? h1 : h2) += p[i];
+    if (std::fabs(dB(h1 / static_cast<double>(half - a)) - dB(h2 / static_cast<double>(b - half))) > 1.6) return false;
+    // how many like it in the two seconds before and after
+    const std::size_t s0 = lo > around ? lo - around : 0, s1 = std::min(T, lo + around);
+    std::size_t alike = 0;
+    for (std::size_t i = s0; i < s1;) {
+        if (!(p[i] > 0.25 * level)) { ++i; continue; }
+        const std::size_t start = i;
+        double peak = 0.0;
+        for (; i < s1 && p[i] > 0.25 * level; ++i) peak = std::max(peak, p[i]);
+        alike += i - start >= at(0.015) && peak < 8.0 * level;
+    }
+    return static_cast<double>(alike) < 11.0 * static_cast<double>(s1 - s0) / static_cast<double>(2 * around);
 }
 
 HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& close, double fs, std::size_t n, double share, double maxCutDb, double lineDb) {
@@ -242,7 +301,7 @@ HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& clo
         bool voice;                    // somebody sings within a quarter of a second of it
         std::array<double, 8> shape{}; // dB: what is left of it after the hats in eight equal slices of 4.5-12 kHz, about their mean
     };
-    std::vector<Found> sounds;
+    std::vector<Found> sounds, strokes; // strokes: heard in the open, and struck or swept, not held
     for (const Burst& burst : bursts) {
         const double level = burst.peak;
         auto open = [&](std::size_t i) { return hats[i] < 0.25 * left[i]; };
@@ -289,8 +348,8 @@ HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& clo
         const bool cutShort = (from > 0 && hidden(from - 1)) || hidden(to);
         const double held = static_cast<double>(to - from) * tick;
         CW_HS_TRACE("  held %.3f falls %.1f hidden %d", held, falls, static_cast<int>(cutShort));
-        if (held < (cutShort ? 0.03 : 0.045)) continue;
-        if (falls > 1.6 || (falls < -1.6 && (held > 0.2 || !cutShort))) continue;
+        const bool struck = held < (cutShort ? 0.03 : 0.045) || falls > 1.6 || (falls < -1.6 && (held > 0.2 || !cutShort));
+        if (struck && cutShort) continue;
 
         // The rest is asked of the long windows (frames of the gain field).
         auto frame = [&](double seconds) { return std::min(F, static_cast<std::size_t>(std::max(0.0, seconds / hopSec))); };
@@ -329,7 +388,7 @@ HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& clo
             middle += one.shape[q] / static_cast<double>(one.shape.size());
         }
         for (double& v : one.shape) v -= middle;
-        sounds.push_back(one);
+        (struck ? strokes : sounds).push_back(one);
     }
     // An S can stand alone: after a stopped note, before an entry, under a break in the voice. It counts when the song
     // has the same sound at a voice again and again: three times at least, and twice as often as away from one (a
@@ -341,6 +400,12 @@ HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& clo
     };
     std::vector<double> power(F, 1.0); // per frame: what an S here is multiplied by, in power
     for (const Found& one : sounds) {
+        // One stroke of a shaker can look held by chance. The company it keeps gives it away: most of its kind do not hold.
+        std::size_t held = 0, hit = 0;
+        for (const Found& other : sounds) held += same(one, other);
+        for (const Found& other : strokes) hit += same(one, other);
+        CW_HS_TRACE("kind at frame %zu: %zu held, %zu struck", one.f0, held, hit);
+        if (hit > held) continue;
         if (!one.voice) {
             std::size_t with = 0, without = 0;
             for (const Found& other : sounds)

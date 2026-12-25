@@ -453,6 +453,8 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
     if (events) events->clear();
     const bool lineRule = lineDb > 0.0;
     Field g(mag.frames, mag.bins, 1.0);
+    if (st) *st={};
+    if (!mag.frames || !mag.bins || n<4 || !(fs>0)) return g;
     const std::size_t a = hzToBin(4000.0, fs, n, mag.bins), b = hzToBin(13000.0, fs, n, mag.bins);
     const std::size_t v0 = hzToBin(150.0, fs, n, mag.bins), v1 = hzToBin(1000.0, fs, n, mag.bins);
     if (b <= a + 4) return g;
@@ -623,6 +625,11 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
         prev = std::max(target, prev * 0.8);
         sm[f] = prev;
     }
+    // In line mode, smoothing must not write a cut into the protected span.
+    if (lineRule) {
+        for (std::size_t f=0; f<mag.frames; ++f) if (onsets[f])
+            for (auto i=f>=2?f-2:0; i<std::min(mag.frames,f+5); ++i) sm[i]=0.0;
+    }
     // Shaped cut: each bin's usual level = mean dB over +-64 frames (prefix sums per bin, O(frames x bins)).
     std::vector<double> usual;
     if (shaped) {
@@ -652,6 +659,22 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
         }
     }
     if (!lineRule) limitSibilanceToBudget(g, mag, fs, n, a, b, thresholdDb, songLimitDb, phraseLimitDb, std::max(0.0, burstCreditDb));
+    if (lineRule && events) {
+        std::vector<SibilantEvent> kept;
+        for (const auto& event:*events) {
+            auto first=event.endFrame, end=event.firstFrame;
+            double peakCut=0.0;
+            for (auto t=event.firstFrame; t<event.endFrame; ++t) {
+                if (!(cut[t]>0.0)) continue;
+                for (auto k=a; k<b; ++k) if (g.at(t,k)<1.0) {
+                    first=std::min(first,t); end=std::max(end,t+1);
+                    peakCut=std::max(peakCut,-linToDb(g.at(t,k)));
+                }
+            }
+            if (first<end) kept.push_back({first,end,event.overLineDb,peakCut});
+        }
+        *events=std::move(kept);
+    }
     fillStats(g, a, b, st);
     if (st) st->undecidedSibilants = undecided;
     return g;

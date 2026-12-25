@@ -42,8 +42,20 @@ struct CloseLook {
     std::size_t hop = 0;           // samples; entry i is centred on sample i * hop
     double scale = 1.0;            // times this = the power the same noise has in the chain's own frames
     std::vector<double> band, top; // empty: the file has no 13-16 kHz range
+    // Two channels: 4.5-12 kHz power of the middle (L+R)/2 and of the side (L-R)/2, and what the two have in common. They give the
+    // power of any one place left to right, whichever it turns out to be (apartFrom).
+    std::vector<double> middle, side, common;
 };
 CloseLook closeLook(const AudioBuffer& in, std::size_t fftSize);
+
+// 4.5-12 kHz power of the sound at place `voice` when the one at place `other` is taken out (place = side over middle, as in
+// AutoChain.cpp). Empty for anything but two channels.
+std::vector<double> apartFrom(const CloseLook& close, double voice, double other);
+
+// Does the sound in `power` (one value a tick) between two moments have the shape of an S? It starts and ends within 0.4 s, holds
+// for 55 ms or more (a shaker's stroke: 40 to 53), is as loud in its first half as in its second (a struck sound dies away, a riser grows), and there are fewer
+// than eleven like it in four seconds. Near enough the tests the search below uses where the hats leave a sound open.
+bool shapedLikeAnS(const std::vector<double>& power, double tickSec, double fromSec, double tillSec);
 
 // strengthShare = share of the excess that goes (0..1).
 HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& close, double sampleRate, std::size_t fftSize, double strengthShare, double maxCutDb,

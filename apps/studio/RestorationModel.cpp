@@ -28,7 +28,7 @@ constexpr std::array<RackModule, kRackSize> kRackTable = {{
     {5, "ATMOS AIR CLEAN", ModuleKind::Engine, "spectral", "Haze / shimmer cleanup (shares one engine with 08 and 23)"},
     {6, "ATMOS AIR REBUILD", ModuleKind::Engine, "air", "Synthesises a missing top band: GENERATIVE, needs permission"},
     {7, "CLIP REBUILD", ModuleKind::Engine, "declip", "Hard-clipping repair (A-SPADE)"},
-    {8, "SIBILANCE ZERO", ModuleKind::Engine, "spectral", "Harsh S / T / CH on a vocal stem. Does nothing on a full mix (shares one engine with 05 and 23)"},
+    {8, "SIBILANCE ZERO", ModuleKind::Engine, "spectral", "Harsh S / T / CH (shares one engine with 05 and 23)"},
     {9, "NOISE PHANTOM", ModuleKind::Engine, "denoise", "Steady hiss / noise floor"},
     {10, "HUM NULL", ModuleKind::Engine, "hum", "Hum, buzz and steady tones"},
     {11, "PHASE ARCHITECT", ModuleKind::Engine, "stereo", "Polarity, channel delay, out-of-phase bass (shares one engine with 21)"},

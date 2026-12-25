@@ -272,7 +272,6 @@ std::expected<SlotRun, std::string> detectSlot(const std::string& id, const Audi
             }
             r.detection.diagnostics["sibilants_turned_down"] = static_cast<double>(chain.sibilants.size());
             r.detection.diagnostics["sibilant_largest_cut_db"] = largest;
-            r.detection.diagnostics["sibilance_left_mix_alone"] = chain.sibilanceLeftMixAlone ? 1.0 : 0.0;
         }
         // A haze floor the chain's stage 2 found in the gaps of the song and turned down (engines/clean/HazeFloor.h):
         // reported with its numbers, and the guards credit what that rule took out of each cell (explainedChange).
@@ -1237,7 +1236,6 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
             char cb[64];
             std::snprintf(cb, sizeof cb, " (regions; change %.1f dB re song)", run->detection.diagnostics["change_db_re_song"]);
             det << cb;
-            if (run->detection.diagnostics["sibilance_left_mix_alone"] > 0.0) det << "; S sounds not touched: this is a full mix, SIBILANCE ZERO works on a vocal stem";
         }
         a.detected = det.str();
         if (a.actionable == 0) {

@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <complex>
+#include <utility>
 #include <cmath>
 #include <cstdio>
 #include <optional>
@@ -65,30 +67,6 @@ TfCache buildCache(const AudioBuffer& in) {
     return c;
 }
 
-} // namespace
-
-double lowEndDb(const Field& mag, double fs, std::size_t n) {
-    auto bin = [&](double hz) { return std::min(mag.bins, static_cast<std::size_t>(std::ceil(hz * static_cast<double>(n) / fs))); };
-    double low = 0.0, voice = 0.0;
-    std::vector<double> level(mag.frames);
-    for (std::size_t k = bin(30.0); k < bin(80.0) && mag.frames > 0; ++k) {
-        // What is always there (mains hum) is no bass line and no kick: each bin counts above the level it hardly ever goes under.
-        for (std::size_t f = 0; f < mag.frames; ++f) level[f] = mag.at(f, k);
-        const auto tenth = level.begin() + static_cast<std::ptrdiff_t>(mag.frames / 10);
-        std::nth_element(level.begin(), tenth, level.end());
-        const double always = *tenth * *tenth;
-        for (std::size_t f = 0; f < mag.frames; ++f) low += std::max(0.0, mag.at(f, k) * mag.at(f, k) - always);
-    }
-    for (std::size_t f = 0; f < mag.frames; ++f)
-        for (std::size_t k = bin(200.0); k < bin(4000.0); ++k) voice += mag.at(f, k) * mag.at(f, k);
-    if (low <= 0.0) return -200.0;
-    return voice > 0.0 ? 10.0 * std::log10(low / voice) : 200.0;
-}
-
-bool isFullMix(const Field& mag, double fs, std::size_t n) { return lowEndDb(mag, fs, n) > kFullMixLowEndDb; }
-
-namespace {
-
 // Stages 2-4 at per-stage strengths (str[0..2] = stages 2, 3, 4). Returns the combined gain and per-stage gains.
 double hazeFloorCutDb(const ChainSettings& s, double stageStrength) {
     return s.hazeFloorMaxCutDb * std::clamp(stageStrength * s.hazeFloorRatio, 0.0, 1.0);
@@ -113,6 +91,209 @@ Field lineRuleGains(const Field& m, const Hpss& hp, const CloseLook& close, doub
     return g;
 }
 
+// Added 2026-12-25 from the owner's Sibilance_For_Fix.zip (made from c8ebdbf), code as it came.
+// New stereo hypothesis. Infer a stable vocal pan from harmonic bins and
+// a different pan from bright percussion. Use separation for the detector
+// only. Synthesis still uses one real, bounded mask on both channels.
+std::optional<Field> stereoSibilants(const TfCache& c,const Field& mag,double fs,
+        const ChainSettings& s,double strength,StageStats& stats,
+        std::vector<SibilantEvent>* events) {
+    if (c.spec.size()!=2 || fs<=32000 || mag.frames<16 || !(s.sibilanceLineDb>0))
+        return std::nullopt;
+    const auto& l=c.spec[0];
+    const auto& r=c.spec[1];
+    const auto T=mag.frames, B=mag.bins;
+    const auto bin=[&](double f){return std::min(B,static_cast<std::size_t>(std::ceil(f*double(c.n)/fs)));};
+    const auto a=bin(4000), b=bin(13000), top=bin(16000);
+    const auto v0=bin(150), v1=bin(600), v2=bin(3600);
+    const auto low=bin(4500), high=bin(12000);
+    const double dt=double(c.n/4)/fs;
+    const auto mid=[&](std::size_t i){return 0.5*(l.X[i]+r.X[i]);};
+    const auto side=[&](std::size_t i){return 0.5*(l.X[i]-r.X[i]);};
+    // Standard mid/side coordinates. For a single amplitude-panned
+    // source S/M is real. Reject bins with a large phase residual.
+    auto direction=[&](std::size_t first,std::size_t last,bool tonal)->std::optional<double>{
+        std::vector<double> hist(401);
+        double all=0;
+        for (std::size_t t=0; t<T; ++t) for (auto k=first; k<last; ++k) {
+            const auto i=t*B+k;
+            const auto m=mid(i);
+            const double p=std::norm(m);
+            if (p<kEps || (tonal && c.hp.H.v[i]<2.0*c.hp.P.v[i])) continue;
+            all+=p;
+            const auto z=side(i)*std::conj(m)/p;
+            if (std::abs(z.imag())>0.05 || std::abs(z.real())>0.98) continue;
+            hist[static_cast<std::size_t>(std::lround((z.real()+1.0)*200))]+=p;
+        }
+        if (all<kEps) return std::nullopt;
+        const auto peak=static_cast<std::size_t>(std::max_element(hist.begin(),hist.end())-hist.begin());
+        double sum=0, moment=0;
+        for (auto j=peak>4?peak-4:0; j<std::min(peak+5,hist.size()); ++j) {
+            sum+=hist[j]; moment+=hist[j]*(double(j)/200.0-1.0);
+        }
+        if (sum<0.35*all) return std::nullopt;
+        return moment/sum;
+    };
+    const auto voice=direction(v1,v2,true), hat=direction(b,top,false);
+    if (!voice || !hat || std::abs(*voice)>0.35 || std::abs(*voice-*hat)<0.12)
+        return std::nullopt;
+    double total=0.0, air=0.0;
+    for (std::size_t i=0; i<mag.v.size(); ++i) {
+        const double p=mag.v[i]*mag.v[i];
+        total+=p;
+        if (i%B>=b && i%B<top) air+=p;
+    }
+    if (!(air>1e-8*total)) return std::nullopt;
+    const auto lead=[&](std::size_t i){return (side(i)-*hat*mid(i))/(*voice-*hat);};
+    const auto layer=[&](std::size_t i){return mid(i)-lead(i);};
+    std::vector<double> body(T), hiss(T), upper(T), harmonic(T), backing(T);
+    for (std::size_t t=0; t<T; ++t) {
+        for (auto k=v0; k<a; ++k) {
+            const auto i=t*B+k;
+            const double power=std::norm(mid(i));
+            if (std::norm(side(i)-*voice*mid(i))<=0.0025*power &&
+                c.hp.H.v[i]>1.5*c.hp.P.v[i]) body[t]+=power;
+        }
+        for (auto k=low; k<high; ++k) {
+            const auto i=t*B+k;
+            const double power=std::norm(lead(i));
+            hiss[t]+=power;
+            backing[t]+=std::norm(layer(i));
+            if (c.hp.H.v[i]>2.0*c.hp.P.v[i]) harmonic[t]+=power;
+        }
+        for (auto k=b; k<top; ++k) upper[t]+=std::norm(lead(t*B+k));
+    }
+    const double loud=pct(body,0.95);
+    if (!(loud>kEps)) return std::nullopt;
+    double reference=0;
+    std::size_t active=0;
+    for (double p:body) if (p>0.01*loud) { reference+=p; ++active; }
+    if (double(active)*dt<0.5) return std::nullopt;
+    reference/=double(active);
+    const double line=reference*std::pow(10.0,-s.sibilanceLineDb/10.0);
+    const auto span=static_cast<std::size_t>(std::ceil(0.65/dt));
+    const auto reach=static_cast<std::size_t>(std::ceil(0.25/dt));
+    const double trigger=std::pow(10.0,s.sibilanceThresholdDb/10.0);
+    std::vector<unsigned char> candidate(T);
+    for (std::size_t t=0; t<T; ++t) {
+        if (hiss[t]<0.08*line || harmonic[t]>=0.4*hiss[t]) continue;
+        std::vector<double> window;
+        for (auto j=t>span?t-span:0; j<std::min(t+span+1,T); ++j) window.push_back(hiss[j]);
+        candidate[t]=hiss[t]>trigger*pct(window,0.5);
+    }
+    Field g(T,B,1.0);
+    stats={};
+    if (events) events->clear();
+    // A pan match alone cannot say whether one S is intentional.
+    // Require repeated strong events before enabling this stereo mode.
+    std::size_t clearEvents=0;
+    // Not in the zip: a shaker, a crash or a riser in the middle of the picture shares the singer's place. The shape in short
+    // windows tells them from an S (HatSibilance.h). Frame f is centred on sample (f - 1) * n / 4.
+    const auto close=apartFrom(c.close,*voice,*hat);
+    const double tick=static_cast<double>(c.close.hop)/fs;
+    const auto when=[&](std::size_t f){return (static_cast<double>(f)-1.0)*dt;};
+    for (std::size_t start=0; start<T;) {
+        if (!candidate[start]) {++start; continue;}
+        auto end=start;
+        while (end<T && candidate[end]) ++end;
+        const auto first=start;
+        start=end;
+        const double duration=double(end-first)*dt;
+        if (duration<0.05 || duration>0.40) continue;
+        bool nearby=false;
+        for (auto t=first>reach?first-reach:0; t<std::min(T,end+reach); ++t)
+            if (body[t]>0.10*reference) nearby=true;
+        if (!nearby) continue;
+        double sum=0, moment=0, peak=0, topPower=0;
+        for (auto t=first; t<end; ++t) {
+            sum+=hiss[t]; peak=std::max(peak,hiss[t]); topPower+=upper[t];
+            moment+=(double(t-first)+0.5)*hiss[t];
+        }
+        const double centre=moment/(sum*double(end-first));
+        if (centre<0.38 || centre>0.70 || topPower*double(high-low)>0.10*sum*double(top-b)) continue;
+        std::size_t plateau=0, clear=0;
+        double level=0.0;
+        for (auto t=first; t<end; ++t) {
+            if (hiss[t]>=0.50*peak) {level+=hiss[t]; ++plateau;}
+            if (hiss[t]>=0.25*peak && backing[t]<0.4*hiss[t]) ++clear;
+        }
+        if (double(plateau)*dt<0.030 || double(clear)*dt<0.020) continue;
+        if (!shapedLikeAnS(close,tick,when(first),when(end-1))) continue;
+        const double over=10.0*std::log10(level/(double(plateau)*line));
+        // A weak excess can be direction or body-estimation error.
+        // Require a 1.5 dB confidence margin in the stereo branch only.
+        if (!(over>1.5)) continue;
+        const double cut=std::clamp(strength*s.sibilanceLineRatio,0.0,1.0)
+                         *std::min(s.sibilanceLineMaxCutDb,over);
+        double deepest=0.0;
+        for (auto t=first; t<end; ++t) {
+            const double edge=std::min(1.0,dt*double(std::min(t-first+1,end-t))/0.014);
+            for (auto k=a; k<b; ++k) {
+                const auto i=t*B+k;
+                const double p=std::norm(lead(i)), q=std::norm(layer(i));
+                const double hz=l.binHz(k);
+                const double taper=std::clamp((hz-4000)/500,0.0,1.0)*std::clamp((13000-hz)/1000,0.0,1.0);
+                if (p<=kEps || q>4.0*p || c.hp.H.v[i]>3.0*c.hp.P.v[i]) continue;
+                const double weight=p/(p+q+kEps);
+                const double d=cut*taper*weight*edge;
+                g.v[i]=std::pow(10.0,-d/20.0);
+                deepest=std::max(deepest,d);
+            }
+        }
+        if (over>=3.0 && deepest>0.0) ++clearEvents;
+        if (events && deepest>0.0) events->push_back({first,end,over,deepest});
+    }
+    if (clearEvents<3) {
+        if (events) events->clear();
+        std::fill(g.v.begin(),g.v.end(),1.0);
+        return g;
+    }
+    double sum=0.0;
+    std::size_t affected=0;
+    for (std::size_t t=0; t<T; ++t) {
+        double largest=0;
+        for (auto k=a; k<b; ++k) {
+            const double d=-20.0*std::log10(g.at(t,k));
+            largest=std::max(largest,d); sum+=d;
+        }
+        stats.maxCutDb=std::max(stats.maxCutDb,largest);
+        affected+=largest>1.0;
+    }
+    stats.activeFraction=double(affected)/double(T);
+    stats.meanCutDb=sum/double(T*(b-a));
+    return g;
+}
+
+// Stage 3 with the line rule on. Where the hats of a mix stand apart from the singer left to right, stereoSibilants works on
+// the singer's own part. What it does not take (an S in a break of the voice, a song with fewer than three clear ones) is
+// looked for among the hats as in any other mix (HatSibilance.h); no S is turned down twice. Where the two cannot be told
+// apart by their place (centred hats, a mono file, a vocal stem) lineRuleGains does it alone.
+Field lineGains(const TfCache& c, const Field& m, double fs, double strength, const ChainSettings& s, StageStats* st, std::vector<SibilantEvent>* sibilants) {
+    std::vector<SibilantEvent> events;
+    StageStats stats;
+    auto g = stereoSibilants(c, m, fs, s, strength, stats, &events);
+    if (!g) return lineRuleGains(m, c.hp, c.close, fs, c.n, strength, s, st, sibilants);
+    if (s.hatSibilance) {
+        const auto hat = hatSibilance(m, c.hp, c.close, fs, c.n, std::clamp(strength * s.sibilanceLineRatio, 0.0, 1.0), s.sibilanceLineMaxCutDb);
+        const std::size_t before = events.size();
+        for (const auto& e : hat.events) {
+            const auto taken = events.begin() + static_cast<std::ptrdiff_t>(before);
+            if (std::any_of(events.begin(), taken, [&](const SibilantEvent& o) { return e.firstFrame < o.endFrame && o.firstFrame < e.endFrame; })) continue;
+            for (std::size_t f = e.firstFrame; f < e.endFrame; ++f)
+                for (std::size_t k = 0; k < m.bins; ++k) g->at(f, k) = hat.gains.at(f, k);
+            events.push_back(e);
+        }
+        if (events.size() > before) {
+            stats = gainStats(*g, fs, c.n, 4000.0, 13000.0);
+            if (before == 0) stats.hatHits = hat.hits; // every one of them was found and judged by the hat finder
+            std::sort(events.begin(), events.end(), [](const SibilantEvent& x, const SibilantEvent& y) { return x.firstFrame < y.firstFrame; });
+        }
+    }
+    if (st) *st = stats;
+    if (sibilants) *sibilants = std::move(events);
+    return std::move(*g);
+}
+
 Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double str[3], StageStats st[3], Field* each = nullptr,
               std::vector<SibilantEvent>* sibilants = nullptr, const HazeFloor* haze = nullptr) {
     if (sibilants) sibilants->clear();
@@ -122,7 +303,7 @@ Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double 
         if (!s.enableStage[k + 2] || str[k] <= 0.0) { st[k] = {}; if (each) each[k] = Field(c.mag.frames, c.mag.bins, 1.0); continue; }
         Field g = k == 0 ? shimmerHazeGains(m, c.hp, fs, c.n, str[k], &st[k], haze, haze ? hazeFloorCutDb(s, str[k]) : 0.0)
                 : k == 1 ? (s.sibilanceLineDb > 0.0
-                                ? lineRuleGains(m, c.hp, c.close, fs, c.n, str[k], s, &st[k], sibilants)
+                                ? lineGains(c, m, fs, str[k], s, &st[k], sibilants)
                                 : sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k], s.sibilanceRatio,
                                                  s.sibilanceMaxCutDb, s.sibilanceShaped, s.sibilanceSongLimitDb,
                                                  s.sibilancePhraseLimitDb, s.sibilanceBurstCreditDb))
@@ -165,9 +346,8 @@ void ledgerAdd(residual::CorrectionLedger* L, ChainReport& r, int which, residua
     if (!ok) r.notes.push_back("CounterWave ledger: " + ok.error());
 }
 
-ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& asked, AudioBuffer& out, bool stemsLoaded,
+ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& s, AudioBuffer& out, bool stemsLoaded,
                           residual::CorrectionLedger* ledger) {
-    ChainSettings s = asked;
     if (ledger && !(ledger->current().sameShape(input) && [&] {
             for (int c = 0; c < input.channels(); ++c)
                 if (ledger->current().channel(c) != input.channel(c)) return false;
@@ -216,16 +396,10 @@ ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& asked, 
     if (!tfBypassed) {
         keptCache.emplace(buildCache(in));
         const TfCache& cache = *keptCache;
-        if (s.enableStage[3] && s.sibilanceLineDb > 0.0 && !s.hatSibilance && !stemsLoaded && isFullMix(cache.mag, fs, cache.n)) {
-            s.enableStage[3] = false;
-            r.sibilanceLeftMixAlone = true;
-            r.notes.push_back("Stage 3: S sounds were not touched. Bass and kick are in this file, so it counts as a full mix, and SIBILANCE ZERO works on a vocal stem only. A vocal stem with that much bleed in it: open the stem folder in Stem View.");
-            tfBypassed = !(s.enableStage[2] || s.enableStage[4]); // nothing left to do here: the audio is not even transformed
-        }
         // Stage 2: a haze floor in the gaps of the song, found once on the input
         if (s.hazeFloor && s.enableStage[2] && str[0] > 0.0) hazeFloor = findHazeFloor(cache.mag, fs, cache.n);
         const DifferenceProbe probe(in);
-        for (int step = 0; !tfBypassed; ++step) {
+        for (int step = 0;; ++step) {
             Field each[3];
             const Field g = tfGains(cache, fs, s, str, st, each, &sibilantEvents, hazeFloor.found ? &hazeFloor : nullptr);
             tfOut = applyGains(cache, in, g);
@@ -305,7 +479,7 @@ ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& asked, 
                 std::snprintf(b, sizeof b, "Stage 3: %zu S sound(s) stood over the line (%.1f dB under the level of 500 Hz to 4 kHz) and were turned down, the loudest by %.1f dB; the hats keep their level.",
                               r.sibilants.size(), kHatSibilanceLineDb, largest);
             else
-                std::snprintf(b, sizeof b, "Stage 3: %zu S sound(s) stood over the line (%.1f dB under the level below 4 kHz) and were turned down, the loudest by %.1f dB.",
+                std::snprintf(b, sizeof b, "Stage 3: %zu S sound(s) stood over the line (%.1f dB under the estimated body level) and were turned down, the loudest by %.1f dB.",
                               r.sibilants.size(), s.sibilanceLineDb, largest);
             r.notes.push_back(b);
         }

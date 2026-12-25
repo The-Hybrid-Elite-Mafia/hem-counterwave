@@ -296,7 +296,7 @@ std::vector<Hypothesis> hypothesesFor(Symptom s) {
     const Hypothesis haze{"haze", "AI haze / shimmer smeared over the high frequencies", "spectral",
                           "Generated audio often carries a thin, smeared high-frequency layer that sounds metallic or washed out."};
     const Hypothesis sib{"sibilance", "over-bright S / T / CH sounds and resonances", "spectral",
-                         "Exaggerated sibilance and narrow resonances make vocals and cymbals harsh or airy. S sounds are turned down on a vocal stem only, not in a full mix."};
+                         "Exaggerated sibilance and narrow resonances make vocals and cymbals harsh or airy."};
     const Hypothesis warble{"warble", "unsteady harmonics (each overtone wobbling on its own)", "warble",
                             "When the overtones of a note drift independently the sound turns watery, robotic or metallic; real vibrato moves them together."};
     const Hypothesis tones{"steady-tones", "steady artificial tones or whines", "hum",

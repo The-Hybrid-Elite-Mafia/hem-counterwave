@@ -190,11 +190,8 @@ void gate7Damage(Report& r, const std::filesystem::path& outDir, const std::vect
         std::set<std::string> named;
         std::erase_if(specs, [&](const DamageSpec& s) {
             const auto* off = cwc::offModule(s.slot);
-            const bool mixSibilance = s.module == "08 Sibilance Zero" && s.material == "full mix";
-            if (!off && !mixSibilance) return false;
-            const std::string subj = off ? s.module : s.module + ", " + s.material;
-            if (named.insert(subj).second)
-                r.add(offRow(G, subj, "OFF in this version: not run and not counted", off ? off->why : "Dropped from this version, not fixed. SIBILANCE ZERO works on a vocal stem"));
+            if (!off) return false;
+            if (named.insert(s.module).second) r.add(offRow(G, s.module, "OFF in this version: not run and not counted", off->why));
             return true;
         });
     }
