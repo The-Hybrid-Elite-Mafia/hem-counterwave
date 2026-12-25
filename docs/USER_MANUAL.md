@@ -1,7 +1,7 @@
 # HEM CounterWave — User Manual
 
 HEM CounterWave (Omega Continuum) restores finished songs, especially AI-generated (Suno) songs and their stems:
-clicks, pops, crackle, thumps, clipping, hiss, high-frequency fizz, hum and whine, "watery" held notes, stereo
+clicks, pops, crackle, thumps, clipping, hiss, hum and whine, "watery" held notes, stereo
 problems, shimmer / haze and harsh sibilance. It runs **completely offline**: nothing is uploaded, nothing is
 downloaded, and your original files are never changed.
 
@@ -45,14 +45,12 @@ Doing it by hand, step by step:
    * describe what you hear in the **DIAGNOSTIC ASSISTANT** ("the cymbals sound fake", "there is clicking") and press
      **ASK**, then **APPLY SUGGESTION**;
    * set modules by hand in the **RESTORATION ENGINE RACK** (power button + strength slider). Modules marked
-     **NOT BUILT** have no engine yet and cannot be switched on (section 6 lists them). If you switch on 14, 15 or
-     26, or tick "Allow generative" for 06, AFTER the scan, RESTORE asks you to press ANALYZE again first, because
+     **NOT BUILT** have no engine yet, and modules marked **OFF IN THIS VERSION** did not repair well enough to be let
+     near a song; neither can be switched on (section 6 lists them). If you switch on 15 or 26, or tick "Allow generative" for 06, AFTER the scan, RESTORE asks you to press ANALYZE again first, because
      those modules have not measured the song yet.
-     **14 SPACE RECLAIM** (reverb / room reduction) is never part of the scan unless you switch it on before
-     ANALYZE (also before AUTO RESTORE), because most reverb in a song is meant to be there. It works on stereo songs:
-     it turns down sound that is decorrelated between left and right (what a room adds) and keeps dry, centred sound,
-     attacks and everything below 120 Hz. It only proposes a repair when the song's tails are clearly more diffuse
-     than its attacks; it cannot tell reverb from deliberately wide parts such as double-tracked guitars.
+     **08 SIBILANCE ZERO** turns down harsh S, T and CH sounds on a vocal stem and in a full mix. In a mix it has to tell the
+     singer from the hi-hats. It does that best when the hats are panned away from the singer. With hats in the middle it
+     has less to go on and may leave some S sounds as they are. The vocal stem always gives the best result.
      **15 TRANSIENT FORGE** (smeared attacks) is also off unless you switch it on before ANALYZE. It looks for drum and
      instrument hits whose attack is smeared: sound that swells in over 5 ms or more before the hit (pre-echo, AI
      blur). It turns only that swell down to the level just before it. The hit itself and everything after it are never
@@ -68,8 +66,9 @@ Doing it by hand, step by step:
      part of the normal scan.
      **20 DYNAMIC INTEGRITY** looks for moments where the whole channel suddenly drops in level (4 to 26 dB, 25 to 300
      ms) and comes back, as after a bad file join, and turns exactly those moments back up. Gates, chops, tremolo and
-     side-chain pumping are left alone. It needs notes that run on through the drop: it finds nothing in drums or hats
-     alone, and it can miss a drop that starts or ends right under a drum hit. It is part of the normal scan.
+     side-chain pumping are left alone, and so is one instrument that gets softer by itself. It needs notes that run on
+     through the drop: it finds nothing in drums or hats alone, and it can miss a drop that starts or ends right under a
+     drum hit. It is part of the normal scan.
      **13 SPECTRAL SURGEON** repairs only the boxes you draw in the SPECTRAL SURGERY tab; see "Drawing repairs" below.
      **26 MASTER & FINISH** runs the **GLUE BUS**: a mix-bus compressor with a 2-band dynamic EQ, for "depth" and glue.
      It is a finish, not a repair, so it is off unless you switch it on (also `continuum --glue`). The slider is the
@@ -84,7 +83,7 @@ Doing it by hand, step by step:
 4. **RESTORE**. Every stage is checked against the song's Musical DNA and a correction budget; a stage that would
    harm the music is backed off or rejected, and the report says so, including how much of each repair the checks
    left in ("about 30% of the proposed change remains"). Since 1.3.1 the checks give each repair credit for the
-   defect it found: the change inside the clicks, clipped spots, thumps, hum lines, hiss floor or reverb tail the
+   defect it found: the change inside the clicks, clipped spots, thumps, hum lines or hiss floor the
    engine measured is counted as the repair, and only what it changes outside that is judged as possible damage
    (the report says "52% of its change is inside the defect it found"). A rejected stage is skipped and the later
    stages still run.
@@ -165,9 +164,13 @@ In the program folder:
 ## 6. What it does not do (yet)
 
 * Rack modules marked NOT BUILT have no engine of their own: 12 VOCAL RECONSTRUCT (the AI vocal rebuild works on a
-  vocal stem in a stem folder instead), 16 GAP RECOVERY (built into 01 IMPULSE ZERO, no separate control),
-  22 STEM SURGERY (stem folders are cleaned on the QUICK CLEAN screen) and 24 GENERATIVE LAB
+  vocal stem in a stem folder instead), 22 STEM SURGERY (stem folders are cleaned on the QUICK CLEAN screen) and 24 GENERATIVE LAB
   (AI Rebuild works on stem folders).
+* 16 GAP RECOVERY is marked PART OF 01: it has no control of its own. Whenever 01 IMPULSE ZERO is on, every hole a click
+  leaves in both channels is filled by the method that does best on the sound next to it.
+* Two modules are marked OFF IN THIS VERSION and cannot be switched on. **They were not fixed.** 04 FIZZ ERASER is parked
+  until it can be tested on a real fizzy song; 14 SPACE RECLAIM (reverb) is dropped, because it did not remove enough of the
+  reverb. Their code is still there.
 * No ASIO driver or live input processing; playback uses the Windows audio system.
 * No project save/load: export the files you want to keep.
 * Engines are tuned on test material and a handful of real songs. Results on your songs are measured and reported,

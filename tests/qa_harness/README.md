@@ -32,7 +32,9 @@ reused for any other HEM app or plugin.
 - **G7** damage (app-specific): every repair on light, medium and heavy damage at factory settings with the guards on, scored against the known original. Marks in `DamageCases.h`; writes `damage_table.csv` / `.md`.
 - **G8** labels (app-specific): the app may not say "Restored" or write a _RESTORED file when nothing was repaired.
 
-A rack slot with nothing behind it is reported as NOT BUILT, never as a pass.
+A rack slot with nothing behind it is reported as NOT BUILT, never as a pass. A module that is switched off in this version (`kOffModules` in
+`core/continuum/Continuum.h`: Fizz Eraser, parked; Space Reclaim, dropped) is reported as OFF: not run, not counted, not a pass and not fixed.
+Its cases and marks are still here and count again as soon as it is switched back on.
 
 ## Running
 

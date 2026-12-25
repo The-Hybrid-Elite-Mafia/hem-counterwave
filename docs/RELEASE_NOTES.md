@@ -1,5 +1,33 @@
 # HEM CounterWave release notes
 
+## Not released yet: branch `repairs-clean-start` (built on 1.3.1)
+
+Numbers, methods and limits of everything below: `docs/REPAIR_RESEARCH.md`. All of it was measured on made-up test songs. Nothing here
+has been judged by ear.
+
+**Off in this version, not fixed**
+* **04 FIZZ ERASER is parked.** It did not reach the marks. It stays off until it can be tested on a real fizzy song.
+* **14 SPACE RECLAIM is dropped.** It did not remove enough reverb to reach the marks.
+* Nobody can switch them on (screen, AUTO RESTORE or command line), and their checks are listed as OFF and not counted. The code is kept.
+
+**08 SIBILANCE ZERO works on vocal stems and on full mixes.** Limits: the part that finds the singer by place only helps when the hi-hats are
+panned away from the singer. With centred hats it does nothing, and on 5 real songs it could not find the singer and fell back to the older
+way. A second finder, which tells an S from a hat by its shape, covers centred hats on the made-up test songs, just over the mark on
+light damage; it has not been run on a real song.
+
+**New modules**
+* **13 SPECTRAL SURGEON**: repairs the boxes you draw. It cannot bring back a drum hit or a word that lies under the noise.
+* **18 ALIAS GUARD**: takes out the mirrored copies a bad sample-rate change leaves. Whole song or whole stem only.
+* **20 DYNAMIC INTEGRITY**: turns sudden level drops (4 to 26 dB, 25 to 300 ms) back up. It can miss one that starts or ends under a drum hit.
+
+**Also changed**
+* **16 GAP RECOVERY** is now really in use inside 01 IMPULSE ZERO. Before, the rack said so but nothing chose it.
+* The app no longer says "Restored" or writes a _RESTORED file when nothing was repaired.
+* Repaired or improved: Pop Surge, Noise Phantom, Atmos Air Clean, Harmonic Integrity, Resonance Guard, Hum Null, Crackle Matrix, Clip Rebuild,
+  Impulse Zero, Transient Forge, Codec Recovery, stem bleed removal, AUTO RESTORE and the safety checks.
+* **Known and not changed:** 01 IMPULSE ZERO, as in 1.3.1, takes the hard edges of raw chip-style synth waves for clicks and can damage them.
+  Leave it off on such a stem.
+
 ## 1.3.1 — Wiring and engine audit
 
 * **COMPETITION LAB runs in the program.** The tab used to show a fixed table and send you to a command prompt. It

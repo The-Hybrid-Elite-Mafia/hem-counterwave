@@ -18,7 +18,8 @@ The window opens on the **restoration workspace** (Steven's target layout). Noth
    The ARTIFACT MAP / MUSICAL PROTECTION / CONFIDENCE lanes and the RESTORATION PLAN fill in.
 3. Tick plan lines (or **APPROVE ALL**), or describe what you hear in the **DIAGNOSTIC ASSISTANT** and press
    **APPLY SUGGESTION**, or set modules by hand in the 27-module **RESTORATION ENGINE RACK** (power + strength). The
-   **HEM CONTINUUM** knob is the master strength. Modules marked NOT BUILT have no engine yet and cannot be switched on.
+   **HEM CONTINUUM** knob is the master strength. Modules marked NOT BUILT have no
+   engine yet, and 04 FIZZ ERASER (parked) and 14 SPACE RECLAIM (dropped) are off in this version, not fixed; none of these can be switched on.
 4. **RESTORE**. Compare with **MONITOR A ORIGINAL / B RESTORED / Δ DIFFERENCE** (keys 1 / 2 / 3, same spot, no click).
    **S** on a rack module plays only what that module changed. **UNDO / REDO** step through the last 3 restores.
 5. **VALIDATE** measures the restored song against the original; **EXPORT** writes `<song>_RESTORED.wav`,

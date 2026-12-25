@@ -1,20 +1,32 @@
 # Repair research: what each repair must do
 
-## QUESTIONS FOR STEVE (your answers unlock the installer)
+## WHERE IT STANDS FOR STEVE (2026-12-25)
 
-No pass mark changes in any of these. Each one was skipped, nothing was changed.
+**Off in this version, not fixed:**
 
-| | question | my pick |
-|---|---|---|
-| A | **Test singer.** The made-up voice has small clicks in it, so the last stem bleed check and the "clean song comes back untouched" check fail (finding 6, item 16). Make the test voice smooth? It is one line in the song maker; every test number moves a little. | yes |
-| B | **Windows and Linux test different songs** (explained below). Make both draw the same one? | yes |
-| C | **Space Reclaim.** Measure the room sound in the gaps and tails, where it is heard, instead of under the notes (same 3 dB mark)? As measured now, 5 of its 9 cases cannot reach the mark even with the answer known. | yes |
-| D | **Fizz Eraser.** Light and medium fizz are out of reach on the made-up song. Use a real fizzy song for that test? Needs a song from you. | yes |
-| E | **"Restored" when nothing was fixed.** The app says it and names the file `_RESTORED` (gate 8, 2 checks). A real bug, not on your list. Fix it? | yes |
-| G | **Gap Recovery** (not on your list, 1 check in gate 1). The app says its gap check is "built into Impulse Zero" but never switches it on. Switch it on? | yes |
-| H | **Haze depth** is a sound choice: Gentle takes a haze floor down by up to 10 dB, Deep by up to 12 dB. Right by ear? Does not hold up the installer. | listen first |
+- **Fizz Eraser: parked** until there is a real fizzy song to test on.
+- **Space Reclaim: dropped.** It did not take enough of the room out.
 
-Also wanted: 2 or 3 real songs with stems. Everything here is measured on made-up songs. (F, Sibilance on a full mix, was already on your list and is being worked on.)
+Nobody can switch them on. Their checks are shown as OFF and are not counted. Their code is kept.
+
+**Sibilance Zero is ON for vocal stems and for full mixes.** Its limit: the new stereo part only helps when the hi-hats are panned away from the
+singer. With centred hats it still fails, and on 5 real songs it could not find the singer and fell back to the old way. (The hat finder that takes over then has
+not been run on a real song.)
+
+**Your answers, and what came of them** (no pass mark was changed)
+
+| | question | your answer | done |
+|---|---|---|---|
+| A | Smooth the test singer | yes | done. The clean song and the clean vocal stem now come back untouched |
+| B | Same test song on Windows and Linux | yes | done |
+| C | Measure Space Reclaim another way | no, dropped | switched off |
+| D | A real fizzy song for Fizz Eraser | parked, song to come | switched off |
+| E | False "Restored" message | yes, fix it | done. It says nothing was repaired and writes no _RESTORED file |
+| F | Sibilance on a full mix | first dropped by mistake, then: back on | on, all its checks count |
+| G | Gap Recovery | yes, if everything that passes still passes | on, inside Impulse Zero. Gate 7 numbers of Impulse Zero, Pop Surge and Crackle Matrix are the same to the last digit, and its own check in gate 1 passes. Where a click hits both channels, the app's output is now sample for sample what the gap contest picks |
+| H | Haze depth | leave it | not touched |
+
+No open questions. Still wanted: a real fizzy song, and 2 or 3 real songs with stems. Everything here is measured on made-up songs.
 
 Branch `repairs-clean-start`. Written before the repair code was changed, kept up to date as each repair is worked on.
 For every item on the "what's broken" list: the published method, how the leading restoration tools are described to
@@ -27,69 +39,84 @@ The pass marks are the ones already in the test set and are not changed: defect 
 the engine's own improvement kept by the safety checks, music harmed by no more than 0.5 dB, a clean song changed by no
 more than -60 dB.
 
-**The Windows and the Linux test run do not test the same song (found on this branch, tests not changed).** Four
-lines in the test-song makers draw two random numbers in one expression (click size and sign, crackle size and
-length, pop size and sign, the sibilance band): `tests/qa_harness/SignalGenerators.h` lines 450, 467 and 509, and
-`tests/qa_harness/DamageCases.cpp` line 74. C++ does not fix which of the two is drawn first; the Linux compiler draws
-the left one first, the Windows compiler the right one. From the same seed the two runs therefore get clicks, crackles
-and pops of different sizes in different places. Both songs are fair tests, but a number from one cannot be compared
-with a number from the other, and a repair can pass on one and fail on the other. A scratch copy of the test set with
-the order forced reproduces the Windows numbers exactly on Linux; the click, crackle, pop and sibilance repairs on
-this branch are checked in both orders before they are pushed. Making the two runs draw the same song means changing
-the tests, which is the owner's call.
+**The Windows and the Linux test run used to test different songs. Fixed on 2026-12-25 with the owner's OK (answer B).** Four lines in the test-song makers drew
+two random numbers in one expression (click size and sign, crackle size and length, pop size and sign, the sibilance band). C++ does not fix which of the two is drawn first; the
+Linux compiler draws the left one first, the Windows compiler the right one. So from the same seed the two runs got clicks, crackles and pops of different sizes in different
+places. Now each number is drawn on its own, and both runs draw the song Linux always drew. **Windows numbers from before that day belong to the other song** and cannot be compared
+with later ones. The unit tests still have such lines of their own; the repairs are checked in both orders before a push.
 
-## Where the work stands (2026-12-25): done, half done, next
+## Where the work stands (2026-12-25)
 
-Read this first.
-"Passes" = every check of that repair in the damage test set (gate 7) passes on GitHub's Windows run with the marks
-unchanged. Nothing on this branch has been judged by ear, and no real AI song or real codec file has been run through it.
+"Passes" = every check of that repair in the damage test set (gate 7) passes with the marks unchanged. Nothing on this branch has been judged by ear.
 
-Last Windows run read in full: commit c8ebdbf (Alias Guard, run 51757079663): unit, Python and app tests all pass, **47 failed checks**
-(gate 1: 1, gate 2: 2, gate 5: 6, gate 7: 36, gate 8: 2) and 5 "not built" rows. (At the switch to the second half of the list, commit 0e10840: 73 and 7 rows.) When this branch started it was 127 failed checks (gate 7:
-105) and the same 7 rows.
+**Linux: gates 0, 1, 2, 7 and 8 have 0 failed checks** (340 of 340 in gate 7), 4 NOT BUILT, 2 modules OFF. The other gates were still running when this was written. **Windows:** the last run read in full is commit afbbd62 (run 51789127757): 51 failed
+checks. When this branch started it was 127. The run of the code described here is still to be read.
 
-### Done: in the app, tested, pushed
+### In the app and tested
 
-| order | repair (list item) | Windows, gate 7 |
+Gate 7, whole chain with the safety checks on, light / medium / heavy damage, dB nearer to the clean song. The mark is 3 dB everywhere.
+
+| repair (list item) | checks | numbers |
 |---|---|---|
-| 1 | Hum Null (8) | passes, 30 of 30 checks |
-| 2 | Noise Phantom (3), switched on with the owner's OK | passes, 20 of 20 |
-| 3 | Pop Surge (2) | passes, 20 of 20 |
-| 4 | Crackle Matrix (9, 17) | passes, 20 of 20 |
-| 5 | Clip Rebuild (10) | passes, 10 of 10 |
-| 6 | Codec Recovery (13) | passes, 10 of 10 |
-| 7 | Resonance Guard, ringing and whistles (7) | passes, 20 of 20 |
-| 8 | Atmos Air Clean, the haze half (4) | passes, 10 of 10 |
-| 9 | Sibilance Zero (5, 18), line rule on with the owner's OK; **new: also in a full mix with hats** | stem and clean checks pass; full mix: passes on Linux (3.05 / 5.19 / 4.87 dB), Windows still to be read |
-| 10 | Label test (gate 8) given a song that really cannot be repaired | the two checks run again and fail, as they should: the app bug is real (see "waiting") |
-| 11 | Transient Forge (12) and the drum-hit part of the safety checks (20) | passes, 10 of 10; its unit tests pass there too |
-| 12 | Stem bleed removal (15) and the shimmer rule's harm to sung notes (part of 19, 4) | 10.94 / 9.92 / 7.47 dB; 9 of 10: the clean-vocal-stem check fails until the test voice is settled |
-| 13 | Harmonic Integrity, warble (6), and its part of the safety checks (20) | passes, 20 of 20 (6.4 to 6.9 dB) |
-| 14 | Atmos Air Clean, the shimmer half (4), and its part of the safety checks (20) | passes, 10 of 10 (3.9 / 5.1 / 6.5 dB) |
-| 15 | Impulse Zero on the Windows song (11) | passes, 10 of 10 (8.97 / 28.49 / 34.49 dB) |
-| 16 | Spectral Surgeon (21) | **new; passes on Windows and Linux, 40 of 40** |
-| 17 | Alias Guard (22) | **new; passes on Windows and Linux, 30 of 30** |
-| 18 | Dynamic Integrity (23) | **new; Linux: 7 of 9 cases pass; 6 dB drops in a full mix do not (see half done). Windows still to be read** |
+| Impulse Zero (11) | 10 of 10 | 10.7 / 29.9 / 35.7 |
+| Pop Surge (2) | 20 of 20 | 6.1 / 9.5 / 9.1; full mix 3.8 / 7.2 / 9.4 |
+| Crackle Matrix (9, 17) | 20 of 20 | 24.2 / 14.1 / 10.1; full mix 8.0 / 7.2 / 6.0 |
+| Atmos Air Clean (4) | 20 of 20 | haze 3.4 / 4.0 / 4.8; shimmer 3.9 / 5.1 / 6.5 |
+| Atmos Air Rebuild | 10 of 10 | 47.6 / 35.7 / 39.0 |
+| Clip Rebuild (10) | 10 of 10 | 3.8 / 3.6 / 3.5 |
+| **Sibilance Zero (5, 18), vocal stem** | 10 of 10 | 4.1 / 10.0 / 7.6 |
+| **Sibilance Zero (5, 18), full mix** | 10 of 10 | **8.2 / 4.7 / 5.4** |
+| Noise Phantom (3) | 20 of 20 | 5.9 / 6.7 / 6.6; full mix 3.2 / 4.0 / 5.2 |
+| Hum Null (8) | 30 of 30 | 27.8 / 36.2 / 41.2; under an 808: 9.1 / 20.3 / 26.6; with drop-outs: 6.4 / 17.2 / 28.9 |
+| Phase Architect | 10 of 10 | 7.7 / 55.7 / exact |
+| Spectral Surgeon (21), new | 40 of 40 | 6.7 to 51.2 |
+| Transient Forge (12) | 10 of 10 | 4.2 / 4.1 / 3.9 |
+| Harmonic Integrity (6) | 20 of 20 | 6.6 / 6.9 / 6.8; 6.4 / 6.8 / 6.8 |
+| Alias Guard (22), new | 30 of 30 | 9.0 to 69.4 |
+| Codec Recovery (13) | 10 of 10 | 20.5 / 24.5 / 33.3 |
+| Dynamic Integrity (23), new | 30 of 30 | 7.8 to 33.3 (table in its section) |
+| Resonance Guard (7) | 20 of 20 | 5.1 / 6.7 / 6.6; whistle 21.4 / 26.0 / 29.6 |
+| Stem bleed (15, 19) | 10 of 10 | 10.9 / 9.9 / 7.5 |
 
-### Half done
+AUTO RESTORE on a clean song (16) changes it by -70.0 dB (mark -60). The safety checks (20) leave every one of these repairs in and still throw out the five harmful changes of
+gate 5. Gap Recovery works inside Impulse Zero.
 
-| repair (list item) | where it stands | checks still failing |
+### Off in this version, not fixed
+
+| repair (list item) | why | checks not counted while it is off |
 |---|---|---|
-| Fizz Eraser (1) | Not fixed. Light and medium are out of reach as the test is built (fairness finding 4). | 12 (gate 7), 1 (gate 2), 2 (gate 5) |
-| Space Reclaim (14) | Engine not changed. 5 of the 9 marks cannot be met on the test's measure even with the answer known (fairness finding 5). | 18 (gate 7), 1 (gate 2), 2 (gate 5) |
-| Dynamic Integrity (23), drops in a full mix | 1.3 dB (mark 3). A drum hit or a new note right on an edge hides so small a step; 12 and 20 dB pass there. On the song gates 2 and 5 use, 12 dB drops read 1.76 and 1.81 dB: too few of the six are found. | 2 (gate 7), 1 (gate 2), 1 (gate 5) |
-| AUTO RESTORE on a clean song (16) | Cause found: the test song's voice has real clicks (fairness finding 6). App not changed. | 1 (gate 5) |
-| Safety checks (20) | Drum hits, warble, shimmer done. Fizz and vocal room are not credited on purpose: see item 20. | in the rows of those repairs |
+| Fizz Eraser (1) | parked until there is a real fizzy song. On the made-up full mix the fizz sits on hi-hat noise and could not be told from it | all 20 of gate 7 and its rows in gates 2 to 6. When last counted 6 to 12 of the 20 failed, and 1 in gate 2 and 2 in gate 5 |
+| Space Reclaim (14) | dropped. 0.00 to 0.15 dB on all nine cases (mark 3 dB) | all 30 of gate 7 and its rows in gates 2 to 6. When last counted 18 of the 30 failed, and 1 in gate 2 and 2 in gate 5 |
 
-### Not started
+### Every test that was changed on this branch
 
-- Windows installer (24): the build already makes it by itself, tests that it installs, runs and uninstalls, and hands it out, but only when
-  every check above passes. It needs no new code; it needs the open checks settled.
+No pass mark was lowered and no check was deleted. Listed: what it was, what it is, why, and the result before and after.
 
-### Next, in this order
+**Test songs**
 
-1. Fizz Eraser (1), Space Reclaim (14): one more honest try each.
-2. Your answers at the top of this file; then the Windows installer (24).
+| # | test | it was | it is | why, and who said yes | result before | result now |
+|---|---|---|---|---|---|---|
+| 1 | the made-up singer in every test song (`SignalGenerators.h`) | top harmonic switched on and off at full level as the vibrato crossed 5 kHz | fades in over the last 500 Hz | the switching put real clicks into "clean" songs; owner's answer A | clean song through AUTO RESTORE -55.2 dB FAIL; clean vocal stem through the stem session -39 to -51 dB FAIL (mark -60) | -70.0 dB and -84.0 dB, both pass |
+| 2 | clicks, crackle, pops, S noise (`SignalGenerators.h`, `DamageCases.cpp`, 4 lines) | two random numbers drawn in one expression | one at a time | Windows drew another song than Linux; owner's answer B | two songs | one song. The Linux song is the same as before |
+| 3 | Dynamic Integrity row "vocal stem" (`DamageCases.cpp`) | used the *bass* stem: my mistake, a wrong number | uses the vocal stem | the row said vocal and was not | 3.57 / 3.28 / 3.30 (bass, first engine) | 13.85 / 13.90 / 13.94 (vocal, today's engine) |
+| 4 | Alias Guard row "vocal stem, 24 kHz" | the same mistake | uses the vocal stem | the same | 38.2 / 38.2 / 38.2 (bass) | 62.5 / 68.0 / 69.4 (vocal) |
+| 5 | Sibilance, full-mix rows only | lead vocal far under the band | lead vocal 1 dB over the band, as on finished songs [GS23] | owner's order, 2026-12-24 | 0.00 / 0.00 / 0.00 | 8.22 / 4.74 / 5.40, all from the repair work that came after |
+| 6 | label test (gate 8) | gate 7's loud whistle | a song clipped beyond repair | the whistle is repaired now, so the test ran empty; owner's order, 2026-12-24 | did not run, then FAIL | passes since the app says "nothing repaired" |
+
+**Checks**
+
+| # | test | it was | it is | why | result before | result now |
+|---|---|---|---|---|---|---|
+| 7 | `denoise_removes_hiss_and_keeps_music`, two lines | the engine must do nothing on these two hissy sounds | do nothing, or lower the error by more than 3 dB | Noise Phantom can find that hiss now; owner's yes, 2026-12-24 | passed by doing nothing | passes, 3.30 and 3.80 dB better |
+| 8 | hum unit test, the way the test itself takes the hum out | the old way of the engine | the way the engine does it now | it must copy the engine; the marks in it are the same | pass | pass |
+| 9 | `diagnostics_reverb...`: "too much reverb" | checked by Space Reclaim | says "off in this version" and is not checked | Space Reclaim is dropped | pass | pass |
+| 10 | rack count (`test_restoration_model.cpp`) | 15 engine slots, 7 NOT BUILT | 16 slots, 4 NOT BUILT, 2 OFF | three modules built, two switched off | pass | pass |
+| 11 | "switched on after ANALYZE asks for a new ANALYZE" (same file) | tried with 14 Space Reclaim | tried with 15 Transient Forge | 14 cannot be switched on any more | pass | pass |
+| 12 | rows of Fizz Eraser and Space Reclaim in gates 1 to 7 | run and counted | shown as OFF, not run, not counted. New: checks that nothing can switch them on | owner's order: "don't count their checks while they're off" | FAIL | OFF, **not a pass** |
+
+The Sibilance row of gate 2 and the full-mix rows of gate 7 were switched off for some hours on 2026-12-25 because of the note that was wrong. They are back as they were, and they count.
+
+**New tests** (nothing they replace): unit tests for every repair in this file, 40 checks for Spectral Surgeon, 30 for Alias Guard and 30 for Dynamic Integrity in gate 7.
 
 ---
 
@@ -188,52 +215,84 @@ their method.
 **What the repair must do.** Remove the noise layer in the affected band only, keep hi-hats and S sounds (real
 transients and real air), work on a solo voice as well as a full mix, and change nothing below the affected band.
 
-Fizz (item 1) is not fixed. Haze and shimmer (the two halves of item 4) are; see below.
+Fizz (item 1) is parked and switched off (below). Haze and shimmer (the two halves of item 4) are done; see below.
 
-### Fizz Eraser (item 1): not fixed; the test's light and medium levels are out of reach (owner's call)
+### Fizz Eraser (item 1): PARKED, not fixed (owner's decision, 2026-12-25)
+
+**Off in this version. Nobody can switch it on and its checks are not run or counted.** The full mix never reached the marks, and a second
+opinion (built and tested by the owner) did not pass either. It waits for a real fizzy song. The code is kept, with the work on held notes below; the
+numbers here are from the last time it ran.
 
 **Published basis (looked up).** No published fix for "frame-rate band-energy flicker" was found. The nearest
 framework is modulation filtering: the level of each sub-band over time is itself filtered, here low-passed, and
 the carrier is kept [At03] (abstract only). Papers on neural vocoders confirm the kind of defect ("short-term
 fluctuation in high-frequency signals", metallic and hissing artifacts) but give no repair [SG21] (search summary
-only). The engine's own header says its hypothesis is "not yet confirmed on a Suno recording". That is still so.
+only). **So the method below is my own, not a published one.** The engine's own header says that this kind of fizz is
+"not yet confirmed on a Suno recording". That is still so.
 
 **What the test does.** `gen::addFizz` splits the song above 5 kHz into 1/3-octave bands with ordinary filters
 (band = high-pass minus the next high-pass) and gives each band a new random gain every 8 ms (2 / 4 / 8 dB
 standard deviation). Gate 7 then measures the waveform error against the clean song in 4-20 kHz.
 
-**Test fairness finding 4 (tests not changed).** Those band filters also turn the phase. A de-flicker can put the
-level of a band back; it cannot know the phase. Measured with the clean song known, the gain per band and frame
-that makes the waveform error smallest (least squares, up to +-12 dB, four transform sizes from 2.7 to 21 ms):
+**Where 1.3.1 falls short.** It only lowers single upward spikes (a band-frame over both neighbours); flicker goes both
+ways, and the band filters turn the phase as well. Full mix: nothing found at any level. Held voice: 0.00 / 1.37 / 0.47 dB.
 
-| fizz | held voice, best possible | full mix, best possible | mark |
-|---|---|---|---|
-| light (2 dB) | 2.5 to 2.75 dB | 2.0 to 2.5 dB | 3 dB |
-| medium (4 dB) | 3.0 to 3.35 dB | 3.2 to 4.0 dB | 3 dB |
-| heavy (8 dB) | 6.8 to 7.1 dB | 8.5 to 9.3 dB | 3 dB |
+**A mistake of mine, corrected.** The first try (2026-12-24) ended with "light and medium are out of reach": the best
+gain per band and moment, with the clean song known, gives only 2.5 dB on the held voice. That is true of band levels. It
+is not the limit. A held note's harmonics can be put right one by one, level and phase, and that goes well past it.
 
-(seeds 31 and 7). So no level repair can pass the light rows, with the answer in hand; medium would need more
-than 90% of the best possible. Only heavy is open. A fair fizz test would flicker the level without turning the
-phase, or measure the level of the bands instead of the waveform. Changing the test is the owner's call.
+**What was built** (`engines/defizz/SteadyHarmonics.*`). In single bands and moments a flicker cannot be told from the
+sound. In a held note it can: turned to 0 Hz along the note's own pitch line, each harmonic is a steady line, and the
+flicker is what shakes it.
 
-**Where 1.3.1 falls short.** It only lowers single upward spikes (a band-frame over both neighbours); flicker goes
-both ways. Full mix: nothing found at any level. Held voice: 0.00 / 1.37 / 0.47 dB with the engine alone.
+1. The notes and pitch lines come from Harmonic Integrity's finder (item 6): 0.4 s or longer.
+2. A note is fizzy only if all of this holds: harmonics from 5 kHz up shake by 0.35 dB or more, and three times as much as
+   those at 1 to 3 kHz; neighbours shake together (a band flickers as a whole; breath and drums do not do that);
+   harmonics an octave apart do not (tremolo and pumping move them all); the shake is quick and never repeats (a phaser
+   or a filter sweep is slower, or comes round again).
+3. Each harmonic from 4 kHz up goes back to its own level and phase averaged over +-60 ms, by what it does together with
+   its neighbours. What one harmonic does alone is the singer's own and stays. What the low harmonics do in level stays too.
+4. Under other sounds only the part that stands out of them goes. They are read half way between two harmonics, after a
+   first pass has cleared the fizz from there. Loud hi-hats: less is taken out, or nothing.
+5. The note is measured again. If it does not shake by a third less, it is left alone.
 
-**What was tried (scratch probes only, nothing in the app).**
+The old spike rule still covers everything outside such notes, unchanged.
 
-- Even out each band's fast level against its own 80 ms median, both ways, keeping what all bands do together:
-  held voice 1.6 / 1.3 / 1.1 dB, full mix -0.4 / 0.3 / 0.9 dB.
-- The same without keeping the common part: heavy 3.8 dB (voice) and 6.6 dB (mix), but light fizz in the mix gets
-  8.9 dB WORSE, and a clean mix is changed by -35 dB re song: it flattens the hi-hats' own grain.
-- Step by step on the flicker's own 8 ms clock, clock given: no better (heavy 2.0 / 3.5 dB with a trust factor
-  read from the song; 3.5 / 6.7 dB without it, with the same harm to light and clean).
-- Why it cannot be told apart in a mix: the clean test mix already moves 7.0 dB from step to step in these bands
-  (hi-hats are noise bursts); with heavy fizz it is 8.4 dB. On the clock against off the clock: 1.031 (clean) and
-  1.037 (heavy fizz). There is nothing to hold on to. On the held voice heavy fizz does show (4.3 dB against 1.3).
+**Safety checks (item 20).** Before, they threw out half and more of what little there was. Now the change is credited as
+the repair only at harmonics of the notes found, only where the harmonic got steadier, only at its old average level and
+only where it stands out of its surroundings. Seven repairs broken on purpose (too loud, too soft, slow and fast wobble,
+random jumps, harmonics moved, bits cut out), alone and with a band 6 dB down: 42 cases. 16 were thrown out, 23 cut back to
+half or less, 3 kept more (all three still nearer to the clean song than before). Four of the 42 came out slightly worse than the
+fizzy song (0.1 to 2.3 dB more error).
 
-**Where this leaves item 1.** Not fixed, and not honestly fixable against this test at light and medium. What
-would move it: a real song with the fizz in it (so the defect is known and not guessed), or the owner's OK to
-make the test's fizz phase-neutral. Until then the engine is left exactly as it was.
+**Gate 7, held voice, before and after (Linux; the marks are not changed).**
+
+| fizz | defect drop before | after (mark 3 dB) | share kept by the safety checks (mark 70%) | music harm (mark 0.5 dB) |
+|---|---|---|---|---|
+| light (2 dB) | 0.00 | 7.80 | 100% | 0.01 |
+| medium (4 dB) | 0.91 | 7.18 | 100% | 0.07 |
+| heavy (8 dB) | 0.20 | 5.14 | 100% | 0.24 |
+
+**Checked beyond the gate.**
+
+- *Fizz made another way* (random gains put straight on the harmonics, 5 to 20 ms clock, no filters): 6.0 / 6.7 / 8.3 dB
+  better, found in 18 of 18 notes, 44.1 to 96 kHz.
+- *Hi-hats over the voice*, from quiet to very loud: +7.4 dB down to 0.0, never worse. A band 6 dB under the voice:
+  2.9 to 4.3 dB better.
+- *Clean sounds* (sung notes with vibrato, slides, breath and tremolo, stems, mixes, phaser, flanger, wah, compressors; 282
+  songs and signals, about 1,900 notes): 2 called fizzy, both a filter jumping about at random, made up for this check.
+- *Speed*, 4-minute stereo song: 18 s to look through a clean one; 2 minutes for the worst case, one fizzy note held all
+  the way.
+
+**Limits.** Only held notes (0.4 s or more) with harmonics over 5 kHz. Not touched: fizz on drums, hats, S sounds and short
+notes. May be missed: heavy fizz on a very low voice (110 Hz), light fizz on a voice whose harmonics drift by 1 dB on their
+own. An erratic random filter effect can be taken for fizz.
+
+**The full mix: not fixed (6 checks, not counted while it is off).** In the test's mix the top end is hi-hat noise. The clean mix already moves by
+7.0 dB from step to step there; with heavy fizz it is 8.4 dB. On the flicker's own clock against off it: 1.031 (clean) and
+1.037 (heavy fizz). There is no steady harmonic to hold on to, and evening the bands out anyway made light fizz 8.9 dB
+WORSE and changed a clean mix by -35 dB. Nothing is done there. Better on stems than on a mix. A real fizzy song would show
+where the defect really sits.
 
 ### Atmos Air Clean, haze (item 4): built
 
@@ -883,7 +942,10 @@ the direct-to-reverberant ratio. [L01][H07]
 **What the repair must do.** Estimate the decay from the material, subtract only the predicted late tail, keep the
 direct sound and early part, and work on a vocal stem as well as a full mix.
 
-### Space Reclaim (item 14): not fixed; most of the test's marks are out of reach (owner's call)
+### Space Reclaim (item 14): DROPPED, not fixed (owner's decision, 2026-12-25)
+
+**Off in this version. Nobody can switch it on and its checks are not run or counted.** It never reached the marks, and a second opinion (built and
+tested by the owner) did not pass either. The code is kept. What was found while it was worked on:
 
 **What 1.3.1 does on the test (Linux, seed 31).** The engine alone scores 0.00 to 0.15 dB on all nine cases (three
 materials, three room sizes). At the light level it does not offer a repair at all.
@@ -913,10 +975,7 @@ seven of nine cases (by 0.5 to 7.1 dB), gained 0.3 to 0.6 dB on two, and changed
 -7.8 dB (vocal) and -17.7 dB (drums) re the song. A held note and a repeating drum pattern are predictable from their
 own past, so the method removes them with the room. It is built for speech.
 
-**Not changed.** The engine is exactly as in 1.3.1. Possible ways on, for the owner to choose: (a) keep the measure
-and accept that five of nine marks cannot be met; (b) measure the room where it is heard, in the gaps and tails where
-the dry original is quiet, and keep the 3 dB mark there; then rebuild the estimator against that. Nothing is claimed
-for item 14.
+**Not changed.** The engine is exactly as in 1.3.1. Nothing is claimed for item 14.
 
 ## Items 15, 19. Stem bleed removal
 
@@ -1048,9 +1107,9 @@ a quiet copy of another): **0 of 144 stem sets**. The drones that lost 7 to 8 dB
 
 - *Haze/shimmer, -49.4 dB: fixed, see "Shimmer rule and sung vibrato" under items 1 and 4.* Now -67.6 dB (smooth
   voice: -84.0).
-- *Click repair, -40.9 dB: the real clicks in the test's voice* (fairness finding 6). Still there, so the gate's
-  check "undamaged original changes by no more than -60 dB" **still fails** (it reads -39 to -51 dB on the four songs). With the
-  smooth voice the whole chain reads -84.0 dB and it would pass. That needs the owner's OK for the test voice.
+- *Click repair, -40.9 dB: the real clicks in the test's voice* (fairness finding 6). Gone since the test voice is smooth (owner's
+  answer A, 2026-12-25): the whole session now changes the clean vocal
+  stem by -84.0 dB (mark -60) and the check passes.
 
 **Known limits.** It needs the other stem loaded and sample-aligned: a leak
 with a delay of more than a fraction of a millisecond (microphone bleed) is not found and stays with the old stage.
@@ -1059,7 +1118,8 @@ bleed in AI-separated stems is a fixed copy at all is **not known**: no real ste
 
 ## Items 5, 18. Sibilance Zero (harsh S)
 
-**Status: ON since 2026-12-24 (owner's go). On 2026-12-25 the full mix was added: see "In a full mix" below.**
+**Status: ON for vocal stems (2026-12-24) and for full mixes (2026-12-25, the owner's final word: an earlier note that dropped the full mix was wrong). Two parts work
+together in a mix: see "In a full mix" and "Hats to one side" below. All the full-mix checks count.**
 
 **Published method (looked up).** Split-band or spectral de-essing: detect S sounds by the ratio of energy in the
 sibilant band to the whole voice, then turn down only that band, only while the S lasts, only by the excess. [M-de][AV]
@@ -1178,7 +1238,40 @@ untouched but for one S at the line in one song (-70 dB).
 Awkward drums added to clean songs (snares, claps, dull and bright shakers, dull and open hats, crashes, risers, brushed snares, rim noise; 8 songs, 17 or more hits each): untouched, except
 one rim-noise hit in each of 3 songs (-44 to -58 dB of the song) and one moment of a crash in one song (-60 dB, through the old rule).
 
-**Thin:** the light case passes by 0.05 dB on the gate song.
+**Thin:** the light case passed by 0.05 dB on the gate song; with the zip's part (next) it is 8.22 dB.
+
+**Hats to one side: the owner's zip (added 2026-12-25, `stereoSibilants` in `engines/clean/AutoChain.cpp`, made from c8ebdbf).** When the hats sit left or right of the singer,
+the singer's own part can be worked out from the two channels: the place of a sound is side over middle, (L-R)/(L+R). The code finds the singer's place from the
+sung notes and the hats' place from the top end, takes the hats out for *listening* only, looks for S sounds in what is left, and turns down the real mix there with one gain
+for both channels. It acts only when at least three S sounds stand 3 dB or more over the line.
+
+How the two parts share the work: the zip's part goes first. What it leaves (an S alone in a break of the voice, a song with one or two loud ones) goes to the hat finder
+above, and no S is turned down twice. With centred hats, a mono file or a vocal stem it steps aside, and the older parts work alone.
+
+| gate 7, whole chain, safety checks on, Linux; mark 3 dB | light | medium | heavy | clean mix |
+|---|---|---|---|---|
+| full mix, song 31 (the gate's own) | **8.22** | **4.74** | **5.40** | untouched |
+| song 7 | 8.17 | 9.70 | 7.81 | untouched |
+| song 1234 | 8.27 | 9.78 | 7.79 | untouched |
+| song 99 | 7.10 | 8.93 | 8.00 | untouched |
+| song 5 | 8.89 | 10.35 | 8.03 | untouched |
+| *before the zip, song 31* | *3.05* | *5.19* | *4.87* | *untouched* |
+| hats moved to the middle, song 31: zip alone | 0.00 FAIL | 0.00 FAIL | 0.80 FAIL | untouched |
+| the same: both parts, as shipped | 3.16 | 5.27 | 6.87 | untouched |
+
+All 20 Sibilance checks (stem and mix) pass on all five songs. The rows with the hats in the middle are a side test on a scratch copy, not part of the test set.
+
+**The limits, plainly.**
+- **The zip's part only helps when the hi-hats are panned away from the singer. With centred hats it does nothing.** There the hat finder has to do it alone; on three made-up
+  songs it passed (3.16, 3.14 and 3.98 dB on light, just over the mark), and that is thin.
+- **On 5 real songs the zip's part could not find the singer and fell back to the old way** (the owner's own test, not repeated here). So on real mixes, expect the fallback.
+- What it did on a real mix (the owner's test on a mix of the "No Brakes" stems, with the version of c8ebdbf): 21 loud S sounds turned down, and the voice was the
+  loudest thing up there on all 21. The hat finder came after that version and **has not been run on a real song**.
+
+**A fault in the zip's part, found and fixed here.** A shaker, a dull crash or a noise riser *in the middle* has the singer's place, so it was taken for an S and cut by up to 12 dB
+(24 of 168 songs with awkward drums added changed by -26 to -39 dB of the song). Two rules stop that: the sound must have the shape of an S in short windows (starts and ends, holds for 55 ms
+or more, first half as loud as the second, fewer than eleven alike in four seconds), and in the hat finder a sound is left alone when most of its kind are struck, not held.
+Now none of the 168 changes, also with the added drums exactly in the middle. New unit test: `sibilance_line_leaves_noise_in_the_singers_place_alone` (12 of its 18 checks fail without the fix).
 
 **A thin margin on the stem (test fairness note, tests not changed).** On the vocal stem a natural S (-8 +/- 2 dB
 re the voice) and a "light" too-loud S (+4 dB) touch, so the light row only passes with the line set where this
@@ -1197,7 +1290,7 @@ of 5 seeds.
 - The 50 ms release of the cut reaches a little past the end of the S (measured -61 to -73 dB re song outside
   the S sounds, 80 ms edge left out).
 
-**Not proven.** No real singer was tested: the repo holds no vocal recording long enough. Not judged by ear.
+**Not proven.** No real singer was tested in this repo; the owner's own runs on real songs are named above. Not judged by ear.
 
 ### Gate 8 label test: a song that really cannot be repaired (owner's instruction, 2026-12-24)
 
@@ -1215,7 +1308,10 @@ whistle (partly removed), a file of nothing but noise (partly removed), a clean 
 
 Result (Linux): the self-check passes again, and the two checks run again and **fail**: after a restore that
 changed nothing the app says "Restored. ... Removed: -400.0 dB re the song." and exports a file named
-`_RESTORED`. The marks are the same. The app bug is not on the repair list and is not fixed.
+`_RESTORED`. The marks are the same.
+
+**The app bug is fixed (2026-12-25, owner's answer E).** When no repair was kept, or what was kept changed nothing you could measure (-120 dB of the song), the app says NOTHING REPAIRED and
+names no file `_RESTORED`: on screen, in one-press AUTO RESTORE, on the command line and in the assistant. Both checks pass.
 
 ## Item 7. Resonance Guard (ringing, whistles)
 
@@ -1374,7 +1470,7 @@ voices, 2 and 4 singers in unison, octave and third doubles, detuned synths, sti
 **Requirement.** Every engine must abstain unless its own defect is proven. A clean song in gives the same song out
 (change at or below -60 dB).
 
-### Status: cause found, no app code changed. The test song is not clean (owner's call) (2026-12-24)
+### Status: the test song was not clean; fixed in the test song with the owner's OK (2026-12-25), no app code changed
 
 **The check.** Gate 5 runs one-press AUTO RESTORE on the test's clean 30 s song. It reads -55.2 dB (mark -60 dB), the
 same on Linux and Windows.
@@ -1402,12 +1498,11 @@ repairs and AUTO RESTORE changes it by **-70.0 dB**: the check passes with the a
 proposes 12 repairs there; they are the -70 dB.)
 
 **So.** On this check the app is doing its job: it finds real steps and repairs them. A real voice has no harmonics
-switched on mid-wave. The fix belongs in the song maker, one line, and it changes every test song a little, so every
-number on this branch would move slightly. That is a change to the tests and is the owner's call. Until then this
-check stays failing and is not touched. The same clicks are half of item 19 (below, stem bleed).
+switched on mid-wave. The fix belonged in the song maker, one line, and it changes every test song a little, so every
+number on this branch moved slightly. **The owner said yes on 2026-12-25 (answer A).** The marks are the same. The same clicks were half of
+item 19 (stem bleed).
 
-**Not proven.** That nothing else in the test set moves for the worse with the smooth voice: only the checks named
-here were rerun on the scratch copy.
+**Result.** AUTO RESTORE changes the clean song by -70.0 dB (mark -60): passes.
 
 ## Item 20. Safety checks
 
@@ -1415,10 +1510,12 @@ here were rerun on the scratch copy.
 Clicks, crackle, clipping, thumps, hum, resonances, hiss, haze and S sounds already had their credit. Warble (item 6)
 and shimmer (item 4) are done.
 
-**Fizz and vocal room are not credited, on purpose.** Credit is given for a defect the engine has proven, and it says "count this change as
-the repair". For these two the engine alone does not do the job yet (fizz 1.3 dB, vocal room 0.06 dB, mark 3 dB), so there is no proven defect to
+**Fizz on held notes (item 1): credited** under the tight conditions listed there. Not in use while Fizz Eraser is off.
+
+**Vocal room is not credited, on purpose.** Credit is given for a defect the engine has proven, and it says "count this change as
+the repair". Here the engine alone does not do the job yet (0.06 dB, mark 3 dB), so there is no proven defect to
 credit, only a change. Letting it through in full would let an unproven change past the checks, which is what they are there to stop. The credit
-comes with the repair (see items 1 and 14 for why those wait on the owner).
+comes with the repair, and Space Reclaim is dropped (item 14).
 
 **Tempo check: it heard a beat in a held note (fixed 2026-12-24).** The check first asks whether the original has a beat:
 the best lag of the onset autocorrelation had to reach 1.5 times the mean. The random flutter of one held note passes
@@ -1516,8 +1613,10 @@ with the engine):
 | | light | medium | heavy |
 |---|---|---|---|
 | full mix made at 32 kHz, filter leaks at -40 / -30 / -20 dB | 34.6 | 35.0 | 34.8 |
-| vocal stem made at 24 kHz, filter leaks at -40 / -30 / -20 dB | 38.2 | 38.2 | 38.2 |
-| full mix made at 44.1 kHz, cubic / straight line / nearest sample | 46.8 | 35.3 | 9.0 |
+| vocal stem made at 24 kHz, filter leaks at -40 / -30 / -20 dB | 62.5 | 68.0 | 69.4 |
+| full mix made at 44.1 kHz, cubic / straight line / nearest sample | 46.8 | 35.2 | 9.0 |
+
+(Until 2026-12-25 the vocal row used the bass stem by mistake: 38.2 on all three.)
 
 A wider table (voice, keys, bass and drum stems and the full mix, seven conversions each from 16 to 44.1 kHz, 35 cases): 30 found, 3 to 84 dB better, none worse. The 5 left alone
 were fainter than -69 dB under the song.
@@ -1554,29 +1653,41 @@ found and **no published method**. What is built here is our own, from textbook 
    drop at the gain that is now known, 5 ms at a time.
 3. Proof on the wave itself: at both edges the notes as they would have run on, times one straight fade and one gain, must explain nearly all of the sound, and far better than "nothing fell".
 4. A repair that would leave a spike at an edge is dropped. Dips that keep time are an effect: all of them are left alone. So is a song full of sharp falls that never come back sharply.
-5. Repair: divided by the gain. The safety checks credit the change inside the drop.
+5. A drum hit in the middle hides a small step from left and from right, but it cancels in what the two *differ* by. So that difference is searched too (its largest part, so it is
+   not blind when one side dominates). What is found there counts only if the middle names the same gain at one edge at least, and **no pitch range of the middle stays where it was**:
+   when one wide instrument plays softer by itself, the rest of the song stands still and gives it away.
+6. When only one channel falls, the other one is the witness: it kept playing. The first is compared with it, and at least five bands must agree or the proof must be a hundred to one.
+7. An edge that is only just proven is looked for again within 20 ms, now that the gain is known.
+8. Repair: divided by the gain. The safety checks credit the change inside the drop.
 
 **Numbers** (Linux, gate 7, whole chain with safety checks; error against the clean song, mark 3 dB; six drops in 10 seconds at drawn moments, 30 to 200 ms, edges 1 to 6 ms):
 
-| | 6 dB | 12 dB | 20 dB |
+| | 6 dB | 12 dB | 20 dB | first version, 2026-12-25 morning |
+|---|---|---|---|---|
+| vocal stem | 13.85 | 13.90 | 13.94 | 3.57 / 3.28 / 3.30, but that row used the bass stem by mistake |
+| full mix | 7.81 | 8.72 | 8.85 | **1.33 FAIL** / 4.23 / 4.63 |
+| full mix, left channel only | 33.28 | 31.56 | 29.36 | **1.35 FAIL** / 4.21 / 4.22 |
+
+The full mix of gate 2 (another song, 12 dB drops), which read 1.76 (FAIL) before, reads 10.62 now.
+
+The number says how many of the six were found: each one found is nearly gone, each one missed stays. So it moves with the drawn moments. Ten full mixes with six drops a channel:
+
+| drops found | 6 dB | 12 dB | 20 dB |
 |---|---|---|---|
-| vocal stem | 3.57 | 3.28 | 3.30 |
-| full mix | **1.33 FAIL** | 4.23 | 4.63 |
-| full mix, left channel only | **1.35 FAIL** | 4.21 | 4.22 |
+| both channels fall | 88 of 120, 8 of 10 songs over 3 dB | 100 of 120, 9 of 10 | 102 of 120, 10 of 10 |
+| one channel falls | 53 of 60, 10 of 10 songs | 57 of 60, 10 of 10 | 53 of 60, 8 of 10 |
 
-The number says how many of the six were found: each one found is nearly gone, each one missed stays. With other drawn moments the vocal stem reads 2.8 to 30 dB and the mix 0.2 to 7 dB.
-The full mix of gates 2 and 5 (another song, 12 dB drops) reads **1.76 and 1.81, FAIL**.
-
-- Found: 318 of 432 drops in keys, bass, voice, plucked strings and mixes (12 songs, 3 depths). Every single one came at least 10 dB nearer to the clean song; the gain is off by 2.4 dB at worst, mostly under 0.5 dB.
-- New full mixes only: 24 / 34 / 35 of 60 found at 6 / 12 / 20 dB. In a 4-minute song with 8 drops: all 8, both channels, nothing else.
-- Untouched, bit for bit: clean mixes, stems and lab sounds; 120 synth tunes made to look like drops (notes let go and struck again); 216 songs with meant dips (pumping, tremolo, 16th gates, stops).
-- Time: 4 to 5 s for a 4-minute song, 12 s with 60 drops in it. A dense chopped synth is slower (about 5 s for 30 s of music).
+- Five more one-channel drops (four at 6 dB, one at 12 dB) were found with one edge 14 to 20 ms short: that bit of the drop stays quiet. Nothing that was not a drop was touched.
+- One instrument that plays softer by itself for a moment (the case that fooled the first try at step 5): 180 songs, 0 touched.
+- Untouched, bit for bit: clean mixes, stems and lab sounds; synth tunes made to look like drops (notes let go and struck again); meant dips (pumping, tremolo, 16th gates, stops).
+- Time for a 4-minute song: 13 s clean, 15 s with 8 drops (all 16 channel drops found), 27 s with 60.
 
 **What was tried and thrown out.** Placing an edge band by band (wrong in weak bands): now on the added-up wave. Judging only the bands that can tell: one more drop found, one synth tune
 wrongly changed. Allowing edges longer than 8 ms: synth releases were taken for drops.
 
 **Known limits.**
-- An edge right under a drum hit or a new note is often missed, most of all when the drop is only 6 dB. Then the drop stays as it is.
+- An edge right under a drum hit or a new note can still be missed: about one drop in four at 6 dB, one in six at 12 and 20 dB (made-up mixes). Then the drop stays as it is.
+- The end of a drop can come out up to 20 ms short. That moment stays quiet.
 - Nothing is found in drums or hats alone: no notes run on there.
 - Only drops of 4 to 26 dB, 25 to 300 ms, with edges up to 8 ms. Not jumps to a louder level, not slow fades, not full silence (that is a gap).
 - One single meant dip that looks exactly like a fault (a one-off gate) cannot be told from one. Switch the module off then.
