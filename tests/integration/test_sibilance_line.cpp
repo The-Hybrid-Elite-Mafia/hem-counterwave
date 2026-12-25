@@ -197,3 +197,90 @@ TEST(sibilance_line_off_is_the_old_rule) {
         CHECK(changeDb(a, s.loud) > -90.0); // the old rule still acts
     }
 }
+
+// ---- the same rule in a full mix with hats (HatSibilance.h) ----
+
+namespace {
+struct MixSong {
+    AudioBuffer natural, loud;
+    std::size_t sounds = 0; // S sounds in it
+};
+
+// The lab voice over plucked strings, with closed hats every 230 ms: at least half of the S sounds share their moment
+// with one. The hats are noise above 7 kHz that dies away in 20 ms, a little to the right.
+AudioBuffer hats(std::size_t frames, double fs, double level, unsigned seed) {
+    AudioBuffer h(2, frames, fs);
+    std::uint64_t s = seed * 2654435761u + 12345u;
+    auto uniform = [&] {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        return static_cast<double>(s >> 40) / 8388608.0 - 1.0;
+    };
+    const double a = std::exp(-2.0 * 3.14159265358979 * 7000.0 / fs);
+    for (double t = 0.1; t + 0.2 < static_cast<double>(frames) / fs; t += 0.23) {
+        const auto at = static_cast<std::size_t>(t * fs);
+        double x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 0.0;
+        for (std::size_t i = 0; i < static_cast<std::size_t>(0.09 * fs) && at + i < frames; ++i) {
+            const double x = uniform();
+            const double y = a * (y1 + x - x1), z = a * (y2 + y - x2); // two one-pole high-passes
+            x1 = x; y1 = y; x2 = y; y2 = z;
+            const double v = level * z * std::exp(-static_cast<double>(i) / (0.02 * fs));
+            h.channel(0)[at + i] += 0.6 * v;
+            h.channel(1)[at + i] += v;
+        }
+    }
+    return h;
+}
+
+MixSong mixSong(unsigned seed, double boostDb, double fs = kFs) {
+    MixSong m;
+    const auto voice = lab::makeCleanStereo(lab::Material::HarmonicVoice, fs, 12.0, seed);
+    std::vector<std::pair<std::size_t, std::size_t>> where;
+    const auto ess = lab::makeSibilance(voice, kNaturalDb, seed + 21, &where);
+    const double body = std::sqrt(lab::bandEnergy(voice, 20.0, 20000.0) / static_cast<double>(2 * voice.frames()));
+    m.sounds = where.size();
+    m.natural = voice;
+    lab::addInto(m.natural, hats(voice.frames(), fs, 2.0 * body, seed));
+    m.loud = m.natural;
+    lab::addInto(m.natural, ess);
+    lab::addInto(m.loud, ess, std::pow(10.0, boostDb / 20.0));
+    return m;
+}
+
+double closer(const MixSong& s, const AudioBuffer& out) {
+    return db(lab::bandEnergy(diff(s.loud, s.natural), 4000.0, 13000.0) / lab::bandEnergy(diff(out, s.natural), 4000.0, 13000.0));
+}
+} // namespace
+
+TEST(sibilance_line_finds_a_loud_s_beside_the_hats_of_a_mix) {
+    for (double fs : {44100.0, 48000.0, 96000.0})
+        for (double boost : {10.0, 14.0}) {
+            const auto s = mixSong(5, boost, fs);
+            clean::ChainReport rep;
+            const auto out = run(s.loud, clean::Preset::GentleClean, &rep);
+            INFO("mix with hats, %.0f Hz, S +%.0f dB: %zu of %zu S turned down, error 4-13 kHz down %.1f dB", fs, boost, rep.sibilants.size(), s.sounds, closer(s, out));
+            CHECK(rep.sibilants.size() * 10 >= s.sounds * 7);
+            CHECK(rep.sibilants.size() <= s.sounds);
+            CHECK(closer(s, out) >= 3.0);
+        }
+}
+
+TEST(sibilance_line_leaves_a_clean_mix_with_hats_alone) {
+    for (unsigned seed : {5u, 6u, 7u}) {
+        const auto s = mixSong(seed, 0.0);
+        clean::ChainReport rep;
+        const auto out = run(s.natural, clean::Preset::DeepClean, &rep);
+        INFO("clean mix with hats and natural S, seed %u: %zu turned down, change %.1f dB re song", seed, rep.sibilants.size(), changeDb(out, s.natural));
+        CHECK(rep.sibilants.empty());
+        CHECK(changeDb(out, s.natural) < -200.0);
+    }
+}
+
+TEST(sibilance_line_keeps_the_hats_level_beside_a_loud_s) {
+    // What the repair takes out is the S: where there is no S, the hats come back bit for bit but for rounding, and the
+    // top end (13-16 kHz), where the hats are and an S is not, keeps its level over the whole song.
+    const auto s = mixSong(5, 14.0);
+    const auto out = run(s.loud, clean::Preset::DeepClean);
+    const double top = db(lab::bandEnergy(out, 13500.0, 16000.0) / lab::bandEnergy(s.loud, 13500.0, 16000.0));
+    INFO("13.5-16 kHz changes by %.3f dB", top);
+    CHECK(std::fabs(top) < 0.05);
+}

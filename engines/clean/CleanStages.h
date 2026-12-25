@@ -54,7 +54,10 @@ struct StageStats {
     // Stage 3, line rule: sibilants over the line that were left alone because the file has nothing above 13 kHz, so
     // they could not be told from a cymbal.
     std::size_t undecidedSibilants = 0;
+    std::size_t hatHits = 0; // stage 3 in a song with hats (HatSibilance.h): hits their level was learned from
 };
+// The same numbers for a gain field made elsewhere, over the bins between two frequencies.
+StageStats gainStats(const Field& gains, double sampleRate, std::size_t fftSize, double loHz, double hiHz);
 
 // Stage 2. Digital haze: above ~2 kHz (smooth 2-5 kHz onset) each bin's haze floor is tracked by minimum statistics
 // (lowest ~150 ms-smoothed power over a ~2 s window, x2.5 bias). Energy near that floor is removed by spectral subtraction

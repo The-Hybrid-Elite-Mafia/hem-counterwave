@@ -60,7 +60,7 @@ Last Windows run read in full: commit c8ebdbf (Alias Guard, run 51757079663): un
 | 6 | Codec Recovery (13) | passes, 10 of 10 |
 | 7 | Resonance Guard, ringing and whistles (7) | passes, 20 of 20 |
 | 8 | Atmos Air Clean, the haze half (4) | passes, 10 of 10 |
-| 9 | Sibilance Zero on a vocal stem, clean song untouched (5, 18), line rule on with the owner's OK | stem and clean checks pass; full mix: see half done |
+| 9 | Sibilance Zero (5, 18), line rule on with the owner's OK; **new: also in a full mix with hats** | stem and clean checks pass; full mix: passes on Linux (3.05 / 5.19 / 4.87 dB), Windows still to be read |
 | 10 | Label test (gate 8) given a song that really cannot be repaired | the two checks run again and fail, as they should: the app bug is real (see "waiting") |
 | 11 | Transient Forge (12) and the drum-hit part of the safety checks (20) | passes, 10 of 10; its unit tests pass there too |
 | 12 | Stem bleed removal (15) and the shimmer rule's harm to sung notes (part of 19, 4) | 10.94 / 9.92 / 7.47 dB; 9 of 10: the clean-vocal-stem check fails until the test voice is settled |
@@ -75,10 +75,9 @@ Last Windows run read in full: commit c8ebdbf (Alias Guard, run 51757079663): un
 
 | repair (list item) | where it stands | checks still failing |
 |---|---|---|
-| Sibilance Zero, full mix (5) | Reads 0.00 / 0.00 / 0.80 dB. In the test mix a hi-hat lands on most S sounds; needs an S finder that works under a hat. Not built. Gate 5's "spectral repair" check (2.914 dB, mark 3) is the same question. | 5 (gate 7), 1 (gate 5) |
 | Fizz Eraser (1) | Not fixed. Light and medium are out of reach as the test is built (fairness finding 4). | 12 (gate 7), 1 (gate 2), 2 (gate 5) |
 | Space Reclaim (14) | Engine not changed. 5 of the 9 marks cannot be met on the test's measure even with the answer known (fairness finding 5). | 18 (gate 7), 1 (gate 2), 2 (gate 5) |
-| Dynamic Integrity (23), 6 dB drops in a full mix | 1.3 dB (mark 3). A drum hit or a new note right on an edge hides so small a step; 12 and 20 dB pass. | 2 (gate 7) |
+| Dynamic Integrity (23), drops in a full mix | 1.3 dB (mark 3). A drum hit or a new note right on an edge hides so small a step; 12 and 20 dB pass there. On the song gates 2 and 5 use, 12 dB drops read 1.76 and 1.81 dB: too few of the six are found. | 2 (gate 7), 1 (gate 2), 1 (gate 5) |
 | AUTO RESTORE on a clean song (16) | Cause found: the test song's voice has real clicks (fairness finding 6). App not changed. | 1 (gate 5) |
 | Safety checks (20) | Drum hits, warble, shimmer done. Fizz and vocal room are not credited on purpose: see item 20. | in the rows of those repairs |
 
@@ -89,7 +88,7 @@ Last Windows run read in full: commit c8ebdbf (Alias Guard, run 51757079663): un
 
 ### Next, in this order
 
-1. Sibilance Zero on a full mix (5), Fizz Eraser (1), Space Reclaim (14): one more honest try each.
+1. Fizz Eraser (1), Space Reclaim (14): one more honest try each.
 2. Your answers at the top of this file; then the Windows installer (24).
 
 ---
@@ -1060,7 +1059,7 @@ bleed in AI-separated stems is a fixed copy at all is **not known**: no real ste
 
 ## Items 5, 18. Sibilance Zero (harsh S)
 
-**Status: built and tested, switched OFF on this branch until the owner says go** (see "Why it is off").
+**Status: ON since 2026-12-24 (owner's go). On 2026-12-25 the full mix was added: see "In a full mix" below.**
 
 **Published method (looked up).** Split-band or spectral de-essing: detect S sounds by the ratio of energy in the
 sibilant band to the whole voice, then turn down only that band, only while the S lasts, only by the excess. [M-de][AV]
@@ -1155,20 +1154,42 @@ mark at every level, also with the vocal at a normal level, and two "70% of the 
 medium) read zero because the rule does nothing there; heavy keeps its 70% mark. Spectral-slot failed checks on
 the new song: 13 (rule off) -> 10 (rule on). Why the mix is not repaired: see the first known limit below.
 
+**In a full mix (built 2026-12-25, `engines/clean/HatSibilance.h`).** In a mix a hi-hat lands on or next to most S sounds, and the rule above leaves
+anything with a hit on it alone. No published method for S sounds *under* a hat was found (two searches; the usual advice for a finished mix is to de-ess the
+mid channel only [iZ-m][SA-m], which helps only when the hats sit at the sides). What is built rests on the same known fact as the cymbal test above: a hat is as strong per Hz
+at 13-16 kHz as lower down, an S falls away there. So:
+
+1. The top end says how loud the hats are at every moment. What they hold in each band below is learned from the song's own hits (8 at least).
+2. What is left in 4.5-12 kHz is searched in short windows (11 ms), because a long window smears a hat over the S beside it. An S holds for 45 ms or more (30 ms where a hat covers a part)
+   at one level; a struck sound dies away; a riser grows; a wash is still there behind the next hat; a snare brings up 2-4 kHz too; eleven of a kind in four seconds are a shaker.
+3. The line is 7.3 dB under the level of **500 Hz to 4 kHz**. On a lone voice that is the same line as before; bass and kick no longer lift it.
+4. Only the S part of each band comes down, to the line, by at most 6 dB (Gentle) or 12 dB (Deep). The hats keep their level. An S within 0.2 dB of the line is left alone.
+5. A song without hats (a vocal stem) goes through the old rule, bit for bit.
+
+| gate 7, whole chain, safety checks on (Linux; the Windows song gives the same) | light | medium | heavy |
+|---|---|---|---|
+| full mix, before | 0.00 FAIL | 0.00 FAIL | 0.80 FAIL |
+| full mix, now | **3.05** | **5.19** | **4.87** |
+| vocal stem, now (unchanged) | 4.00 | 10.45 | 7.86 |
+
+Clean full mix: untouched, bit for bit. On 14 other test songs (stage alone) light reads 2.5 to 5.3 (one of 14 under 3), medium 5.1 to 8.0, heavy 5.0 to 7.0; the clean mixes were
+untouched but for one S at the line in one song (-70 dB).
+
+Awkward drums added to clean songs (snares, claps, dull and bright shakers, dull and open hats, crashes, risers, brushed snares, rim noise; 8 songs, 17 or more hits each): untouched, except
+one rim-noise hit in each of 3 songs (-44 to -58 dB of the song) and one moment of a crash in one song (-60 dB, through the old rule).
+
+**Thin:** the light case passes by 0.05 dB on the gate song.
+
 **A thin margin on the stem (test fairness note, tests not changed).** On the vocal stem a natural S (-8 +/- 2 dB
 re the voice) and a "light" too-loud S (+4 dB) touch, so the light row only passes with the line set where this
 test voice needs it (8.5 dB); at 9.0 dB a first stand-alone version of the rule already moved the clean stem on 3
 of 5 seeds.
 
 **Known limits.**
-- In a full mix only an S that stands over the level of the whole mix (everything from 100 Hz to 4 kHz, plain
-  level) is turned down. In the test mix the bass and kick set that level, so even the heaviest S only just
-  reaches the line. Judging an S against the voice inside a mix needs the voice separated first; not built.
-  Tried in a scratch copy, not kept: the same line against the A-weighted level (which counts bass for less,
-  as the ear and the study above do; 7.0 dB gives the same stem numbers and an untouched clean mix). In the
-  new test mix it reads 0.50 / 1.45 / 1.47 dB (stage alone), because only 5 to 7 of the 21 S sounds still
-  qualify: a hi-hat lands on or next to most of them, and the rule leaves anything with a hit on it alone.
-  Passing the mix rows needs an S finder that works with a hat on top of the S. That is not built.
+- In a full mix the voice cannot be measured on its own: guitars or synths that fill 500 Hz to 4 kHz lift the line, and a harsh S under them is left alone. The stem is
+  still the better place for this repair.
+- In a mix where the S is hidden by a hat for most of its length (about 1 in 10 in the test songs) it is missed.
+- An S that shares its moment with an open hat or a crash is mostly missed too.
 - The "falls away above 12 kHz" test was tuned on made S sounds (noise from 5 to 10 kHz). A real S that is
   bright above 12 kHz, or a vocal with a strong air boost, would be read as a cymbal and left alone. A dull
   cymbal or shaker (rolled-off top, but not cut off) that swells and holds could be read as an S.
@@ -1544,6 +1565,7 @@ found and **no published method**. What is built here is our own, from textbook 
 | full mix, left channel only | **1.35 FAIL** | 4.21 | 4.22 |
 
 The number says how many of the six were found: each one found is nearly gone, each one missed stays. With other drawn moments the vocal stem reads 2.8 to 30 dB and the mix 0.2 to 7 dB.
+The full mix of gates 2 and 5 (another song, 12 dB drops) reads **1.76 and 1.81, FAIL**.
 
 - Found: 318 of 432 drops in keys, bass, voice, plucked strings and mixes (12 songs, 3 depths). Every single one came at least 10 dB nearer to the clean song; the gain is off by 2.4 dB at worst, mostly under 0.5 dB.
 - New full mixes only: 24 / 34 / 35 of 60 found at 6 / 12 / 20 dB. In a 4-minute song with 8 drops: all 8, both channels, nothing else.
@@ -1676,6 +1698,8 @@ wrongly changed. Allowing edges longer than 8 ms: synth releases were taken for 
 - [M-de] MathWorks, "Split-Band De-Essing". https://www.mathworks.com/
 - [M-cep] MathWorks, "Cepstrum Analysis". https://www.mathworks.com/
 - [AV] Avid, "What is spectral de-essing". https://www.avid.com/
+- [iZ-m] iZotope, "De-essing a master" (search summary only). https://www.izotope.com/en/learn/de-essing-a-master-tools-tips-and-tricks
+- [SA-m] Sage Audio, "De-essing during mastering" (search summary only). https://www.sageaudio.com/articles/de-essing-during-mastering
 - [iZ] iZotope, "How to find and fix resonant frequencies". https://www.izotope.com/
 - [SIB] "Sibilance detection and mitigation", US 10867620 (search summary only).
   https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/10867620

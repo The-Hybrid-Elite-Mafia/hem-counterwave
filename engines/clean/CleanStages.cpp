@@ -107,6 +107,12 @@ void fillStats(const Field& g, std::size_t k0, std::size_t k1, StageStats* st) {
 }
 } // namespace
 
+StageStats gainStats(const Field& g, double fs, std::size_t n, double loHz, double hiHz) {
+    StageStats st;
+    fillStats(g, hzToBin(loHz, fs, n, g.bins), hzToBin(hiHz, fs, n, g.bins), &st);
+    return st;
+}
+
 Hpss computeHpss(const Field& mag, std::size_t timeLen, std::size_t freqLen) {
     Hpss r{Field(mag.frames, mag.bins, 0.0), Field(mag.frames, mag.bins, 0.0)};
     const long ht = static_cast<long>(timeLen / 2), hf = static_cast<long>(freqLen / 2);

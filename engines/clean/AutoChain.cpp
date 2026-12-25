@@ -3,6 +3,7 @@
 #include "engines/clean/FixedLeak.h"
 #include "engines/clean/HazeFloor.h"
 
+#include "engines/clean/HatSibilance.h"
 #include "engines/clean/ResonanceFit.h"
 #include "engines/clean/Sparkle.h"
 #include "engines/clean/SteadyTone.h"
@@ -48,6 +49,7 @@ struct TfCache {
     std::vector<stft::Spectrogram> spec; // per channel
     Field mag;                          // channel-linked magnitude (mean of channels)
     Hpss hp;
+    CloseLook close; // short windows, for S sounds beside a hat (stage 3)
 };
 
 TfCache buildCache(const AudioBuffer& in) {
@@ -59,12 +61,32 @@ TfCache buildCache(const AudioBuffer& in) {
     for (const auto& s : c.spec)
         for (std::size_t i = 0; i < c.mag.v.size(); ++i) c.mag.v[i] += std::abs(s.X[i]) / static_cast<double>(c.spec.size());
     c.hp = computeHpss(c.mag);
+    c.close = closeLook(in, c.n);
     return c;
 }
 
 // Stages 2-4 at per-stage strengths (str[0..2] = stages 2, 3, 4). Returns the combined gain and per-stage gains.
 double hazeFloorCutDb(const ChainSettings& s, double stageStrength) {
     return s.hazeFloorMaxCutDb * std::clamp(stageStrength * s.hazeFloorRatio, 0.0, 1.0);
+}
+
+// Stage 3, line rule: in a song with hats the S sounds are looked for in what the hats leave (HatSibilance.h); in
+// anything else (a vocal stem) the rule of CleanStages.h works on the sound as it is.
+Field lineRuleGains(const Field& m, const Hpss& hp, const CloseLook& close, double fs, std::size_t n, double strength, const ChainSettings& s, StageStats* st,
+                    std::vector<SibilantEvent>* sibilants) {
+    HatSibilance hat;
+    if (s.hatSibilance)
+        hat = hatSibilance(m, hp, close, fs, n, std::clamp(strength * s.sibilanceLineRatio, 0.0, 1.0), s.sibilanceLineMaxCutDb);
+    if (!hat.hats)
+        return sibilanceGains(m, hp, fs, n, strength, s.sibilanceThresholdDb, st, s.sibilanceLineRatio, s.sibilanceLineMaxCutDb, s.sibilanceShaped,
+                              0.0, 0.0, 0.0, s.sibilanceLineDb, sibilants);
+    if (sibilants) *sibilants = hat.events;
+    Field g = hat.gains.v.empty() ? Field(m.frames, m.bins, 1.0) : std::move(hat.gains);
+    if (st) {
+        *st = gainStats(g, fs, n, 4000.0, 13000.0);
+        st->hatHits = hat.hits;
+    }
+    return g;
 }
 
 Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double str[3], StageStats st[3], Field* each = nullptr,
@@ -76,8 +98,7 @@ Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double 
         if (!s.enableStage[k + 2] || str[k] <= 0.0) { st[k] = {}; if (each) each[k] = Field(c.mag.frames, c.mag.bins, 1.0); continue; }
         Field g = k == 0 ? shimmerHazeGains(m, c.hp, fs, c.n, str[k], &st[k], haze, haze ? hazeFloorCutDb(s, str[k]) : 0.0)
                 : k == 1 ? (s.sibilanceLineDb > 0.0
-                                ? sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k], s.sibilanceLineRatio,
-                                                 s.sibilanceLineMaxCutDb, s.sibilanceShaped, 0.0, 0.0, 0.0, s.sibilanceLineDb, sibilants)
+                                ? lineRuleGains(m, c.hp, c.close, fs, c.n, str[k], s, &st[k], sibilants)
                                 : sibilanceGains(m, c.hp, fs, c.n, str[k], s.sibilanceThresholdDb, &st[k], s.sibilanceRatio,
                                                  s.sibilanceMaxCutDb, s.sibilanceShaped, s.sibilanceSongLimitDb,
                                                  s.sibilancePhraseLimitDb, s.sibilanceBurstCreditDb))
@@ -249,8 +270,12 @@ ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& s, Audi
             double largest = 0.0;
             for (const auto& e : r.sibilants) largest = std::max(largest, e.cutDb);
             char b[200];
-            std::snprintf(b, sizeof b, "Stage 3: %zu S sound(s) stood over the line (%.1f dB under the level below 4 kHz) and were turned down, the loudest by %.1f dB.",
-                          r.sibilants.size(), s.sibilanceLineDb, largest);
+            if (st[1].hatHits > 0)
+                std::snprintf(b, sizeof b, "Stage 3: %zu S sound(s) stood over the line (%.1f dB under the level of 500 Hz to 4 kHz) and were turned down, the loudest by %.1f dB; the hats keep their level.",
+                              r.sibilants.size(), kHatSibilanceLineDb, largest);
+            else
+                std::snprintf(b, sizeof b, "Stage 3: %zu S sound(s) stood over the line (%.1f dB under the level below 4 kHz) and were turned down, the loudest by %.1f dB.",
+                              r.sibilants.size(), s.sibilanceLineDb, largest);
             r.notes.push_back(b);
         }
         if (st[1].undecidedSibilants > 0) {
@@ -336,7 +361,8 @@ ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& s, Audi
         if (k == 3 && sr.status == "applied" && s.sibilanceLineDb > 0.0) {
             double largest = 0.0;
             for (const auto& e : r.sibilants) largest = std::max(largest, e.cutDb);
-            sr.numbers.push_back({"line_db_under_body_level", s.sibilanceLineDb});
+            sr.numbers.push_back({"line_db_under_body_level", st[1].hatHits > 0 ? kHatSibilanceLineDb : s.sibilanceLineDb});
+            sr.numbers.push_back({"hat_hits_tracked", static_cast<double>(st[1].hatHits)});
             sr.numbers.push_back({"sibilants_over_the_line", static_cast<double>(r.sibilants.size())});
             sr.numbers.push_back({"sibilants_left_alone_no_top_end", static_cast<double>(st[1].undecidedSibilants)});
             sr.numbers.push_back({"largest_sibilant_cut_db", largest});

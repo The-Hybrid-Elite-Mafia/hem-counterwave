@@ -55,6 +55,9 @@ struct ChainSettings {
     double sibilanceLineDb = kSibilanceLineDb;
     double sibilanceLineRatio = 1.0;    // share of the excess that goes = min(1, stage strength x this)
     double sibilanceLineMaxCutDb = 6.0; // largest cut of one sibilant
+    // Repair list item 5, full mix: with the line rule on, a song with hats has its S sounds looked for in what the hats
+    // leave, and judged against 500 Hz to 4 kHz (HatSibilance.h). false = the line rule alone.
+    bool hatSibilance = true;
     // Repair list items 15 and 19: before the level-based bleed rule, stage 1 looks for fixed leaks (FixedLeak.h: another
     // loaded stem that sits in this one as a fixed copy) and subtracts stage strength x the leak. false = the 1.3.1 stage.
     bool fixedLeak = true;

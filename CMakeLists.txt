@@ -88,6 +88,7 @@ add_library(cw_core STATIC
   engines/clean/CleanStages.cpp
   engines/clean/ResonanceFit.cpp
   engines/clean/SteadyTone.cpp
+  engines/clean/HatSibilance.cpp
   engines/clean/HazeFloor.cpp
   engines/clean/Sparkle.cpp
   engines/clean/FixedLeak.cpp
