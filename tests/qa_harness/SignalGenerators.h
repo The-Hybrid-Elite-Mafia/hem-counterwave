@@ -229,10 +229,13 @@ inline MusicBed musicBed(double fs, double seconds, std::uint64_t seed = 1, bool
             const double env = std::min({1.0, phrase / 0.06, (1.6 - phrase) / 0.08});
             double v = 0.0;
             for (int h = 1; h * f0 < 5000.0; ++h) {
+                // The top harmonic fades in over the last 500 Hz. Switched on and off at full level as the vibrato takes
+                // it over 5 kHz, it put real clicks into the clean songs (docs/REPAIR_RESEARCH.md, finding 6; owner's OK 2026-12-25).
+                const double fade = std::min(1.0, (5000.0 - h * f0) / 500.0);
                 const double fh = h * notes[note];
                 double g = 0.0;
                 for (const auto& fm : formants) g += 1.0 / (1.0 + std::pow((fh - fm[0]) / fm[1], 2.0));
-                v += (0.15 + g) / h * std::sin(h * phase);
+                v += fade * (0.15 + g) / h * std::sin(h * phase);
             }
             L[i] = 0.05 * env * v;
         }
@@ -447,7 +450,8 @@ inline std::vector<std::size_t> addClicks(Signal& x, double perSecond, std::uint
     for (std::size_t k = 0; k < count; ++k) {
         const std::size_t t0 = static_cast<std::size_t>(rng.uniform(0.05, 0.95) * static_cast<double>(x.frames()));
         const int c = static_cast<int>(rng.next() % static_cast<std::uint64_t>(x.channels()));
-        const double a = rng.uniform(0.3, 0.8) * pk * (rng.uniform() < 0.5 ? -1.0 : 1.0);
+        const double size = rng.uniform(0.3, 0.8); // drawn on its own: which of two draws in one expression comes first differs between compilers
+        const double a = size * pk * (rng.uniform() < 0.5 ? -1.0 : 1.0);
         const std::size_t width = k % 3 == 2 ? 3 + rng.next() % 4 : 1;
         for (std::size_t i = 0; i < width && t0 + i < x.frames(); ++i) x[c][t0 + i] = static_cast<float>(x[c][t0 + i] + a * (i % 2 ? -0.6 : 1.0));
         at.push_back(t0);
@@ -464,7 +468,8 @@ inline void addCrackle(Signal& x, double perSecond, std::uint64_t seed) {
         const auto count = static_cast<std::size_t>(perSecond * x.seconds());
         for (std::size_t k = 0; k < count; ++k) {
             const auto t0 = static_cast<std::size_t>(rng.uniform() * static_cast<double>(c.size() - 4));
-            const double a = rng.uniform(0.02, 0.1) * pk * (rng.uniform() < 0.5 ? -1.0 : 1.0);
+            const double size = rng.uniform(0.02, 0.1); // drawn on its own, as in addClicks
+            const double a = size * pk * (rng.uniform() < 0.5 ? -1.0 : 1.0);
             const std::size_t w = 1 + rng.next() % 3;
             for (std::size_t i = 0; i < w; ++i) c[t0 + i] = static_cast<float>(c[t0 + i] + a);
         }
@@ -506,7 +511,8 @@ inline std::vector<std::size_t> addHalfSinePulses(Signal& x, double perSecond, s
         const auto span = x.frames() / count;
         const auto t0 = std::max(next, k * span + static_cast<std::size_t>(rng.uniform(0.0, static_cast<double>(span / 2))));
         if (t0 + len + gap >= x.frames()) break;
-        const double amp = pk * rng.uniform(0.05, 0.4) * (rng.uniform() < 0.5 ? -1.0 : 1.0);
+        const double size = rng.uniform(0.05, 0.4); // drawn on its own, as in addClicks
+        const double amp = pk * size * (rng.uniform() < 0.5 ? -1.0 : 1.0);
         for (std::size_t i = 0; i < len; ++i) {
             const double v = amp * std::sin(kPi * (static_cast<double>(i) + 0.5) / static_cast<double>(len));
             for (auto& c : x.ch) c[t0 + i] = static_cast<float>(c[t0 + i] + v);

@@ -79,7 +79,8 @@ Sung sung(const Signal& lead, double excessDb, std::uint64_t seed) {
         const std::size_t t0 = gen::framesFor(fs, t), len = gen::framesFor(fs, rng.uniform(0.07, 0.13));
         std::vector<double> n(len + 512);
         for (auto& v : n) v = rng.gauss();
-        gen::bandpass(n, fs, rng.uniform(4800.0, 5600.0), rng.uniform(8500.0, 10500.0));
+        const double from = rng.uniform(4800.0, 5600.0); // drawn on its own: which argument is drawn first differs between compilers
+        gen::bandpass(n, fs, from, rng.uniform(8500.0, 10500.0));
         double e = 0.0;
         for (std::size_t i = 512; i < n.size(); ++i) e += n[i] * n[i];
         const double g = base * std::pow(10.0, rng.uniform(-2.0, 2.0) / 20.0) / std::sqrt(std::max(e / static_cast<double>(len), 1e-300));
@@ -458,7 +459,7 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
         constexpr std::array<Converter, 3> leaky{Converter::LeakyFilter, Converter::LeakyFilter, Converter::LeakyFilter};
         const std::array<double, 3> leak{-40.0, -30.0, -20.0};
         made("full mix, 32 kHz", mix(10, seed), 32000.0, leaky, leak, {"filter lets the copies through at -40 dB", "at -30 dB", "at -20 dB"});
-        made("vocal stem, 24 kHz", stem(10, seed, 0), 24000.0, leaky, leak, {"filter lets the copies through at -40 dB", "at -30 dB", "at -20 dB"});
+        made("vocal stem, 24 kHz", stem(10, seed, 2), 24000.0, leaky, leak, {"filter lets the copies through at -40 dB", "at -30 dB", "at -20 dB"});
         made("full mix, 44.1 kHz", mix(10, seed), 44100.0, {Converter::Cubic, Converter::StraightLine, Converter::NearestSample}, {0.0, 0.0, 0.0}, {"cubic converter", "straight-line converter", "nearest-sample converter"});
     }
     // ---- 20 Dynamic Integrity: the level falls and comes back, six times in 10 seconds at drawn moments (LevelDrops.h)
@@ -474,7 +475,7 @@ std::vector<DamageSpec> damageSpecs(double fs, std::uint64_t seed) {
         };
         drops("full mix", mix(10, seed), 2);
         drops("full mix, left channel only", mix(10, seed), 1);
-        drops("vocal stem", stem(10, seed, 0), 2);
+        drops("vocal stem", stem(10, seed, 2), 2);
     }
     row("19 Codec Recovery", "comb", "full mix", mix(10, seed), {"3.1 ms echo at 0.15", "3.1 ms echo at 0.3", "3.1 ms echo at 0.6"},
         [](Signal& x, int l) { const double g[] = {0.15, 0.3, 0.6}; gen::combFilter(x, 3.1, g[l]); });
