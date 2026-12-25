@@ -19,14 +19,18 @@
 //   - it is plainly there: no more than 34 dB under the level of the whole song (fainter lines are left alone);
 //   - it is not a partial of a held note: for every harmonic series it could belong to, the partials next to it
 //     (or, for a sound with odd partials only, the next but one on each side) are not both there, about as loud
-//     as the line and held like it. A fundamental is tested against its own 2nd and 3rd (or 3rd and 5th) partial.
+//     as the line and held at least as well as it. A fundamental is tested against its own 2nd and 3rd (or 3rd and
+//     5th) partial. Nor may the line stand in exact step with the partials of a series: the three below it, or five or
+//     more of them, or one that is held like it and starts and stops with it (the top partial of a chord has nothing
+//     above it; found on a real song, 2026-12-25).
 // Removal: inside the line's life, the few bins that hold it are brought down toward the level of the bins around
 // them, in the same long frames. Nothing else is touched.
 //
 // The chain uses this on full songs only, never on a single stem of a stem session.
 //
 // Known limits. A deliberately held, pure sine note (a synth whistle lead holding one pitch for 3 seconds or more,
-// with no partials) reads the same as a whistle and is turned down. A whistle that sits exactly on a partial of a note
+// with no partials) reads the same as a whistle and is turned down, and so are about 1 in 16 held notes with partials
+// (test notes laid over a full mix; it was 7 in 10 before the exact-step rule). A whistle that sits exactly on a partial of a note
 // that is held along with it reads as that partial and is left alone. Each removed tone is listed in the report
 // with its pitch and times.
 #include "core/audio/AudioBuffer.h"

@@ -22,7 +22,10 @@ constexpr double kLevelSpreadDb = 6.0; // 10th to 90th percentile of the line's 
 constexpr double kMinLevelDb = -34.0;  // the line's level against the whole song's (rms): fainter is left alone
 constexpr double kLevelStepDb = 9.0;   // a line whose level jumps by more than this has become another line
 constexpr double kPartnerDb = 15.0;    // a neighbouring partial is within this of the line's own level
-constexpr double kPartnerSpreadDb = 9.0; // and holds its level about as well as the line does (10th to 90th percentile)
+constexpr double kPartnerSpreadDb = 9.0; // and holds its level (10th to 90th percentile), or at least as well as the line itself does
+constexpr double kStepBins = 0.35;     // partials of one note stand at exact multiples: within this many bins (or 0.1%)
+constexpr double kStepDb = 20.0;       // ... and are within this of the line's own level
+constexpr double kTogetherDb = 8.0;    // a partner that starts and stops with the line: this much louder inside its life than just outside
 constexpr long kLineHalfBins = 4;      // bins each side of the line that hold it (Hann main lobe + slow vibrato)
 constexpr long kAroundBins = 24;       // bins each side used as "the spectrum around it"
 constexpr std::size_t kMaxTones = 4;
@@ -194,6 +197,20 @@ std::vector<SteadyTone> findSteadyTones(const AudioBuffer& in) {
         const auto n1 = std::min(top - 8, static_cast<std::size_t>(std::min(5.1 * hz, 0.48 * fs) / binHz));
         surroundings(meanDb, n0, n1, meanBg, win);
         const double kc = hz / binHz;
+        // how much the loudest bin within +-0.6% of bin position c goes up and down over the line's life
+        const auto spreadAt = [&](double c) {
+            const double tol = std::max(2.0, 0.006 * c);
+            tmp.clear();
+            for (std::size_t f = first; f <= last; ++f) {
+                double m = 0.0;
+                for (auto q = static_cast<std::size_t>(c - tol); q <= static_cast<std::size_t>(c + tol); ++q) m = std::max(m, std::norm(S.at(f, q)));
+                tmp.push_back(10.0 * std::log10(m + 1e-30));
+            }
+            return percentileOf(tmp, 0.9) - percentileOf(tmp, 0.1);
+        };
+        // In a real song the drums and the other notes shake every line: the 7th partial of a held chord went up and down
+        // by 12 dB when measured this way, and its neighbours by 11 and 12. So the neighbours are compared with the line itself.
+        const double steady = std::max(kPartnerSpreadDb, spreadAt(kc));
         bool note = false;
         for (int h = 1; h <= 40 && !note; ++h) {
             const double f0 = kc / h;
@@ -202,17 +219,57 @@ std::vector<SteadyTone> findSteadyTones(const AudioBuffer& in) {
                 if (j < 1 || f0 * j > static_cast<double>(n1) || !clearPeakNear(meanDb, meanBg, f0 * j, level)) return false;
                 // ... and held like the line itself: the partials of one note sound together. A line that only
                 // comes and goes there (plucked or struck notes on the same pitch) is not this line's partner.
-                const double c = f0 * j, tol = std::max(2.0, 0.006 * c);
-                tmp.clear();
-                for (std::size_t f = first; f <= last; ++f) {
-                    double m = 0.0;
-                    for (auto q = static_cast<std::size_t>(c - tol); q <= static_cast<std::size_t>(c + tol); ++q) m = std::max(m, std::norm(S.at(f, q)));
-                    tmp.push_back(10.0 * std::log10(m + 1e-30));
-                }
-                return percentileOf(tmp, 0.9) - percentileOf(tmp, 0.1) <= kPartnerSpreadDb;
+                return spreadAt(f0 * j) <= steady;
             };
             if (h == 1) note = (at(2) && at(3)) || (at(3) && at(5));
             else note = (at(h - 1) && at(h + 1)) || (h > 2 && at(h - 2) && at(h + 2));
+        }
+        // The top partial of a note has no neighbour above it, and in a real song one neighbour is often covered. So also: do
+        // partials of a series stand in exact step with the line? A whistle has no reason to fit any series that well.
+        const auto inStep = [&](double c) {
+            if (c < 6.0 || c + 6.0 > static_cast<double>(n1)) return false;
+            const double tol = std::max(kStepBins, 0.001 * c);
+            for (auto q = static_cast<std::size_t>(std::ceil(c - tol - 0.5)); q <= static_cast<std::size_t>(c + tol + 0.5); ++q) {
+                const double x = meanDb[q - 1], y = meanDb[q], z = meanDb[q + 1], den = x - 2.0 * y + z;
+                if (y < x || y < z || y - meanBg[q] < 8.0 || y < level - kStepDb) continue;
+                const double off = den < -1e-9 ? std::clamp(0.5 * (x - z) / den, -0.5, 0.5) : 0.0;
+                if (std::fabs(static_cast<double>(q) + off - c) <= tol) return true;
+            }
+            return false;
+        };
+        // Does what stands at bin position c start and stop with the line?
+        const auto together = [&](double c) {
+            const double tol = std::max(1.0, 0.002 * c);
+            const auto levelIn = [&](std::ptrdiff_t from, std::ptrdiff_t to) { // frames [from, to); -1: outside the song
+                double e = 0.0, count = 0.0;
+                for (auto f = std::max<std::ptrdiff_t>(0, from); f < std::min(static_cast<std::ptrdiff_t>(S.frames), to); ++f) {
+                    double m = 0.0;
+                    for (auto q = static_cast<std::size_t>(c - tol); q <= static_cast<std::size_t>(c + tol + 1.0); ++q) m = std::max(m, std::norm(S.at(static_cast<std::size_t>(f), q)));
+                    e += m;
+                    count += 1.0;
+                }
+                return count > 0.0 ? e / count : -1.0;
+            };
+            const auto a = static_cast<std::ptrdiff_t>(first), b = static_cast<std::ptrdiff_t>(last);
+            const double before = levelIn(a - 8, a - 3), start = levelIn(a + 2, a + 10), end = levelIn(b - 9, b - 1), after = levelIn(b + 4, b + 9);
+            const double much = std::pow(10.0, kTogetherDb / 10.0);
+            return before >= 0.0 && after >= 0.0 && start > much * before && end > much * after;
+        };
+        for (int h = 1; h <= 16 && !note; ++h) {
+            const double f0 = kc / h;
+            if (f0 * binHz < 80.0) break;
+            const auto there = [&](int j) { return j >= 1 && inStep(f0 * j); };
+            // the three below it (or as many as there are), all of them or the odd ones only
+            if (h == 2) note = there(1) && there(3);
+            if (h >= 3) note = there(h - 1) && there(h - 2) && (h < 4 || there(h - 3));
+            if (!note && h >= 5 && h % 2 == 1) note = there(h - 2) && there(h - 4) && (h < 7 || there(h - 6));
+            // or five and more of the series, two in three of those that could be there
+            int have = 0, could = 0;
+            for (int j = 1; j <= h + 3; ++j)
+                if (j != h && f0 * j >= 6.0) { ++could; have += there(j); }
+            note = note || (have >= 5 && 3 * have >= 2 * could);
+            // or a single one that is held like the line and starts and stops with it
+            for (int j = 1; j <= h + 3 && !note && h <= 10; ++j) note = j != h && there(j) && spreadAt(f0 * j) <= steady && together(f0 * j);
         }
         if (note) continue;
         SteadyTone s;

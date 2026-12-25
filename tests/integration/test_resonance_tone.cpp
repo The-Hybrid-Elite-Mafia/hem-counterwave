@@ -228,6 +228,36 @@ TEST(steady_tone_leaves_notes_and_faint_lines_alone) {
     }
 }
 
+// A held chord is not a whistle, not even its top overtone, which has nothing above it. The levels are those of a real song (a held A sharp whose 7th overtone was turned down by 17 dB, found
+// 2026-12-25); the others are a filtered saw and a filtered square. Struck again every 0.75 s, or held without a break.
+TEST(steady_tone_leaves_the_overtones_of_a_held_chord_alone) {
+    const double song[] = {-30.0, 6.0, 10.0, 3.0, 4.0, -4.0, 0.0, -3.0, -12.0, -14.0};
+    const char* names[] = {"the real song's chord", "saw", "square"};
+    struct Held { int kind; int overtones; double f0, every; };
+    const Held cases[] = {{0, 10, 234.6, 0.75}, {0, 10, 234.6, 9.0}, {0, 8, 234.6, 9.0}, {1, 3, 880.0, 9.0}, {1, 4, 523.25, 0.75}, {1, 4, 523.25, 9.0},
+                          {1, 8, 234.6, 9.0}, {1, 10, 523.25, 0.75}, {2, 4, 880.0, 9.0}, {2, 6, 523.25, 9.0}, {2, 8, 234.6, 9.0}, {2, 10, 523.25, 9.0}};
+    for (unsigned seed : {2026u, 7u}) {
+        const auto clean = lab::makeCleanStereo(lab::Material::Mix, kFs, 12.0, seed);
+        for (const auto& k : cases) {
+            AudioBuffer y = clean;
+            const double seconds = 5.0;
+            for (int h = 1; h <= k.overtones; ++h) {
+                if (k.kind == 2 && h % 2 == 0) continue;
+                const double level = 0.03 * (k.kind == 0 ? std::pow(10.0, song[h - 1] / 20.0) : 3.0 / h);
+                for (std::size_t i = 0; i < static_cast<std::size_t>(seconds * kFs); ++i) {
+                    const double t = static_cast<double>(i) / kFs, gap = k.every < seconds && std::fmod(t, k.every) < 0.1 ? 0.1 : 1.0;
+                    const double v = level * gap * std::min({1.0, t / 0.05, (seconds - t) / 0.05}) * std::sin(2.0 * std::numbers::pi * k.f0 * h * t + h * h);
+                    for (int c = 0; c < 2; ++c) y.channel(c)[static_cast<std::size_t>(3.0 * kFs) + i] += v;
+                }
+            }
+            const auto t = clean::findSteadyTones(y);
+            INFO("seed %u, %s, %d overtones of %.1f Hz%s: %zu taken for a whistle%s", seed, names[k.kind], k.overtones, k.f0, k.every < seconds ? ", struck again and again" : "", t.size(),
+                 t.empty() ? "" : (" (" + std::to_string(static_cast<int>(t[0].hz)) + " Hz)").c_str());
+            CHECK(t.empty());
+        }
+    }
+}
+
 TEST(resonance_stage4_leaves_clean_music_as_before) {
     // With nothing to find, the two new steps do not touch the audio: stage 4 gives the same output with them
     // switched off.
