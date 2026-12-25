@@ -208,6 +208,60 @@ TEST(level_dropouts_in_one_channel_and_at_other_sample_rates) {
     }
 }
 
+// Small steps in a full mix. A drum hit in the middle hides the edge from each channel, not from what the two channels differ by; and where only one channel fell, the other one shows what the
+// song did. Both only help in stereo.
+TEST(level_dropouts_of_6_db_in_a_full_mix) {
+    double both = 0.0, single = 0.0;
+    std::size_t foundBoth = 0, foundOne = 0;
+    int songs = 0;
+    for (std::uint64_t seed : {31u, 1u, 2u, 3u}) {
+        const auto song = bed(10.0, seed);
+        ++songs;
+        for (int channels : {2, 1}) {
+            std::vector<leveldrops::Planted> where;
+            const auto x = damaged(song, -6.0, 6, seed + 40, where, channels);
+            const auto s = dropout::findDrops(x);
+            const auto y = repaired(x, s);
+            for (const auto& d : s.drops) {
+                CHECK(std::any_of(where.begin(), where.end(), [&](const auto& w) { return d.start / kFs < w.end && d.end / kFs > w.start; }));
+                CHECK(channels == 2 || d.channel == 0); // the channel that did not fall is not touched
+            }
+            const double nearer = errDb(song, x) - errDb(song, y);
+            INFO("seed %2u, %s: %2zu of %d found, %.1f dB nearer to the clean song", static_cast<unsigned>(seed), channels == 2 ? "both channels fall" : "left channel falls ", s.drops.size(), 6 * channels, nearer);
+            CHECK(nearer >= 0.0);
+            (channels == 2 ? both : single) += nearer;
+            (channels == 2 ? foundBoth : foundOne) += s.drops.size();
+        }
+    }
+    CHECK(foundBoth >= 24);              // of 48
+    CHECK(foundOne >= 18);               // of 24
+    CHECK(both / songs >= 3.0);
+    CHECK(single / songs >= 6.0);
+}
+
+TEST(level_dropouts_leave_one_sided_playing_alone) {
+    // One part played softer for a moment, one side turned down slowly, an effect on one side that keeps time: the channels differ, and nothing is broken.
+    for (std::uint64_t seed : {5u, 6u, 22u}) {
+        const auto b = qa::gen::musicBed(kFs, 12.0, seed, false, 120.0);
+        for (std::size_t part : {std::size_t{1}, std::size_t{2}}) {
+            const auto soft = shaped(bed(12.0, seed, static_cast<int>(part)), [](double t) { return t > 5.64 && t < 5.84 ? 0.36 : 1.0; });
+            AudioBuffer x(2, soft.frames(), kFs);
+            for (int c = 0; c < 2; ++c)
+                for (std::size_t i = 0; i < x.frames(); ++i) {
+                    x.channel(c)[i] = soft.channel(c)[i];
+                    for (std::size_t k = 0; k < b.stems.size(); ++k)
+                        if (k != part) x.channel(c)[i] += static_cast<double>(b.stems[k][c][i]);
+                }
+            const auto s = dropout::findDrops(x);
+            INFO("seed %u, stem %zu softer for 0.2 s: %zu found", static_cast<unsigned>(seed), part, s.drops.size());
+            CHECK(s.drops.empty());
+        }
+        const auto song = bed(12.0, seed);
+        CHECK(dropout::findDrops(shaped(song, [](double t) { return 1.0 - 0.5 * std::clamp((t - 4.0) / 0.4, 0.0, 1.0); }, 1)).drops.empty());
+        CHECK(dropout::findDrops(shaped(song, [](double t) { return std::fmod(t, 0.25) < 0.125 ? 1.0 : 0.3; }, 1)).drops.empty());
+    }
+}
+
 TEST(level_dropouts_survive_the_safety_checks_in_the_chain) {
     std::vector<leveldrops::Planted> where;
     const auto song = bed(10.0, 12);

@@ -34,7 +34,13 @@ constexpr double kShare = 0.95, kInner = 0.85; // what a good fit reaches
 constexpr double kApart = 1.5;       // dB; so far may the wave name another gain than the bands
 constexpr double kWaveSays = 10.0;    // independent numbers in the wave around an edge
 constexpr double kSpike = 2.0;       // 3 dB
+constexpr double kPlain = 300.0;     // an edge this well proven is where it is
+constexpr double kAstray = 0.028;    // seconds; so far may a hit lead an edge astray
 constexpr double kAhead = 0.015;     // seconds the notes are followed into the drop-out from outside
+constexpr double kMiddle = 0.5;      // dB; margin of error with which the middle has to name the gain that the difference of the channels names
+constexpr double kBeside = 100.0;    // proof asked for where the other channel is gone by: with it a real drop-out is explained nearly completely
+constexpr int kWitness = 5;          // there, an edge with less proof than that has to be heard in this many bands (real ones: 7 and up)
+constexpr double kSideFloor = 1e-5;  // -50 dB: what the channels differ by has to be more than rounding
 constexpr double kHairDb = 0.3;      // dB; no band is trusted closer than this
 constexpr double kRidge = 1e-7;      // -70 dB: what lies under the notes of a band by this much does not count
 constexpr int kMaxOrder = 32;
@@ -54,6 +60,10 @@ struct Bands {
     std::vector<double> floor;   // power under which a band is silent
     int reach = 0;               // band samples either side that make one song sample
     std::vector<std::vector<cd>> back; // what one band sample adds to the song samples from -reach*step to +reach*step around it
+    // The other channel, if it is known not to have fallen. What both channels share (a kick, a lead in the middle, a hit right at the edge) then hides nothing: all questions are asked of this channel, at the
+    // gain looked for, less the other one. Only there the notes have to run on.
+    const Bands* ref = nullptr;
+    const cd* other(std::size_t q) const { return ref ? ref->z[q].data() : nullptr; }
     int len() const { return z.empty() ? 0 : static_cast<int>(z[0].size()); }
 };
 // over: band rate against band width. cut: where the band filters are at half height, against the band rate. floor: power under which a band is silent.
@@ -137,7 +147,7 @@ void addBack(const Bands& b, std::size_t q, int k, cd v, std::ptrdiff_t lo, std:
 }
 
 // ---- one edge in one band ----
-struct Work { std::vector<cd> r, R, A, a, c, h, M, bc, bh, uc, uh, seg; };
+struct Work { std::vector<cd> r, R, A, a, c, h, M, bc, bh, uc, uh, seg, ref, less; };
 bool cholesky(std::vector<cd>& A, int n) {
     auto at = [&](int i, int j) -> cd& { return A[static_cast<std::size_t>(i * n + j)]; };
     for (int j = 0; j < n; ++j) {
@@ -183,33 +193,44 @@ bool learn(const cd* x, int s, int e, int order, Work& w) {
 }
 // Level of x[t + gap, t + gap + right) against x[t - left, t), as the notes that run through the gap tell it.
 // fill: also leaves the notes as they run through the gap, at the level of the left side, in w.uc.
-Edge bandEdge(const cd* x, int t, int gap, int left, int right, int order, Work& w, bool fill = false) {
+// ref: the other channel (Bands::ref), or null. Then the notes are those of x less ref on the left side, and of x at the level of the left side less ref on the right; `guess` is that level for the learning only
+// (0: not known yet, learn from the left side alone).
+Edge bandEdge(const cd* x, const cd* ref, int t, int gap, int left, int right, int order, Work& w, bool fill = false, double guess = 0.0) {
     const int n = order + 1;
     auto sz = [](int v) { return static_cast<std::size_t>(v); };
     w.R.assign(sz(n * n), cd{});
-    const bool l = learn(x, t - left, t, order, w), r = learn(x, t + gap, t + gap + right, order, w);
-    if (!l && !r) return {};
+    if (ref) { // [0, left) and [left + gap, left + gap + right)
+        w.less.assign(sz(left + gap + right), cd{});
+        for (int k = 0; k < left; ++k) w.less[sz(k)] = x[t - left + k] - ref[t - left + k];
+        if (guess > 0.0) for (int k = left + gap; k < left + gap + right; ++k) w.less[sz(k)] = guess * x[t - left + k] - ref[t - left + k];
+    }
+    const cd* own1 = ref ? w.less.data() : x + (t - left);
+    const cd* own2 = own1 + (left + gap);
+    const bool l = learn(own1, 0, left, order, w), r = (!ref || guess > 0.0) && learn(own2, 0, right, order, w);
+    if (!l && !r && !ref) return {};
     double tr = 0.0;
     for (int i = 1; i < n; ++i) tr += w.R[sz(i * n + i)].real();
     w.A.assign(sz(order * order), cd{});
     w.a.assign(sz(n), cd{});
     w.uc.assign(sz(order), cd{});
-    for (int i = 0; i < order; ++i) {
-        for (int j = 0; j <= i; ++j) w.A[sz(i * order + j)] = std::conj(w.R[sz((j + 1) * n + i + 1)]);
-        w.A[sz(i * order + i)] += kRidge * tr / static_cast<double>(order);
-        w.uc[sz(i)] = -std::conj(w.R[sz(i + 1)]);
-    }
-    if (!cholesky(w.A, order)) return {};
-    backSolve(w.A, order, w.uc);
+    if (l || r) {
+        for (int i = 0; i < order; ++i) {
+            for (int j = 0; j <= i; ++j) w.A[sz(i * order + j)] = std::conj(w.R[sz((j + 1) * n + i + 1)]);
+            w.A[sz(i * order + i)] += kRidge * tr / static_cast<double>(order);
+            w.uc[sz(i)] = -std::conj(w.R[sz(i + 1)]);
+        }
+        if (!cholesky(w.A, order)) return {};
+        backSolve(w.A, order, w.uc);
+    } // else both channels are the same sample for sample: nothing is left to run on
     w.a[0] = 1.0;
     for (int i = 0; i < order; ++i) w.a[sz(i + 1)] = w.uc[sz(i)];
     // how far the predictor is off by itself, on either side
-    auto miss = [&](int s, int e) {
+    auto miss = [&](const cd* y, int count) {
         double v = 0.0;
-        for (int k = s + order; k < e; ++k) { cd q{}; for (int i = 0; i < n; ++i) q += w.a[sz(i)] * x[k - i]; v += std::norm(q); }
-        return e - s > order ? v / static_cast<double>(e - s - order) : 0.0;
+        for (int k = order; k < count; ++k) { cd q{}; for (int i = 0; i < n; ++i) q += w.a[sz(i)] * y[k - i]; v += std::norm(q); }
+        return count > order ? v / static_cast<double>(count - order) : 0.0;
     };
-    const double v1 = miss(t - left, t), v2 = miss(t + gap, t + gap + right);
+    const double v1 = miss(own1, left), v2 = !ref || guess > 0.0 ? miss(own2, right) : 0.0;
     // the unknowns: the samples of the gap, and the number the right side has to be multiplied by
     const int rows = gap + std::min(order, right);
     w.c.assign(sz(rows), cd{});
@@ -217,8 +238,11 @@ Edge bandEdge(const cd* x, int t, int gap, int left, int right, int order, Work&
     for (int q = 0; q < rows; ++q)
         for (int i = 0; i < n; ++i) {
             const int m = q - i;
-            if (m < 0) { if (-m <= left) w.c[sz(q)] += w.a[sz(i)] * x[t + m]; }
-            else if (m >= gap) w.h[sz(q)] += w.a[sz(i)] * x[t + m];
+            if (m < 0) { if (-m <= left) w.c[sz(q)] += w.a[sz(i)] * own1[left + m]; }
+            else if (m >= gap) {
+                w.h[sz(q)] += w.a[sz(i)] * x[t + m];
+                if (ref) w.c[sz(q)] -= w.a[sz(i)] * ref[t + m];
+            }
         }
     w.M.assign(sz(gap * gap), cd{});
     w.bc.assign(sz(gap), cd{});
@@ -239,20 +263,27 @@ Edge bandEdge(const cd* x, int t, int gap, int left, int right, int order, Work&
     if (!(hh > 0.0)) return {};
     const double h = -ch / hh;
     if (!(h > 0.01)) return {};
-    const double off = std::max(0.0, cc + 2.0 * h * ch + h * h * hh), own = std::max(v1, h * h * v2) + 1e-30;
+    if (ref && !(guess > 0.0)) return bandEdge(x, ref, t, gap, left, right, order, w, fill, h); // once more, learning from the inside too
+    const double off = std::max(0.0, cc + 2.0 * h * ch + h * h * hh), own = std::max(v1, ref ? v2 : h * h * v2) + 1e-30;
     const double chi = off / (own * static_cast<double>(std::max(1, rows - gap - 1)));
     Edge e;
     e.db = -20.0 * std::log10(h);
     e.err = 8.686 * std::sqrt(0.5 * own * std::max(1.0, chi) / hh) / h;
     e.bands = 1;
     if (fill) {
-        for (int i = 0; i < gap; ++i) w.uc[sz(i)] = -(w.uc[sz(i)] + h * w.uh[sz(i)]);
+        for (int i = 0; i < gap; ++i) w.uc[sz(i)] = -(w.uc[sz(i)] + h * w.uh[sz(i)]) + (ref ? ref[t + i] : cd{});
     }
     return e;
 }
 
 // ---- one edge, all bands ----
 double power(const cd* z, int n) { double v = 0.0; for (int i = 0; i < n; ++i) v += std::norm(z[i]); return v / static_cast<double>(std::max(1, n)); }
+// Band samples [from, to) of this channel and of the other one, last one first.
+void backwards(const Bands& b, std::size_t q, int from, int to, Work& w) {
+    const auto turn = [&](const Bands& of, std::vector<cd>& v) { v.assign(of.z[q].begin() + from, of.z[q].begin() + to); std::reverse(v.begin(), v.end()); };
+    turn(b, w.seg);
+    if (b.ref) turn(*b.ref, w.ref);
+}
 // The gap starts at band sample t. `outside`, `inside`: band samples to learn from. in: the drop-out follows the gap; else it lies before it. The answer is always the level inside against outside.
 // quick: stops as soon as two bands, and two in three of those that can tell, say that nothing fell.
 Edge edgeAt(const Bands& b, int t, int gap, int outside, int inside, bool in, Work& w, bool quick = false) {
@@ -266,11 +297,10 @@ Edge edgeAt(const Bands& b, int t, int gap, int outside, int inside, bool in, Wo
         const cd* z = b.z[q].data();
         if (power(z + t - left, left) < b.floor[q] || power(z + t + gap, right) < b.floor[q]) continue;
         Edge one;
-        if (in) one = bandEdge(z, t, gap, left, right, order, w);
+        if (in) one = bandEdge(z, b.other(q), t, gap, left, right, order, w);
         else { // the same question asked backwards
-            w.seg.assign(b.z[q].begin() + (t - left - 1), b.z[q].begin() + (t + gap + right + 1));
-            std::reverse(w.seg.begin(), w.seg.end());
-            one = bandEdge(w.seg.data(), right + 1, gap, right, left, order, w);
+            backwards(b, q, t - left - 1, t + gap + right + 1, w);
+            one = bandEdge(w.seg.data(), b.ref ? w.ref.data() : nullptr, right + 1, gap, right, left, order, w);
         }
         if (!one.usable() || !(one.err < kUsable)) continue;
         const double k = 1.0 / (one.err * one.err + kHairDb * kHairDb);
@@ -310,14 +340,22 @@ Edge bestNear(const Bands& b, int t, int gap, int room, bool in, Work& w) {
     return best;
 }
 
-// Plain level after the gap against before it, dB: the middle one of the bands.
+// Plain level after the gap against before it, dB: the middle one of the bands. With another channel to go by: how far this channel falls against that one.
 double levelStep(const Bands& b, int t, int gap, int reach) {
     if (reach < 1 || t - reach < 0 || t + gap + reach >= b.len()) return 0.0;
     std::array<double, 16> d{};
     std::size_t n = 0;
     for (std::size_t q = 0; q < b.z.size(); ++q) {
         const double p = power(&b.z[q][static_cast<std::size_t>(t - reach)], reach), r = power(&b.z[q][static_cast<std::size_t>(t + gap)], reach);
-        if (p > b.floor[q] && r > b.floor[q]) d[n++] = 10.0 * std::log10(r / p);
+        if (!(p > b.floor[q] && r > b.floor[q])) continue;
+        d[n] = 10.0 * std::log10(r / p);
+        if (b.ref) {
+            const cd* y = b.other(q);
+            const double p2 = power(y + t - reach, reach), r2 = power(y + t + gap, reach);
+            if (!(p2 > b.floor[q] && r2 > b.floor[q])) continue;
+            d[n] -= 10.0 * std::log10(r2 / p2);
+        }
+        ++n;
     }
     if (n == 0) return 0.0;
     std::sort(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(n));
@@ -464,11 +502,10 @@ Notes notesBetween(const Bands& b, const Bands& scan, const Edge& e, int gap, bo
         const cd* z = b.z[q].data();
         if (power(z + t - left, left) < b.floor[q] || power(z + t + n, right) < b.floor[q]) continue;
         Edge one;
-        if (in) one = bandEdge(z, t, n, left, right, order, w, true);
+        if (in) one = bandEdge(z, b.other(q), t, n, left, right, order, w, true);
         else {
-            w.seg.assign(b.z[q].begin() + (t - left - 1), b.z[q].begin() + (t + n + right + 1));
-            std::reverse(w.seg.begin(), w.seg.end());
-            one = bandEdge(w.seg.data(), right + 1, n, right, left, order, w, true);
+            backwards(b, q, t - left - 1, t + n + right + 1, w);
+            one = bandEdge(w.seg.data(), b.ref ? w.ref.data() : nullptr, right + 1, n, right, left, order, w, true);
         }
         if (!one.usable() || !(one.err < kUsable)) continue;
         for (int i = -b.reach; i < n + b.reach; ++i) {
@@ -494,8 +531,11 @@ Notes notesOutside(const Bands& b, double at, bool in, double learnSec, Work& w)
         w.seg.assign(sz(left + n + b.reach), cd{});
         for (int i = 0; i < left; ++i) w.seg[sz(i)] = b.z[q][sz(in ? t - left + i : t + left - i)];
         if (power(w.seg.data(), left) < b.floor[q]) continue;
+        const cd* y2 = b.other(q);
+        if (y2) for (int i = 0; i < left; ++i) w.seg[sz(i)] -= y2[in ? t - left + i : t + left - i];
         w.R.assign(sz(m * m), cd{});
-        if (!learn(w.seg.data(), 0, left, order, w)) continue;
+        const bool learnt = learn(w.seg.data(), 0, left, order, w);
+        if (!learnt && !y2) continue;
         double tr = 0.0;
         for (int i = 1; i < m; ++i) tr += w.R[sz(i * m + i)].real();
         w.A.assign(sz(order * order), cd{});
@@ -505,8 +545,10 @@ Notes notesOutside(const Bands& b, double at, bool in, double learnSec, Work& w)
             w.A[sz(i * order + i)] += kRidge * tr / static_cast<double>(order);
             w.uc[sz(i)] = -std::conj(w.R[sz(i + 1)]);
         }
-        if (!cholesky(w.A, order)) continue;
-        backSolve(w.A, order, w.uc);
+        if (learnt) {
+            if (!cholesky(w.A, order)) continue;
+            backSolve(w.A, order, w.uc);
+        }
         double own = 0.0;
         for (int k = order; k < left; ++k) { cd v = w.seg[sz(k)]; for (int i = 0; i < order; ++i) v += w.uc[sz(i)] * w.seg[sz(k - 1 - i)]; own += std::norm(v); }
         own /= static_cast<double>(left - order);
@@ -525,7 +567,7 @@ Notes notesOutside(const Bands& b, double at, bool in, double learnSec, Work& w)
             const int k = in ? t + i : t - i;
             const cd y = b.z[q][sz(k)];
             addBack(b, q, k, y, lo, is);
-            addBack(b, q, k, i >= 0 ? w.seg[sz(left + i)] : y, lo, was);
+            addBack(b, q, k, i >= 0 ? w.seg[sz(left + i)] + (y2 ? y2[k] : cd{}) : y, lo, was);
         }
     }
     for (double v : is) song += v * v;
@@ -542,13 +584,14 @@ Fit bestFit(const std::vector<Notes>& all, double low, double high, double fs) {
     return best;
 }
 // Would the repair make a spike at this edge? If the edge is placed too far out, a stretch that never fell is turned up with the rest: then the last 10 ms inside are louder than the 15 ms next to them.
-bool spikes(const std::vector<double>& x, double fs, const Drop& d, bool in) {
+// ref: the other channel, if it is known not to have fallen; a hit that both share is no spike.
+bool spikes(const std::vector<double>& x, const std::vector<double>* ref, double fs, const Drop& d, bool in) {
     const auto block = static_cast<std::ptrdiff_t>(0.001 * fs) + 1, n = static_cast<std::ptrdiff_t>(x.size());
     const auto loudest = [&](double from, double to) {
         double most = 0.0;
         for (auto i = std::max<std::ptrdiff_t>(0, static_cast<std::ptrdiff_t>(from)); i + block <= std::min(n, static_cast<std::ptrdiff_t>(to)); i += std::max<std::ptrdiff_t>(1, block / 2)) {
             double e = 0.0;
-            for (std::ptrdiff_t j = i; j < i + block; ++j) { const double v = x[static_cast<std::size_t>(j)] / gainAt(d, static_cast<double>(j)); e += v * v; }
+            for (std::ptrdiff_t j = i; j < i + block; ++j) { const double v = x[static_cast<std::size_t>(j)] / gainAt(d, static_cast<double>(j)) - (ref ? (*ref)[static_cast<std::size_t>(j)] : 0.0); e += v * v; }
             most = std::max(most, e);
         }
         return most;
@@ -610,13 +653,12 @@ DropScan findDrops(const AudioBuffer& x) {
     const double fs = x.sampleRate();
     if (x.frames() == 0 || fs < 8000.0) return out;
     const unsigned threads = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
-    std::vector<Bands> all;
-    std::vector<std::vector<Drop>> per;
     std::size_t left = 0;
-    for (int c = 0; c < x.channels(); ++c) {
-        all.push_back(forEdges(x.channel(c), fs));
-        const Bands& b = all.back();
-        const Bands fine = forPlaces(x.channel(c), fs, b.floor.empty() ? 0.0 : b.floor[0]);
+    // Every drop-out one signal proves by itself: a channel, or what the two channels differ by. goBy: the channel to go by (b.ref is its bands).
+    const auto search = [&](const std::vector<double>& wave, const Bands& b, int c, const std::vector<double>* goBy = nullptr) {
+        const double floor = b.floor.empty() ? 0.0 : b.floor[0];
+        Bands fine = forPlaces(wave, fs, floor), fineOther;
+        if (goBy) { fineOther = forPlaces(*goBy, fs, floor); fine.ref = &fineOther; }
         const int gap = std::max(4, static_cast<int>(std::lround(kGapSec * b.rate)));
         const EdgeList edges = findEdges(b, gap, threads);
         std::vector<Drop> found;
@@ -668,9 +710,25 @@ DropScan findDrops(const AudioBuffer& x) {
             d.bands = bands;
             const double share = std::min(in.share, back.share), inner = std::min(in.inner, back.inner), proof = std::sqrt(in.proof * back.proof), edge = std::max(d.inLen, d.outLen) / fs;
             const auto sure = [&](const Rule& q) { return share >= q.share && inner >= q.inner && proof >= q.proof && edge <= q.edge && worst <= q.err && apart <= q.apart; };
-            if (std::none_of(rules.begin(), rules.end(), sure)) return false;
+            if (std::none_of(rules.begin(), rules.end(), sure) || (goBy && proof < kBeside)) return false;
+            if (goBy && bands < kWitness && std::min(in.proof, back.proof) < kBeside) return false;
             if (d.end - d.start < std::max(0.9 * kMinSec * fs, 0.5 * (d.inLen + d.outLen)) || d.end - d.start > (kMaxSec + 0.01) * fs) return false;
-            if (spikes(x.channel(c), fs, d, true) || spikes(x.channel(c), fs, d, false)) return false;
+            if (spikes(wave, goBy, fs, d, true) || spikes(wave, goBy, fs, d, false)) return false;
+            // A hit or a new note next to an edge can pass for the edge. The true one explains the wave far better, so where an edge is only just proven its neighbourhood is searched at the gain that is now known.
+            for (const bool first : {true, false}) {
+                const Fit& now = first ? in : back;
+                if (now.proof >= kPlain) continue;
+                Fit best = now;
+                for (double off = -kAstray; off <= kAstray; off += 0.004)
+                    for (double learnSec : kOutside)
+                        if (const Fit f = fitRamp(notesOutside(fine, now.mid + off * fs, first, learnSec, w), gain, gain, fs); f.proof > best.proof && f.score() > 0.0 && f.len <= kRules[0].edge * fs) best = f;
+                if (best.proof < 3.0 * now.proof) continue;
+                Drop q = d;
+                (first ? q.start : q.end) = best.mid;
+                (first ? q.inLen : q.outLen) = best.len;
+                if (q.end - q.start < std::max(0.9 * kMinSec * fs, 0.5 * (q.inLen + q.outLen)) || q.end - q.start > (kMaxSec + 0.01) * fs) continue;
+                if (!spikes(wave, goBy, fs, q, first)) d = q;
+            }
             found.push_back(d);
             return true;
         };
@@ -732,8 +790,72 @@ DropScan findDrops(const AudioBuffer& x) {
             }));
         };
         const std::size_t falls = alone(true), rises = alone(false), odd = std::max(falls, rises) - std::min(falls, rises); // drop-outs that are not understood leave as many of one as of the other
-        if (odd >= 4 && odd > 2 * found.size()) { left += found.size(); found.clear(); }
+        const bool ducks = odd >= 4 && odd > 2 * found.size();
+        if (ducks) { left += found.size(); found.clear(); }
+        return std::pair{std::move(found), ducks};
+    };
+    std::vector<Bands> all;
+    std::vector<std::vector<Drop>> per;
+    bool ducked = false;
+    for (int c = 0; c < x.channels(); ++c) {
+        all.push_back(forEdges(x.channel(c), fs));
+        auto [found, ducks] = search(x.channel(c), all.back(), c);
+        ducked = ducked || ducks;
         per.push_back(std::move(found));
+    }
+    // What the two channels differ by has no kick, no snare and no lead in it when those stand in the middle, so nothing hides an edge there. What falls in both channels falls there by the same gain. It has
+    // to fall in the middle too, or it is one wide part that was played softer.
+    if (per.size() == 2 && !ducked) {
+        std::vector<double> side(x.frames()), mid(x.frames());
+        double es = 0.0, em = 0.0;
+        for (std::size_t i = 0; i < side.size(); ++i) {
+            side[i] = 0.5 * (x.channel(0)[i] - x.channel(1)[i]);
+            mid[i] = 0.5 * (x.channel(0)[i] + x.channel(1)[i]);
+            es += side[i] * side[i];
+            em += mid[i] * mid[i];
+        }
+        if (es > kSideFloor * em) {
+            const auto [wide, ducks] = search(side, forEdges(side, fs), 0);
+            const Bands middle = forEdges(mid, fs);
+            const int gap = std::max(4, static_cast<int>(std::lround(kGapSec * middle.rate)));
+            Work w;
+            std::vector<Bands> apart; // the middle, one band at a time
+            for (std::size_t q = 0; q < middle.z.size() && !wide.empty(); ++q) {
+                Bands one;
+                one.rate = middle.rate;
+                one.step = middle.step;
+                one.z = {middle.z[q]};
+                one.floor = {middle.floor[q]};
+                apart.push_back(std::move(one));
+            }
+            for (const Drop& d : wide) {
+                const auto met = [&](const Drop& q) { return q.start < d.end && q.end > d.start; };
+                const bool in0 = std::any_of(per[0].begin(), per[0].end(), met), in1 = std::any_of(per[1].begin(), per[1].end(), met);
+                if (in0 && in1) continue;
+                const int t1 = static_cast<int>(std::lround(d.start / static_cast<double>(middle.step) - 0.5 * gap)), t2 = static_cast<int>(std::lround(d.end / static_cast<double>(middle.step) - 0.5 * gap));
+                const auto ends = [&](const Bands& b) { return std::pair{bestNear(b, t1, gap, t2 - t1 - gap, true, w), bestNear(b, t2, gap, t2 - t1 - gap, false, w)}; };
+                const auto same = [&](const Edge& e) { return e.inRange() && e.err < kMiddle && std::fabs(e.db - d.gainDb) <= std::min(1.5, 3.0 * std::hypot(e.err, d.errorDb)); };
+                const auto other = [&](const Edge& e) { return e.usable() && e.err < kSure && std::fabs(e.db - d.gainDb) > 3.0; };
+                const auto [ma, mz] = ends(middle);
+                if ((!same(ma) && !same(mz)) || other(ma) || other(mz)) continue;
+                bool against = false;
+                for (const Bands& b : all) { const auto [a, z] = ends(b); against = against || other(a) || other(z); }
+                // One wide part that falls alone names the gain in its own bands. The other bands of the middle say that nothing fell.
+                int stood = 0;
+                for (const Bands& b : apart) {
+                    const auto [a, z] = ends(b);
+                    for (const Edge& e : {a, z}) stood += e.usable() && std::fabs(e.db) < 0.3 * std::fabs(d.gainDb) ? (e.err < kMiddle ? 2 : e.err < 1.0 ? 1 : 0) : 0;
+                }
+                if (against || stood >= 2) continue;
+                for (int c = 0; c < 2; ++c) {
+                    if (c == 0 ? in0 : in1) continue;
+                    Drop q = d;
+                    q.channel = c;
+                    per[static_cast<std::size_t>(c)].push_back(q);
+                }
+            }
+            for (auto& v : per) std::sort(v.begin(), v.end(), [](const Drop& a, const Drop& z) { return a.start < z.start; });
+        }
     }
     // A fault in the recorder or the file hits all channels at once. Where one channel proves it, the other needs less.
     if (per.size() == 2) {
@@ -755,6 +877,16 @@ DropScan findDrops(const AudioBuffer& x) {
                 per[c].push_back(q);
             }
             std::sort(per[c].begin(), per[c].end(), [](const Drop& a, const Drop& z) { return a.start < z.start; });
+        }
+    }
+    // One channel alone falls: the other one shows what this one would have been.
+    if (per.size() == 2 && !ducked) {
+        const auto own = per;
+        for (std::size_t c = 0; c < 2; ++c) {
+            Bands b = all[c];
+            b.ref = &all[1 - c];
+            for (const Drop& d : search(x.channel(static_cast<int>(c)), b, static_cast<int>(c), &x.channel(static_cast<int>(1 - c))).first)
+                if (std::none_of(own.begin(), own.end(), [&](const auto& v) { return std::any_of(v.begin(), v.end(), [&](const Drop& q) { return q.start < d.end && q.end > d.start; }); })) per[c].push_back(d);
         }
     }
     for (auto& v : per) out.drops.insert(out.drops.end(), v.begin(), v.end());

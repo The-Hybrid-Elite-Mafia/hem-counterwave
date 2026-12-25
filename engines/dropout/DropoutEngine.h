@@ -5,7 +5,8 @@
 // How a drop-out is told from music, and how its gain and its edges are measured: LevelDrop.h. What it needs to act: notes that run on through BOTH edges and name the same gain there. The song is divided by
 // that gain; nothing is made up, and nothing outside the drop-out changes.
 //
-// What it cannot do: bring back a stretch that is completely silent (Gap Recovery), find a drop-out in drums or hats alone (nothing runs on there), or one whose edge falls right on a hit or on a new note.
+// What it cannot do: bring back a stretch that is completely silent (Gap Recovery), find a drop-out in drums or hats alone (nothing runs on there), or one whose edge falls right on a hit or on a new note
+// (in a stereo song: right on one that is not in the middle).
 // It leaves alone: anything longer than 0.3 s, slow fades, pumping, dips that keep time (gates, chops, tremolo), and jumps to a LOUDER level (a new note looks the same).
 #include "core/engine/Engine.h"
 #include "engines/dropout/LevelDrop.h"

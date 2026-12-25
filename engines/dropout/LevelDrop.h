@@ -11,7 +11,11 @@
 //    outside: the notes are forecast 15 ms ahead into the drop-out, step by step, and compared with the wave at the gain that is now known.
 // 3. Proof. At both edges the notes, as they would have run on, are added up to a wave and compared with the wave as it is. What lies between the two must be a straight fade of at most a few milliseconds: its
 //    middle, its length and one gain for both edges are fitted. Most of the wave has to be explained, and far better than without a drop-out (kRules). A repair that would leave a spike at an edge is dropped.
-// 4. Repair: divided by the gain. Nothing outside the drop-out changes, and nothing is made up.
+// 4. Stereo, second look. What sits in the middle (kick, snare, bass, voice) is gone from the difference of the channels, L - R, and with it most of the hits that hide an edge. The same search runs on that,
+//    and a drop-out found there counts for both channels only if the middle names the same gain at one edge at least and none of its bands stays where it was (or it is one wide part played softer). Where one channel alone fell, the other is the best witness
+//    there is: each channel is searched once more with what the two share taken out.
+//    An edge that is only just proven is looked for again within 28 ms at the gain now known: a hit next to an edge can pass for the edge.
+// 5. Repair: divided by the gain. Nothing outside the drop-out changes, and nothing is made up.
 //
 // Left alone: dips that keep time (gate, chopped synth, tremolo), and a song full of sharp falls that never come back sharply (side-chain, compressor).
 // No published method for undoing a level drop-out was found (codec and splice patents only); the parts are textbook: AR gap filling (Janssen, Veldhuis, Vries 1986) with one gain as an extra unknown.
