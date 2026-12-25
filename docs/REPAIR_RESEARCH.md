@@ -28,8 +28,8 @@ Read this first.
 "Passes" = every check of that repair in the damage test set (gate 7) passes on GitHub's Windows run with the marks
 unchanged. Nothing on this branch has been judged by ear, and no real AI song or real codec file has been run through it.
 
-Last Windows run read in full: commit e569603 (warble, run 51692313643): unit, Python and app tests all pass, **54 failed checks**
-(gate 1: 1, gate 2: 2, gate 5: 7, gate 7: 42, gate 8: 2) and 7 "not built" rows. When this branch started it was 127 failed checks (gate 7:
+Last Windows run read in full: commit 31f6f6b (clicks in one channel, run 51715812587): unit, Python and app tests all pass, **47 failed checks**
+(gate 1: 1, gate 2: 2, gate 5: 6, gate 7: 36, gate 8: 2) and 7 "not built" rows; the thread checker passes. (Warble commit e569603: 54. Shimmer commit 722b3df: 49.) When this branch started it was 127 failed checks (gate 7:
 105) and the same 7 rows.
 
 ### Done: in the app, tested, pushed
@@ -49,8 +49,8 @@ Last Windows run read in full: commit e569603 (warble, run 51692313643): unit, P
 | 11 | Transient Forge (12) and the drum-hit part of the safety checks (20) | passes, 10 of 10; its unit tests pass there too |
 | 12 | Stem bleed removal (15) and the shimmer rule's harm to sung notes (part of 19, 4) | 10.94 / 9.92 / 7.47 dB; 9 of 10: the clean-vocal-stem check fails until the test voice is settled |
 | 13 | Harmonic Integrity, warble (6), and its part of the safety checks (20) | passes, 20 of 20 (6.4 to 6.9 dB) |
-| 14 | Atmos Air Clean, the shimmer half (4), and its part of the safety checks (20) | **Linux: passes, 10 of 10 (4.0 / 5.1 / 6.5 dB). Windows still to be read** |
-| 15 | Impulse Zero on the Windows song (11) | **Windows songs made on Linux: 8.97 / 28.5 / 34.5 dB, passes, 10 of 10. The real Windows run still to be read** |
+| 14 | Atmos Air Clean, the shimmer half (4), and its part of the safety checks (20) | passes, 10 of 10 (3.9 / 5.1 / 6.5 dB) |
+| 15 | Impulse Zero on the Windows song (11) | passes, 10 of 10 (8.97 / 28.49 / 34.49 dB) |
 | 16 | Spectral Surgeon (21) | **new; Linux: passes, 40 of 40. Windows still to be read** |
 
 ### Half done
@@ -571,7 +571,7 @@ All 12 come out better than before, by 0.07 to 1.61 dB. Most of the damage there
 **Found in 1.3.1, not changed:** raw narrow pulse waves (chip-tune synths, no filter) are damaged by the click repair: the change is
 -4 to -50 dB under the sound, where -60 is the mark. The new part changes that by -1 to +1 dB. Told to the owner.
 
-**Not proven.** Not judged by ear. No real song with real clicks was available. Windows still to be read.
+**Not proven.** Not judged by ear. No real song with real clicks was available. GitHub's Windows run (51715812587) reads 8.97 / 28.49 / 34.49 dB, the same as the Windows-order songs here.
 
 ### Crackle Matrix, items 9 and 17
 
