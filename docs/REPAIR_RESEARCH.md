@@ -10,8 +10,12 @@
 Nobody can switch them on. Their checks are shown as OFF and are not counted. Their code is kept.
 
 **Sibilance Zero is ON for vocal stems and for full mixes.** Its limit: the new stereo part only helps when the hi-hats are panned away from the
-singer. With centred hats it still fails, and on 5 real songs it could not find the singer and fell back to the old way. (The hat finder that takes over then has
-not been run on a real song.)
+singer. With centred hats it still fails, and on 5 real songs it could not find the singer and fell back to the old way. On 6 more real songs (below) it was the same: the old way,
+the plain line, did all the work.
+
+**Sibilance Zero on 6 real full mixes (2026-12-25).** Sounds turned down, at most 6 dB each: 34, 38, 102, 28, 26 and 0. For two of the songs the stems were there to say what each sound was:
+the voice was on top in 54 of 72, and **18 of 72 were drum hits, not S sounds** (their top end 1 to 6 dB softer for a tenth of a second). On a vocal stem that cannot happen: 25 and 42 S
+sounds. Not changed: the owner is asked first. In these two songs the shape tells them apart: 16 of the 17 clear drum hits hold for less than 55 ms and die away; none of the 55 others do.
 
 **Your answers, and what came of them** (no pass mark was changed)
 
@@ -26,7 +30,12 @@ not been run on a real song.)
 | G | Gap Recovery | yes, if everything that passes still passes | on, inside Impulse Zero. Gate 7 numbers of Impulse Zero, Pop Surge and Crackle Matrix are the same to the last digit, and its own check in gate 1 passes. Where a click hits both channels, the app's output is now sample for sample what the gap contest picks |
 | H | Haze depth | leave it | not touched |
 
-No open questions. Still wanted: a real fizzy song, and 2 or 3 real songs with stems. Everything here is measured on made-up songs.
+**One open question:** should Sibilance leave those struck, dying-away sounds alone on a full mix? Still wanted: a real fizzy song.
+
+**Two mistakes of this branch, found by testing on real songs and drum loops, fixed the same day:**
+
+- **Resonance Guard** took the 7th overtone of a held chord in a real song for a whistle and turned it down by 17 dB for 3 seconds (item 7).
+- **Alias Guard** took clicks on an exact tempo for the copies a bad converter leaves. Two of 75 clean drum loops were changed by about -8 dB (item 22).
 
 Branch `repairs-clean-start`. Written before the repair code was changed, kept up to date as each repair is worked on.
 For every item on the "what's broken" list: the published method, how the leading restoration tools are described to
@@ -49,8 +58,9 @@ with later ones. The unit tests still have such lines of their own; the repairs 
 
 "Passes" = every check of that repair in the damage test set (gate 7) passes with the marks unchanged. Nothing on this branch has been judged by ear.
 
-**Linux: gates 0, 1, 2, 7 and 8 have 0 failed checks** (340 of 340 in gate 7), 4 NOT BUILT, 2 modules OFF. The other gates were still running when this was written. **Windows:** the last run read in full is commit afbbd62 (run 51789127757): 51 failed
-checks. When this branch started it was 127. The run of the code described here is still to be read.
+**Windows, run 51835332239 (commit f73302d, with Gap Recovery on): 2 failed checks**, 127 when this branch started and 51 on the run before. Both are in one unit test,
+`alias_guard_leaves_everything_else_bit_identical`: Alias Guard changed a clean vocal stem. Every gate has 0 failed checks (340 of 340 in gate 7; 4 NOT BUILT, 2 modules OFF). Linux gives the
+same result. The cause is fixed in the commits after it (item 22); the Windows run of that is still to be read.
 
 ### In the app and tested
 
@@ -116,7 +126,8 @@ No pass mark was lowered and no check was deleted. Listed: what it was, what it 
 
 The Sibilance row of gate 2 and the full-mix rows of gate 7 were switched off for some hours on 2026-12-25 because of the note that was wrong. They are back as they were, and they count.
 
-**New tests** (nothing they replace): unit tests for every repair in this file, 40 checks for Spectral Surgeon, 30 for Alias Guard and 30 for Dynamic Integrity in gate 7.
+**New tests** (nothing they replace): unit tests for every repair in this file (the last two, on 2026-12-25: `alias_guard_leaves_a_drum_machine_on_an_exact_tempo_alone` and
+`steady_tone_leaves_the_overtones_of_a_held_chord_alone`; the code before the fix fails 6 of 36 and 21 of 24 of their checks), 40 checks for Spectral Surgeon, 30 for Alias Guard and 30 for Dynamic Integrity in gate 7.
 
 ---
 
@@ -1266,7 +1277,9 @@ All 20 Sibilance checks (stem and mix) pass on all five songs. The rows with the
   songs it passed (3.16, 3.14 and 3.98 dB on light, just over the mark), and that is thin.
 - **On 5 real songs the zip's part could not find the singer and fell back to the old way** (the owner's own test, not repeated here). So on real mixes, expect the fallback.
 - What it did on a real mix (the owner's test on a mix of the "No Brakes" stems, with the version of c8ebdbf): 21 loud S sounds turned down, and the voice was the
-  loudest thing up there on all 21. The hat finder came after that version and **has not been run on a real song**.
+  loudest thing up there on all 21.
+- **On 6 more real mixes (2026-12-25, today's code) neither the zip's part nor the hat finder took hold** (0 hats tracked). The plain line did the work: 34, 38, 102, 28, 26 and 0 sounds, at
+  most 6 dB each. Checked against the stems of two of them, 18 of 72 were drum hits. A vocal stem has no drums to mistake.
 
 **A fault in the zip's part, found and fixed here.** A shaker, a dull crash or a noise riser *in the middle* has the singer's place, so it was taken for an S and cut by up to 12 dB
 (24 of 168 songs with awkward drums added changed by -26 to -39 dB of the song). Two rules stop that: the sound must have the shape of an S in short windows (starts and ends, holds for 55 ms
@@ -1380,6 +1393,19 @@ or off.
   +4.0 dB of the truth; error down 7.8-9.2 dB (Gentle), 16.1-19.4 dB (Deep).
 - Whistle (3 pitches, -26 and -14 dB, 144 lab songs): 115 found. On the lab mix: error down 5.1-5.8 / 10.9-11.6 /
   17.4-17.9 dB at -26 / -20 / -14 dB (what is left is the music that shared the whistle's bins).
+
+**A mistake found on a real song, and fixed (2026-12-25).** In a real full mix the finder took the 7th overtone of a held A sharp (1643 Hz; the chord's overtones stand at 2, 3, 4, 5, 6, 8, 9 and 10
+times 234.6 Hz) for a whistle and turned it down by 17 dB for 3.3 s. Two reasons. The neighbours of a partial had to hold steadier than the line itself did, which drums and other notes in a real song
+prevent. And the *top* overtone of a note has no neighbour above it, so it always read as a whistle. Now a line is left alone when it stands in exact step with a series (the three partials below it, or
+five and more of them), or when one partner in step with it is held like it and starts and stops with it.
+
+| | before | after |
+|---|---|---|
+| held notes over a full mix taken for a whistle (216 test notes: 3 to 10 overtones, saw, square, the real chord's own levels) | 151 | 13 |
+| whistles found that were added to six real songs (96) | 96 | 96 |
+| whistles found on lab material (72) | 54 | 52 |
+| gate 7, whistle | 21.4 / 26.0 / 29.6 | the same |
+| 30 real files (6 mixes, 24 stems): tones taken | 1, wrong | none (16 of the 30 run again, the mix with the mistake among them) |
 
 **Known limits.**
 1. Ringing is only judged in a full mix. On a bare voice or a bare instrument it is left alone, because it cannot
@@ -1606,6 +1632,18 @@ clean songs, stems, chip sounds, noise and on songs that were converted properly
 4. The copies are subtracted. A free gain is only used where the copies are at least 15% of what is there; fainter ones are masked, and chance matches live
    there. A second of the song that does not get quieter by it keeps its original sound.
 5. The safety checks credit the whole change: it is a sum of shifted copies of the song and nothing else.
+6. A third proof (added 2026-12-25, after the mistake below). The old rate must explain clearly more than shifts no converter makes: three round ones, and the two that suit the song best.
+
+**A mistake found and fixed (2026-12-25).** A click has every frequency at once, so any shifted copy of it fits it. When the clicks stand on an exact tempo or on round times, the usual rates fit all of them
+together. The test singer starts and stops his notes on such times; once his false clicks were gone (test change 1) nothing covered these faint ones any more, and the unit test caught it on both
+systems. A wider look showed worse: clean drum machine loops at 65, 70, 90, 130 and 180 BPM were called faulty, and the ones at 90 and 180 BPM were changed by about -8 dB.
+
+| | before | after |
+|---|---|---|
+| clean drum machine loops, 60 to 180 BPM (75) called faulty | 5 | 0 |
+| clean mixes and stems of 36 test songs (180) called faulty | 33 | 1 (copies 65 dB under the stem) |
+| 30 real files (6 mixes, 24 stems) | 0 | 0 (16 of them run again) |
+| gate 7 | 30 of 30 | 30 of 30, the same numbers |
 
 **Numbers** (Linux, gate 7, whole chain with safety checks; dB closer to the same conversion without the copies; the test's converters are written on their own and share no code
 with the engine):

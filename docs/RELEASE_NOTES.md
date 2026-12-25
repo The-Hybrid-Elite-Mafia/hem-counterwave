@@ -2,8 +2,8 @@
 
 ## Not released yet: branch `repairs-clean-start` (built on 1.3.1)
 
-Numbers, methods and limits of everything below: `docs/REPAIR_RESEARCH.md`. All of it was measured on made-up test songs. Nothing here
-has been judged by ear.
+Numbers, methods and limits of everything below: `docs/REPAIR_RESEARCH.md`. Almost all of it was measured on made-up test songs.
+Nothing here has been judged by ear.
 
 **Off in this version, not fixed**
 * **04 FIZZ ERASER is parked.** It did not reach the marks. It stays off until it can be tested on a real fizzy song.
@@ -13,7 +13,8 @@ has been judged by ear.
 **08 SIBILANCE ZERO works on vocal stems and on full mixes.** Limits: the part that finds the singer by place only helps when the hi-hats are
 panned away from the singer. With centred hats it does nothing, and on 5 real songs it could not find the singer and fell back to the older
 way. A second finder, which tells an S from a hat by its shape, covers centred hats on the made-up test songs, just over the mark on
-light damage; it has not been run on a real song.
+light damage. On 6 more real mixes neither took hold and the older way did all the work. On a full mix that way also softens some drum
+hits: 18 of 72 sounds in two songs. A vocal stem does not have that problem.
 
 **New modules**
 * **13 SPECTRAL SURGEON**: repairs the boxes you draw. It cannot bring back a drum hit or a word that lies under the noise.
