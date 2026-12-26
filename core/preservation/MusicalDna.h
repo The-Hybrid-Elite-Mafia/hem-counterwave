@@ -153,8 +153,9 @@ public:
     const DnaSummary& summary() const noexcept { return sum_; }
     const AudioBuffer& original() const noexcept { return x_; }
 
-    Verdict evaluate(const AudioBuffer& candidate) const;
-    Verdict evaluate(const Features& candidate, const AudioBuffer& candidateAudio) const;
+    // everyCheck: also the ones the user switched off.
+    Verdict evaluate(const AudioBuffer& candidate, bool everyCheck = false) const;
+    Verdict evaluate(const Features& candidate, const AudioBuffer& candidateAudio, bool everyCheck = false) const;
 
 private:
     AudioBuffer x_;
@@ -169,6 +170,16 @@ private:
     std::vector<double> vibratoExtent_;
     std::size_t trendHalf_ = 1;
 };
+
+// The verdict on a finished restoration, by one rule for every report (1.3.3; budget::spend does the same for the correction budget): the checks
+// are for side effects, so what the repairs did on purpose (an S sound turned down, a click written over) is taken out first.
+struct Judged {
+    Verdict counted;  // side effects only: this one has to pass
+    Verdict whole;    // everything that changed, and no check switched off (the same as 'counted' when there is nothing to add)
+    std::string note; // one line: which checks do not hold with everything counted in; empty when they all do
+};
+// onPurpose: what the repairs were credited for (no channels = nothing).
+Judged judge(const MusicalDna& song, const AudioBuffer& restored, const AudioBuffer& onPurpose);
 
 // y = x + (1 - p) * (candidate - x), applied to the correction in the STFT domain (periodic Hann, hop fftSize/4,
 // exact weighted overlap-add). A mask of all zeros returns the candidate exactly.

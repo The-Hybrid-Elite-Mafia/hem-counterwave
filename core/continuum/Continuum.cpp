@@ -1588,7 +1588,13 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
     if (bud) { R.budgetBasis.limits = bud->limits(); R.budgetBasis.history = bud->history(); }
     if (beforeFinish) explained = plus(R.restored, judgedSong, -1.0);
     if (anyExplained || beforeFinish) R.budgetBasis.onPurpose = std::move(explained);
-    par::together({[&] { R.finalVerdict = D.evaluate(judgedSong); }, [&] { R.verification = R.ledger->verify(); },
+    R.dnaSettings = s.dna;
+    par::together({[&] {
+                       auto judged = dna::judge(D, R.restored, R.budgetBasis.onPurpose);
+                       R.finalVerdict = std::move(judged.counted);
+                       R.dnaNote = std::move(judged.note);
+                   },
+                   [&] { R.verification = R.ledger->verify(); },
                    [&] {
                        if (!bud) return;
                        auto spent = budget::spend(x, R.restored, R.budgetBasis);
@@ -1672,6 +1678,7 @@ std::string toPlainText(const Result& r) {
         o << "\n";
     }
     o << "Final check against the original: " << r.finalVerdict.text << "\n";
+    if (!r.dnaNote.empty()) o << "  " << r.dnaNote << "\n";
     o << "Residual check: " << r.verification.text << "\n";
     if (r.budgetOn) o << "Correction budget against the untouched original: " << budget::toPlainText(r.finalBudget);
     if (r.budgetOn && !r.budgetNote.empty()) o << "  " << r.budgetNote << "\n";
@@ -1693,7 +1700,9 @@ std::string toJson(const Result& r) {
         if (s.budgetJudged) o << ",\"budget\":" << budget::toJson(s.budget.report);
         o << "}";
     }
-    o << "],\"final\":" << dna::toJson(r.finalVerdict) << ",\"verified\":" << (r.verification.pass ? "true" : "false");
+    o << "],\"final\":" << dna::toJson(r.finalVerdict);
+    if (!r.dnaNote.empty()) o << ",\"finalNote\":\"" << r.dnaNote << "\"";
+    o << ",\"verified\":" << (r.verification.pass ? "true" : "false");
     if (r.budgetOn) o << ",\"budget\":" << budget::toJson(r.finalBudget);
     if (r.budgetOn && !r.budgetNote.empty()) o << ",\"budgetNote\":\"" << r.budgetNote << "\",\"budgetWhole\":" << budget::toJson(r.wholeBudget);
     o << ",\"overlaps\":[";

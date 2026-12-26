@@ -24,9 +24,9 @@ that really is in one channel only is still repaired.
 
 **The two reports agree.** The restoration report left out what a repair does on purpose (an S sound turned down), the validation report counted it: "kept" beside
 "limit exceeded". Both now use the same rule, both also say what it comes to with everything counted, and both name the longest change and where it
-is. The limit itself did not change (120 ms).
+is. The limit itself did not change (120 ms). The Musical DNA checks follow the same rule in both reports now, and their limits did not change either.
 
-**All CPU cores are used,** with the same result to the last bit.
+**All CPU cores are used,** with the same result to the last bit. It needs more memory than before: up to 6.8 GB for a song of 4 to 5 minutes.
 
 ## 1.3.2 (test version, not released; branch `repairs-clean-start`)
 

@@ -135,7 +135,8 @@ std::string esc(const std::string& s) {
 
 } // namespace
 
-std::expected<RealSongReport, std::string> validateRealSong(const AudioBuffer& original, const AudioBuffer& restored, const budget::Basis* basis) {
+std::expected<RealSongReport, std::string> validateRealSong(const AudioBuffer& original, const AudioBuffer& restored, const budget::Basis* basis,
+                                                            const dna::Settings& checks) {
     if (!original.sameShape(restored) || original.sampleRate() != restored.sampleRate())
         return std::unexpected("the restored file differs from the original in length, channels or sample rate");
     if (original.frames() == 0) return std::unexpected("the original is empty");
@@ -151,7 +152,7 @@ std::expected<RealSongReport, std::string> validateRealSong(const AudioBuffer& o
     // Every number below comes from the two songs alone, so all of them are measured side by side (as many as fit in memory).
     constexpr std::size_t P = std::size(kProbes);
     std::array<Count, 2 * P> counts;
-    dna::Verdict verdict;
+    dna::Judged judged;
     bool haveDna = false;
     budget::Spending spent;
     double loudness[2] = {0.0, 0.0}, truePeak[2] = {0.0, 0.0};
@@ -161,7 +162,7 @@ std::expected<RealSongReport, std::string> validateRealSong(const AudioBuffer& o
     for (std::size_t k = 0; k < 2 * P; ++k)
         add(kProbes[k / 2].cost, [&, k] { counts[k] = countOf(kProbes[k / 2], k % 2 ? restored : original); });
     add(16.0, [&] {
-        if (auto d = dna::MusicalDna::analyze(original, dna::Settings{})) { verdict = d->evaluate(restored); haveDna = true; }
+        if (auto d = dna::MusicalDna::analyze(original, checks)) { judged = dna::judge(*d, restored, basis ? basis->onPurpose : AudioBuffer{}); haveDna = true; }
     });
     budget::Basis plain;
     plain.limits = budget::Limits::forLevel(budget::Level::Normal);
@@ -200,13 +201,15 @@ std::expected<RealSongReport, std::string> validateRealSong(const AudioBuffer& o
         r.detectors.push_back(d);
     }
     if (haveDna) {
-        r.dnaPass = verdict.pass;
-        for (const auto& c : verdict.criteria) {
+        r.dnaPass = judged.counted.pass;
+        r.dnaNote = judged.note;
+        for (const auto& c : judged.counted.criteria) {
             if (!c.applicable) continue;
             ++r.dnaApplicable;
             r.dnaPassed += c.pass;
+            if (c.id == judged.counted.worstId) r.dnaWorstName = c.name;
         }
-        r.dnaWorst = verdict.worstId;
+        r.dnaWorst = judged.counted.worstId;
     }
     r.budgetPass = spent.counted.pass;
     r.budgetCredited = spent.credited;
@@ -255,11 +258,12 @@ std::expected<RealSongReport, std::string> validateRealSong(const AudioBuffer& o
     if (fewer) r.findings.push_back(std::to_string(fewer) + " detector(s) found fewer defects after restoration.");
     if (!fewer && !more) r.findings.push_back("The detectors found the same number of defects before and after.");
     r.findings.push_back(r.dnaPass ? "Musical DNA: the song's character is kept (" + std::to_string(r.dnaPassed) + " of " + std::to_string(r.dnaApplicable) + " checks pass)."
-                                   : "Musical DNA: " + std::to_string(r.dnaApplicable - r.dnaPassed) + " check(s) fail; worst: " + r.dnaWorst + ".");
+                                   : "Musical DNA: " + std::to_string(r.dnaApplicable - r.dnaPassed) + " check(s) fail; worst: " + r.dnaWorstName + ".");
+    if (!r.dnaNote.empty()) r.findings.push_back(r.dnaNote);
     r.findings.push_back(r.budgetPass ? "Correction budget: within every limit; most spent: " + r.budgetWorst + "."
                                       : "Correction budget: " + std::to_string(r.budgetOver) + " limit(s) exceeded; most spent: " + r.budgetWorst + ".");
     if (!r.budgetNote.empty()) r.findings.push_back(r.budgetNote);
-    if (!basis && !r.budgetPass)
+    if (!basis && !(r.budgetPass && r.dnaPass))
         r.findings.push_back("This check saw only the two files, so what a repair did on purpose (an S sound turned down, a click written over) counts here too; the restoration report takes that out first.");
     r.findings.push_back("Removed signal: " + f(r.removedDbReSong, "%.1f") + " dB relative to the song; loudness change " + f(r.loudnessChangeLu, "%+.2f") +
                          " LU; true-peak change " + f(r.truePeakChangeDb, "%+.2f") + " dB.");
@@ -304,6 +308,7 @@ std::string warningReason(const RealSongReport& r) {
     if (!what.empty()) say("The app's own check hears " + what + " there.");
     if (!r.longChange.empty()) say("One change is longer than usual: " + r.longChange + ".");
     if (!r.budgetPass && r.budgetCredited) say("The repair changed more of the music around it than it should (" + r.budgetWorst + ").");
+    if (!r.dnaPass && r.budgetCredited) say("The repair changed the character of the song more than it should (" + r.dnaWorstName + ").");
     if (!standOut.empty()) say("The check counts more than before (" + standOut + "), but the repair did not make them: they were in the song and stand out more now.");
     if (!more.empty()) say("The check counts more than before (" + more + ").");
     return out;
@@ -352,7 +357,7 @@ std::string toJson(const RealSongReport& r) {
           << ",\"newPlaces\":" << d.fresh << ",\"madeByRestoration\":" << d.made << "}";
     }
     o << "],\"dna\":{\"pass\":" << (r.dnaPass ? "true" : "false") << ",\"applicable\":" << r.dnaApplicable << ",\"passed\":" << r.dnaPassed
-      << ",\"worst\":\"" << esc(r.dnaWorst) << "\"},\"budget\":{\"pass\":" << (r.budgetPass ? "true" : "false") << ",\"items\":" << r.budgetItems
+      << ",\"worst\":\"" << esc(r.dnaWorst) << "\",\"note\":\"" << esc(r.dnaNote) << "\"},\"budget\":{\"pass\":" << (r.budgetPass ? "true" : "false") << ",\"items\":" << r.budgetItems
       << ",\"over\":" << r.budgetOver << ",\"mostSpent\":\"" << esc(r.budgetWorst) << "\",\"note\":\"" << esc(r.budgetNote) << "\"},\"removedDbReSong\":" << num(r.removedDbReSong)
       << ",\"loudnessChangeLu\":" << num(r.loudnessChangeLu) << ",\"truePeakChangeDb\":" << num(r.truePeakChangeDb) << ",\"spectralDistanceDb\":"
       << num(r.spectralDistanceDb) << ",\"audibleChangeSeconds\":" << num(r.audible.seconds) << ",\"audibleChangeShare\":" << num(r.audible.share) << ",\"strongestChangeDb\":" << num(r.audible.strongestDb)

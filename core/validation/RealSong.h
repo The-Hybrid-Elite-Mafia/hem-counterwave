@@ -10,6 +10,7 @@
 // The report states in plain words that these are change and consistency measures, not proof of improvement.
 #include "core/audio/AudioBuffer.h"
 #include "core/budget/CorrectionBudget.h"
+#include "core/preservation/MusicalDna.h"
 #include "core/validation/Audible.h"
 
 #include <expected>
@@ -42,7 +43,8 @@ struct RealSongReport {
     std::vector<DetectorDelta> detectors;
     bool dnaPass = true;
     std::size_t dnaApplicable = 0, dnaPassed = 0;
-    std::string dnaWorst;
+    std::string dnaWorst, dnaWorstName; // the check closest to (or furthest over) its limit: its id, and in words
+    std::string dnaNote;            // which checks do not hold with everything done on purpose counted in (dna::judge); empty when they all do
     // Correction budget, by the rule both reports share (budget::spend): side effects only, when it is known what was done on purpose.
     bool budgetPass = true, budgetCredited = false;
     std::size_t budgetItems = 0, budgetOver = 0;
@@ -57,9 +59,11 @@ struct RealSongReport {
     std::vector<std::string> findings; // plain-English conclusions drawn only from the numbers above
 };
 
-// basis: what the restoration did on purpose (continuum::Result::budgetBasis), so that the budget is judged by the same rule as in the
-// restoration report. Without it (two files alone) everything that changed counts, which can come out higher.
-std::expected<RealSongReport, std::string> validateRealSong(const AudioBuffer& original, const AudioBuffer& restored, const budget::Basis* basis = nullptr);
+// basis, checks: what the restoration did on purpose and which checks it was judged with (continuum::Result::budgetBasis, dnaSettings), so that the
+// budget and the Musical DNA are judged by the same rule as in the restoration report. Without them (two files alone) everything that changed
+// counts, which can come out higher.
+std::expected<RealSongReport, std::string> validateRealSong(const AudioBuffer& original, const AudioBuffer& restored, const budget::Basis* basis = nullptr,
+                                                            const dna::Settings& checks = {});
 
 // What the check found that the listener should know, in plain words; empty when there is nothing. warningReason() is the same without the
 // times (the simple screen shows those as buttons). timesText: "0:41, 1:07 and 5 more".

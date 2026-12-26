@@ -132,7 +132,9 @@ struct Result {
     AudioBuffer restored;
     std::optional<residual::CorrectionLedger> ledger;
     std::vector<StageOutcome> stages;
-    dna::Verdict finalVerdict;
+    dna::Verdict finalVerdict;                // side effects only, by the rule both reports share (dna::judge)
+    std::string dnaNote;                      // which checks do not hold with everything done on purpose counted in; empty when they all do
+    dna::Settings dnaSettings;                // what it was judged with, for a later check by the same rule (validation::validateRealSong)
     residual::Verification verification;
     budget::Report finalBudget;               // whole chain against the untouched original (when the budget is on)
     bool budgetOn = false;

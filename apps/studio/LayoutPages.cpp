@@ -56,7 +56,7 @@ bool writeSong(const std::string& pathUtf8, double seconds, unsigned seed) {
     for (double at = 0.83; at + 0.1 < seconds; at += 0.97) // clicks to find
         for (int c = 0; c < 2; ++c)
             for (std::size_t k = 0; k < 5; ++k) x.channel(c)[static_cast<std::size_t>(at * sr) + k] += k % 2 ? -0.5 : 0.6;
-    return static_cast<bool>(writeWav(pathUtf8, x, EncodeOptions{}));
+    return static_cast<bool>(writeWavUtf8(pathUtf8, x, EncodeOptions{})); // as the app saves: also a name with letters Windows keeps outside its old code page
 }
 
 namespace {

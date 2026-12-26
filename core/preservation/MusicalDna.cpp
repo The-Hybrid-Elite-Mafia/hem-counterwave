@@ -879,7 +879,7 @@ std::expected<MusicalDna, std::string> MusicalDna::analyze(const AudioBuffer& or
     return d;
 }
 
-Verdict MusicalDna::evaluate(const AudioBuffer& candidate) const {
+Verdict MusicalDna::evaluate(const AudioBuffer& candidate, bool everyCheck) const {
     if (!candidate.sameShape(x_) || candidate.sampleRate() != x_.sampleRate()) {
         Verdict v;
         v.pass = false;
@@ -888,10 +888,38 @@ Verdict MusicalDna::evaluate(const AudioBuffer& candidate) const {
         v.text = "The candidate does not have the original's length, channels and sample rate: rejected.";
         return v;
     }
-    return evaluate(extractFeatures(candidate, s_.threads), candidate);
+    return evaluate(extractFeatures(candidate, s_.threads), candidate, everyCheck);
 }
 
-Verdict MusicalDna::evaluate(const Features& Y, const AudioBuffer& y) const {
+Judged judge(const MusicalDna& song, const AudioBuffer& restored, const AudioBuffer& onPurpose) {
+    Judged J;
+    const bool credited = onPurpose.channels() > 0 && onPurpose.sameShape(restored), off = !song.settings().overrides.disabled.empty();
+    par::together({[&] {
+                       if (!credited) { J.counted = song.evaluate(restored); return; }
+                       AudioBuffer rest = restored;
+                       for (int c = 0; c < rest.channels(); ++c)
+                           for (std::size_t n = 0; n < rest.frames(); ++n) rest.channel(c)[n] -= onPurpose.channel(c)[n];
+                       J.counted = song.evaluate(rest);
+                   },
+                   [&] { if (credited || off) J.whole = song.evaluate(restored, true); }});
+    if (!credited && !off) { J.whole = J.counted; return J; }
+    std::string fails;
+    for (const auto& c : J.whole.criteria) {
+        if (!c.applicable || c.pass) continue;
+        const bool also = std::any_of(J.counted.criteria.begin(), J.counted.criteria.end(), [&](const CriterionResult& k) { return k.id == c.id && k.applicable && !k.pass; });
+        if (also) continue; // it already counts
+        char t[200];
+        std::snprintf(t, sizeof t, "%s%s %.3g %s (limit %.3g)", fails.empty() ? "" : ", ", c.name.c_str(), c.measured, c.unit.c_str(), c.limit);
+        fails += t;
+    }
+    if (!fails.empty())
+        J.note = std::string("The checks are for side effects; what a repair does on purpose is not held against it. ") +
+                 (credited && off ? "With that and the checks you switched off counted in too" : credited ? "With that counted in too" : "With the checks you switched off counted in too") +
+                 ", this is over its limit: " + fails + ".";
+    return J;
+}
+
+Verdict MusicalDna::evaluate(const Features& Y, const AudioBuffer& y, bool everyCheck) const {
     const Features& X = fx_;
     Verdict V;
     const std::size_t T = X.frames, NB = X.bands;
@@ -908,7 +936,7 @@ Verdict MusicalDna::evaluate(const Features& Y, const AudioBuffer& y) const {
         c.measured = measured;
         auto it = lim_.limit.find(id);
         const bool inProfile = it != lim_.limit.end();
-        const bool disabled = s_.overrides.disabled.count(id) > 0;
+        const bool disabled = !everyCheck && s_.overrides.disabled.count(id) > 0;
         c.limit = inProfile ? it->second : 0.0;
         c.applicable = inProfile && !disabled && enough;
         char b[400];

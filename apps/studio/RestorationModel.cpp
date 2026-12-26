@@ -967,7 +967,7 @@ std::expected<void, std::string> RestorationModel::startValidate() {
     job_ = j;
     std::thread([j] {
         const par::Watch watch(&j->meter);
-        auto r = validation::validateRealSong(*j->x, j->check->restored, &j->check->budgetBasis);
+        auto r = validation::validateRealSong(*j->x, j->check->restored, &j->check->budgetBasis, j->check->dnaSettings);
         if (r) j->report = std::make_unique<validation::RealSongReport>(std::move(*r));
         else j->error = r.error();
         j->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - j->started).count();

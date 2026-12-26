@@ -24,6 +24,29 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCW_ENABLE_AVX2=ON
       - name: Build
         run: cmake --build build
+      - name: Software OpenGL for the window tests (this machine has no graphics card; never shipped)
+        shell: pwsh
+        run: |
+          # Mesa's opengl32 as the Qt project packs it: one file out of a pinned PyPI package, checked by SHA-256.
+          python -m pip download --no-deps --only-binary=:all: --platform win_amd64 --dest gl pyside6-essentials==6.12.1
+          $whl = Get-ChildItem gl\*.whl | Select-Object -First 1
+          if ((Get-FileHash $whl.FullName).Hash -ne "B5B31ABBF2D5C64E8B756D81B198744EF62B0A3C47F0E33CA87523FDD369A9EA") { Write-Error "unexpected OpenGL package"; exit 1 }
+          python -c "import sys, zipfile; open('gl/opengl32sw.dll', 'wb').write(zipfile.ZipFile(sys.argv[1]).read('PySide6/opengl32sw.dll'))" $whl.FullName
+      - name: Screen test (every page, 1920x1080 and 2560x1600, Windows zoom 100 to 200%; no text cut off or on top of another)
+        shell: pwsh
+        env:
+          LP_NATIVE_VECTOR_WIDTH: 128
+        run: |
+          New-Item -ItemType Directory -Force screen_test\app, screen_test\pictures | Out-Null
+          Copy-Item build\HEM_CounterWave_Studio.exe screen_test\app\
+          Copy-Item gl\opengl32sw.dll screen_test\app\opengl32.dll
+          $p = Start-Process -PassThru -NoNewWindow -FilePath screen_test\app\HEM_CounterWave_Studio.exe -ArgumentList "--check-layout", "screen_test\pictures" -RedirectStandardError screen_test\log.txt
+          $null = $p.Handle
+          if (-not $p.WaitForExit(2400000)) { $p.Kill(); Get-Content screen_test\log.txt; Write-Error "the screen test did not end in 40 minutes"; exit 1 }
+          if (-not (Test-Path screen_test\pictures\layout_report.txt)) { Get-Content screen_test\log.txt; Write-Error "the screen test wrote no report"; exit 1 }
+          Get-Content screen_test\pictures\layout_report.txt
+          Get-Content screen_test\log.txt | Select-Object -Last 5
+          if ($p.ExitCode -ne 0) { Write-Error "text or buttons are cut off or on top of each other (see above)"; exit 1 }
       - name: Test (unit, integration, Python references, QA harness + float64 cross-check)
         run: ctest --test-dir build --output-on-failure
       - uses: actions/upload-artifact@v4
@@ -110,14 +133,6 @@ jobs:
           Copy-Item -Recurse old131/build/LICENSES old131/pkg/LICENSES
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=1.3.1" "/DSourceDir=$PWD\old131\pkg" "/DOutputDir=$PWD\old131\out" old131\installer\HEM_CounterWave.iss
           if ($LASTEXITCODE -ne 0) { Write-Error "ISCC failed for 1.3.1"; exit 1 }
-      - name: Software OpenGL for the window tests (this machine has no graphics card; never shipped)
-        shell: pwsh
-        run: |
-          # Mesa's opengl32 as the Qt project packs it: one file out of a pinned PyPI package, checked by SHA-256.
-          python -m pip download --no-deps --only-binary=:all: --platform win_amd64 --dest gl pyside6-essentials==6.12.1
-          $whl = Get-ChildItem gl\*.whl | Select-Object -First 1
-          if ((Get-FileHash $whl.FullName).Hash -ne "B5B31ABBF2D5C64E8B756D81B198744EF62B0A3C47F0E33CA87523FDD369A9EA") { Write-Error "unexpected OpenGL package"; exit 1 }
-          python -c "import sys, zipfile; open('gl/opengl32sw.dll', 'wb').write(zipfile.ZipFile(sys.argv[1]).read('PySide6/opengl32sw.dll'))" $whl.FullName
       - name: Side by side with 1.3.1, real windows (old stays, both open; new removed, old still opens)
         shell: pwsh
         env:
@@ -161,21 +176,6 @@ jobs:
           $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(HEMCounterWave VERSION ([0-9.]+)').Matches[0].Groups[1].Value
           $new = (Get-ChildItem installer-out\*.exe | Select-Object -First 1).FullName
           ./tests/windows/side_by_side.ps1 -OldSetup $old -OldVersion 1.3.2 -NewSetup $new -NewVersion $ver -Song tests/data/studio/tone_440_660.wav -Shots window_shots -OpenGl gl/opengl32sw.dll -Tag "real132_"
-      - name: Screen test (every page, 1920x1080 and 2560x1600, Windows zoom 100 to 200%; no text cut off or on top of another)
-        shell: pwsh
-        env:
-          LP_NATIVE_VECTOR_WIDTH: 128
-        run: |
-          New-Item -ItemType Directory -Force screen_test\app, screen_test\pictures | Out-Null
-          Copy-Item build\HEM_CounterWave_Studio.exe screen_test\app\
-          Copy-Item gl\opengl32sw.dll screen_test\app\opengl32.dll
-          $p = Start-Process -PassThru -NoNewWindow -FilePath screen_test\app\HEM_CounterWave_Studio.exe -ArgumentList "--check-layout", "screen_test\pictures" -RedirectStandardError screen_test\log.txt
-          $null = $p.Handle
-          if (-not $p.WaitForExit(2400000)) { $p.Kill(); Get-Content screen_test\log.txt; Write-Error "the screen test did not end in 40 minutes"; exit 1 }
-          if (-not (Test-Path screen_test\pictures\layout_report.txt)) { Get-Content screen_test\log.txt; Write-Error "the screen test wrote no report"; exit 1 }
-          Get-Content screen_test\pictures\layout_report.txt
-          Get-Content screen_test\log.txt | Select-Object -Last 5
-          if ($p.ExitCode -ne 0) { Write-Error "text or buttons are cut off or on top of each other (see above)"; exit 1 }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

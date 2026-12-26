@@ -111,6 +111,76 @@ TEST(reports_agree_on_the_budget_when_a_long_s_sound_is_turned_down) {
     CHECK(validation::toPlainText(*alone).find("saw only the two files") != std::string::npos);
 }
 
+TEST(reports_agree_on_the_song_character_when_s_sounds_are_turned_down) {
+    // Seen on a real song with 1.3.3's first build: 24 S sounds turned down on purpose read as softened treble attacks. Restoration left them out
+    // ("kept"), validation counted them ("1 check fails"). Now both use dna::judge. And a repair that really dulls the drums still fails in both.
+    const std::size_t n = static_cast<std::size_t>(20.0 * kFs), len = static_cast<std::size_t>(0.10 * kFs);
+    AudioBuffer song(2, n, kFs);
+    for (std::size_t i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / kFs;
+        double v = 0.0;
+        for (int h = 1; h <= 8; ++h) v += 0.05 / h * std::sin(2.0 * std::numbers::pi * 150.0 * h * t);
+        song.channel(0)[i] = song.channel(1)[i] = v;
+    }
+    AudioBuffer sSounds(2, n, kFs), hits(2, n, kFs);
+    int k = 0;
+    for (double t = 0.5; t + 0.3 < 20.0; t += 0.5, ++k) { // an S and a drum hit in turn
+        const auto at = static_cast<std::size_t>(t * kFs);
+        const auto h = hissSound(len, 0.12, 500 + static_cast<std::uint64_t>(k));
+        for (std::size_t i = 0; i < len; ++i)
+            for (int c = 0; c < 2; ++c) (k % 2 ? hits : sSounds).channel(c)[at + i] = k % 2 ? h[i] * std::exp(-static_cast<double>(i) / (0.012 * kFs)) : h[i];
+    }
+    const auto mixed = [&](double s, double d) {
+        AudioBuffer y = song;
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < n; ++i) y.channel(c)[i] += s * sSounds.channel(c)[i] + d * hits.channel(c)[i];
+        return y;
+    };
+    const auto x = mixed(1.0, 1.0);
+    budget::Basis b;
+    b.limits = budget::Limits::forLevel(budget::Level::Normal);
+    b.onPurpose = AudioBuffer(2, n, kFs);
+    for (int c = 0; c < 2; ++c)
+        for (std::size_t i = 0; i < n; ++i) b.onPurpose.channel(c)[i] = -0.45 * sSounds.channel(c)[i]; // -5.2 dB
+    const auto d = dna::MusicalDna::analyze(x, {});
+    CHECK(d.has_value());
+    if (!d) return;
+    const auto passed = [](const dna::Verdict& v) { std::size_t m = 0; for (const auto& c : v.criteria) m += c.applicable && c.pass; return m; };
+    for (const double drums : {1.0, 0.55}) {
+        const auto y = mixed(0.55, drums);
+        const auto one = dna::judge(*d, y, b.onPurpose);
+        const auto two = validation::validateRealSong(x, y, &b);
+        const auto alone = validation::validateRealSong(x, y);
+        CHECK(two.has_value() && alone.has_value());
+        if (!two || !alone) return;
+        INFO("drums at %.0f%%: both reports %s (%zu of %zu), counting everything: %s | %s", 100.0 * drums, two->dnaPass ? "kept" : "damaged", two->dnaPassed, two->dnaApplicable,
+             one.whole.pass ? "kept" : "damaged", one.note.empty() ? "no note" : one.note.c_str());
+        CHECK(two->dnaPass == one.counted.pass && two->dnaPassed == passed(one.counted) && two->dnaNote == one.note);
+        CHECK(!one.whole.pass && !alone->dnaPass); // the limit itself did not move
+        CHECK(two->dnaPass == (drums == 1.0));
+        if (drums == 1.0) {
+            CHECK(one.note.find("Drum transients (top end)") != std::string::npos && validation::toPlainText(*two).find(one.note) != std::string::npos);
+            CHECK(validation::toPlainText(*alone).find("saw only the two files") != std::string::npos);
+        } else {
+            CHECK(std::any_of(one.counted.criteria.begin(), one.counted.criteria.end(), [](const dna::CriterionResult& c) { return c.id == "attack_high" && c.applicable && !c.pass; }));
+            CHECK(validation::warningText(*two).find("character of the song") != std::string::npos);
+        }
+    }
+    // a check the user switched off: not counted in either report, but named
+    dna::Settings off;
+    off.overrides.disabled = {"attack_high"};
+    const auto y = mixed(0.55, 0.55);
+    const auto e = dna::MusicalDna::analyze(x, off);
+    CHECK(e.has_value());
+    if (!e) return;
+    const auto one = dna::judge(*e, y, b.onPurpose);
+    const auto two = validation::validateRealSong(x, y, &b, off);
+    CHECK(two.has_value());
+    if (!two) return;
+    CHECK(two->dnaPass == one.counted.pass && two->dnaPassed == passed(one.counted) && two->dnaNote == one.note);
+    CHECK(one.note.find("checks you switched off") != std::string::npos && one.note.find("Drum transients (top end)") != std::string::npos);
+}
+
 TEST(reports_agree_after_a_real_restoration) {
     // The same through the whole chain, as AUTO RESTORE runs it, on a song with crackle, clicks and hum: every report line about the budget
     // has to be the same in both reports.
@@ -136,7 +206,7 @@ TEST(reports_agree_after_a_real_restoration) {
     const auto r = continuum::execute(song, *plan, st);
     CHECK(r.has_value());
     if (!r) return;
-    const auto v = validation::validateRealSong(song, r->restored, &r->budgetBasis);
+    const auto v = validation::validateRealSong(song, r->restored, &r->budgetBasis, r->dnaSettings);
     CHECK(v.has_value());
     if (!v) return;
     std::size_t over = 0;
@@ -152,6 +222,9 @@ TEST(reports_agree_after_a_real_restoration) {
     CHECK(v->budgetOver == over);
     CHECK(v->budgetWorst.rfind(worst, 0) == 0);
     CHECK(v->budgetNote == r->budgetNote);
+    std::size_t checks = 0, passed = 0;
+    for (const auto& c : r->finalVerdict.criteria) { checks += c.applicable; passed += c.applicable && c.pass; }
+    CHECK(v->dnaPass == r->finalVerdict.pass && v->dnaApplicable == checks && v->dnaPassed == passed && v->dnaNote == r->dnaNote);
     CHECK(!r->budgetNote.empty() && r->budgetNote.find("()") == std::string::npos); // something was repaired on purpose, and it is named
     if (!r->budgetNote.empty()) {
         CHECK(continuum::toPlainText(*r).find(r->budgetNote) != std::string::npos);

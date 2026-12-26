@@ -1817,12 +1817,47 @@ listen at. The totals are still in the report.
 | 1.3.2 | left out what a repair does on purpose (an S sound turned down): "kept" | counted it: "limit exceeded" |
 | 1.3.3 | the same rule | the same rule |
 
-The rule for the verdict is the restoration report's: side effects only. Both reports also say what it comes to with everything counted, and name the longest change and its time. On two real
+The same goes for the Musical DNA (`dna::judge`): on one of the 16 full songs below, 1.3.2 and the first build of 1.3.3 said "kept" in one report and "1 check fails" in the
+other. The check was "Drum transients (top end)", 28.3% against 25%. By the stems, 21 of the 24 places that lost the most were S sounds of the voice, turned down on purpose; the other three are in
+no stem, so what they are is not known.
+
+The rule for the verdict is the restoration report's: side effects only. No limit was moved. Both reports also say what it comes to with everything counted, and name the longest change and its time. On two real
 songs that change was an S sound turned down (169.4 ms at 55.620 s, and 121.3 ms at 38.241 s). The limit is as it was, 120 ms.
+
+### Sixteen full songs
+
+AUTO RESTORE with the engine of 1.3.3, then the app's own check. "Made by the repair" is what the check finds new, by place. 16 different real songs, no names here.
+
+| song | length | clicks | crackles | pulses | made by the repair | longest change (S sound turned down) | budget in both reports |
+|---|---|---|---|---|---|---|---|
+| A | 1:40 | 49 → 46 | 28 → 5 | 21 → 12 | none | none over 120 ms | agree |
+| B | 2:08 | 31 → 28 | 36 → 2 | 23 → 17 | none | 2.1 dB, 0.15 s at 0:13 | agree |
+| C | 2:47 | 1 → 1 | 27 → 4 | 2 → 0 | none | none over 120 ms | agree |
+| D | 3:07 | 3 → 0 | 3 → 0 | 2 → 0 | none | 3.1 dB, 0.14 s at 1:49 | agree |
+| E | 4:17 | 17 → 12 | 78 → 6 | 1 → 2 | 1 crackle (3:28); 1 pulse (3:59) | none over 120 ms | agree |
+| F | 4:23 | 19 → 12 | 303 → 26 | 35 → 16 | 1 click (1:45); 7 crackles (0:24, 0:39, 2:17, 3:11, 3:22, 4:15, 4:17) | none over 120 ms | agree |
+| G | 4:12 | 7 → 4 | 4 → 2 | 4 → 0 | none | 3.6 dB, 0.17 s at 2:12 | agree |
+| H | 4:58 | 28 → 26 | 85 → 23 | 33 → 15 | 2 crackles (3:56, 4:27) | 3.6 dB, 0.15 s at 2:10 | agree |
+| I | 3:26 | 12 → 7 | 170 → 19 | 76 → 43 | 1 click (2:19); 6 crackles (0:34, 1:46, 2:17, 2:19, 3:07) | 5.3 dB, 0.15 s at 1:04 | agree |
+| J | 3:29 | 3 → 2 | 88 → 13 | 2 → 0 | none | none over 120 ms | agree |
+| K | 3:30 | 1 → 0 | 41 → 4 | 6 → 2 | none | 5.6 dB, 0.21 s at 2:49 | agree |
+| L | 3:41 | 5 → 4 | 8 → 2 | 2 → 0 | none | 3.9 dB, 0.17 s at 2:44 | agree |
+| M | 3:44 | 54 → 46 | 70 → 11 | 17 → 6 | none | 3.3 dB, 0.13 s at 1:31 | agree |
+| N | 3:52 | 3 → 0 | 39 → 6 | 7 → 0 | none | 4.8 dB, 0.22 s at 2:08 | agree |
+| O | 4:01 | 0 → 0 | 98 → 15 | 3 → 2 | none | 2.1 dB, 0.19 s at 2:30 | agree |
+| P | 4:44 | 4 → 5 | 260 → 87 | 29 → 10 | 1 click (1:09); 9 crackles (0:44, 1:09, 1:12, 1:21, 1:56, 4:44) | 2.8 dB, 0.15 s at 2:16 | agree |
+| **all 16** | | 237 → 193 | 1338 → 225 | 263 → 125 | 3 clicks, 25 crackles, 1 pulse | | |
+
+The same count on what 1.3.2 makes of three of them: A 12 clicks and 7 crackles made by the repair, B 14 and 15, C 0 and 1.
+
+The spots the repair still makes are listed on the screen with their times. What each of them is was not looked into one by one, and nobody has listened to these files.
 
 ### All cores, the same samples
 
 `core/numerics/Parallel` splits the work into pieces that do not depend on each other and puts them together in the old order, so the number of cores cannot change the result.
+Checked with the click rule left out, against 1.3.2: three full songs (A, B, C) and 15 short pieces are the same, sample for sample. With it: the same file on 1, 4 and 28 threads.
+
+It needs more memory than 1.3.2: up to 6.8 GB for songs of 4 to 5 minutes on 4 cores.
 
 It also counts what is finished, and that count drives the progress bar and the time left. The time is shown only once there is something to work it out from.
 Engines that need much memory for each part run only as many at a time as fit in about 4 GB.
@@ -1835,7 +1870,7 @@ No mark was lowered, nothing was taken out.
 |---|---|---|---|
 | `tests/windows/side_by_side.ps1` | only 1.3.1 as the old version | 1.3.1 as before, and 1.3.2 with `-OldVersion` | the owner wants 1.3.3 next to 1.3.2. 1.3.2 has its version in its folder and shortcut names, 1.3.1 has not |
 
-New tests: `test_side_check.cpp` (5), `test_real_song_report.cpp` (3), `test_parallel.cpp` (4), two in `test_playback_engine.cpp` (BEFORE / AFTER at the same spot and loudness), one in
+New tests: `test_side_check.cpp` (5), `test_real_song_report.cpp` (4), `test_parallel.cpp` (4), two in `test_playback_engine.cpp` (BEFORE / AFTER at the same spot and loudness), one in
 `test_restoration_model.cpp` (the time left is only said when it is known) with more checks in two others, the side-by-side test with the 1.3.2 installer, and the screen test (`--check-layout`).
 Every one of the screen test's rules was tried on a screen with that mistake planted in it, and it failed there.
 

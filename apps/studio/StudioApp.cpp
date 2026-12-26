@@ -1515,7 +1515,11 @@ int StudioApp::checkLayout() {
     layout::Report report;
     const auto wins = layout::windows(kSmallestWindowW, kSmallestWindowH);
     int pages = 0;
-    bool broken = false;
+    std::string troubles; // what went wrong apart from the layout: a page that could not be reached or drawn
+    const auto trouble = [&](const std::string& what) {
+        troubles += "LAYOUT TEST " + what + ": FAIL\n";
+        std::fprintf(stderr, "LAYOUT TEST %s: FAIL\n", what.c_str());
+    };
     layout::listen(true);
 
     const auto look = [&](const std::string& page, bool everyPicture = false) {
@@ -1552,15 +1556,13 @@ int StudioApp::checkLayout() {
             shown = shown || !faults.empty();
             std::string name = (pages < 10 ? "0" : "") + std::to_string(pages) + "_" + page + "_" + w.name + (faults.empty() ? "" : "_FAULT") + ".png";
             for (char& c : name) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_' && c != '-') c = '_';
-            if (!layout::writePicture(pathToUtf8(out / pathFromUtf8(name)), static_cast<int>(w.w), static_cast<int>(w.h))) { std::fprintf(stderr, "picture %s: FAILED\n", name.c_str()); broken = true; }
+            if (!layout::writePicture(pathToUtf8(out / pathFromUtf8(name)), static_cast<int>(w.w), static_cast<int>(w.h))) trouble("could not write the picture " + name);
         }
         std::fprintf(stderr, "%02d %s", pages, report.page(page).c_str());
-        if (quickest > 0.1) { std::fprintf(stderr, "LAYOUT TEST the page is slow: %.2f s for every picture of it: FAIL\n", quickest); broken = true; }
+        if (quickest > 0.1) trouble("the page is slow, " + std::to_string(quickest) + " s for every picture of it: " + page);
     };
     const auto need = [&](const char* what, bool ok, const std::string& why = {}) { // a page that cannot be reached is a failed test, not a skipped one
-        if (ok) return;
-        std::fprintf(stderr, "LAYOUT TEST could not reach: %s %s\n", what, why.c_str());
-        broken = true;
+        if (!ok) trouble(std::string("could not reach ") + what + (why.empty() ? "" : " (" + why + ")"));
     };
     const auto why = [](const std::expected<void, std::string>& r) { return r ? std::string() : r.error(); };
     const auto run = [&](const char* what, const std::expected<void, std::string>& r) {
@@ -1748,11 +1750,10 @@ int StudioApp::checkLayout() {
     layout::listen(false);
     session_.closeSong();
     fs::remove_all(work, ec);
-    const std::string missing = broken ? "LAYOUT TEST: some pages could not be reached or drawn (see above): FAIL\n" : "";
-    std::ofstream(out / "layout_report.txt", std::ios::binary) << report.text() << missing;
-    std::fprintf(stderr, "%s%s", report.total().c_str(), missing.c_str()); // the pages were printed as they were looked at
+    std::ofstream(out / "layout_report.txt", std::ios::binary) << report.text() << troubles;
+    std::fprintf(stderr, "%s%s", report.total().c_str(), troubles.c_str()); // the pages were printed as they were looked at
     std::fprintf(stderr, "layout test took %.0f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
-    return report.faults() + (broken ? 1 : 0);
+    return report.faults() + (troubles.empty() ? 0 : 1);
 }
 
 StudioApp* g_app = nullptr;
