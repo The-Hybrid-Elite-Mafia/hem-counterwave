@@ -18,6 +18,7 @@
 #include <utility>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <optional>
 #include <sstream>
 
@@ -79,9 +80,17 @@ Field lineRuleGains(const Field& m, const Hpss& hp, const CloseLook& close, doub
     HatSibilance hat;
     if (s.hatSibilance)
         hat = hatSibilance(m, hp, close, fs, n, std::clamp(strength * s.sibilanceLineRatio, 0.0, 1.0), s.sibilanceLineMaxCutDb);
-    if (!hat.hats)
+    if (!hat.hats) {
+        std::function<bool(const SibilantEvent&)> drumHit;
+        if (s.sibilanceSparesDrums && close.fullMix)
+            drumHit = [&](const SibilantEvent& e) {
+                const double hop = static_cast<double>(n / 4) / fs; // from the middle of its first frame to that of its last
+                const double from = (static_cast<double>(e.firstFrame) - 1.0) * hop, till = (static_cast<double>(e.endFrame) - 2.0) * hop;
+                return strikesLikeADrum(close.band, static_cast<double>(close.hop) / fs, from, till);
+            };
         return sibilanceGains(m, hp, fs, n, strength, s.sibilanceThresholdDb, st, s.sibilanceLineRatio, s.sibilanceLineMaxCutDb, s.sibilanceShaped,
-                              0.0, 0.0, 0.0, s.sibilanceLineDb, sibilants);
+                              0.0, 0.0, 0.0, s.sibilanceLineDb, sibilants, drumHit);
+    }
     if (sibilants) *sibilants = hat.events;
     Field g = hat.gains.v.empty() ? Field(m.frames, m.bins, 1.0) : std::move(hat.gains);
     if (st) {
@@ -483,6 +492,12 @@ ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& s, Audi
                               r.sibilants.size(), s.sibilanceLineDb, largest);
             r.notes.push_back(b);
         }
+        if (st[1].drumHits > 0) {
+            char b[240];
+            std::snprintf(b, sizeof b, "Stage 3: %zu sound(s) as loud as a harsh S were left alone: in this full mix they go like a drum hit (short, and loudest at the start).",
+                          st[1].drumHits);
+            r.notes.push_back(b);
+        }
         if (st[1].undecidedSibilants > 0) {
             char b[240];
             std::snprintf(b, sizeof b, "Stage 3: %zu S sound(s) stood over the line but were left alone: this file has nothing above 13 kHz, so an S cannot be told from a cymbal here.",
@@ -570,6 +585,7 @@ ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& s, Audi
             sr.numbers.push_back({"hat_hits_tracked", static_cast<double>(st[1].hatHits)});
             sr.numbers.push_back({"sibilants_over_the_line", static_cast<double>(r.sibilants.size())});
             sr.numbers.push_back({"sibilants_left_alone_no_top_end", static_cast<double>(st[1].undecidedSibilants)});
+            sr.numbers.push_back({"drum_hits_left_alone", static_cast<double>(st[1].drumHits)});
             sr.numbers.push_back({"largest_sibilant_cut_db", largest});
         }
         if (k == 4 && staticApplied) {

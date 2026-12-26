@@ -58,6 +58,9 @@ struct ChainSettings {
     // Repair list item 5, full mix: with the line rule on, a song with hats has its S sounds looked for in what the hats
     // leave, and judged against 500 Hz to 4 kHz (HatSibilance.h). false = the line rule alone.
     bool hatSibilance = true;
+    // In a full mix (a low end and hardly a pause: soundsLikeAFullMix), the line rule leaves a sound alone that goes like a drum
+    // hit: short, and louder in its first half (strikesLikeADrum). A vocal stem is never asked. The owner's go: 2026-12-25.
+    bool sibilanceSparesDrums = true;
     // Repair list items 15 and 19: before the level-based bleed rule, stage 1 looks for fixed leaks (FixedLeak.h: another
     // loaded stem that sits in this one as a fixed copy) and subtracts stage strength x the leak. false = the 1.3.1 stage.
     bool fixedLeak = true;

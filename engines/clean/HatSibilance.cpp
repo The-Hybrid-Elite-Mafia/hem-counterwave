@@ -87,6 +87,7 @@ CloseLook closeLook(const AudioBuffer& in, std::size_t n) {
         for (std::size_t i = 0; i < raw.size(); ++i) y[i] = (raw[i ? i - 1 : 0] + raw[i] + raw[std::min(raw.size() - 1, i + 1)]) / 3.0;
         return y;
     };
+    c.fullMix = soundsLikeAFullMix(in);
     c.band = smooth(band);
     c.top = smooth(top);
     c.middle = smooth(mm);
@@ -140,6 +141,57 @@ bool shapedLikeAnS(const std::vector<double>& p, double tick, double from, doubl
         alike += i - start >= at(0.015) && peak < 8.0 * level;
     }
     return static_cast<double>(alike) < 11.0 * static_cast<double>(s1 - s0) / static_cast<double>(2 * around);
+}
+
+bool soundsLikeAFullMix(const AudioBuffer& in) {
+    const double fs = in.sampleRate();
+    std::size_t n = 1024;
+    while (fs / static_cast<double>(n) > 8.0) n *= 2; // 4 to 8 Hz a bin
+    const std::size_t N = in.frames(), T = N / n;
+    if (T < 8 || in.channels() == 0) return false;
+    auto bin = [&](double hz) { return static_cast<std::size_t>(std::lround(hz * static_cast<double>(n) / fs)); };
+    const std::size_t l0 = bin(30.0), l1 = bin(70.0), m0 = bin(150.0), m1 = std::min(n / 2, bin(4000.0));
+    std::vector<double> w(n), body(T, 0.0);
+    for (std::size_t i = 0; i < n; ++i) w[i] = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(n));
+    const stft::FftPlan plan(n);
+    std::vector<std::complex<double>> x(n);
+    double deep = 0.0, all = 0.0;
+    for (std::size_t t = 0; t < T; ++t)
+        for (int ch = 0; ch < in.channels(); ++ch) {
+            for (std::size_t i = 0; i < n; ++i) x[i] = w[i] * in.channel(ch)[t * n + i];
+            plan.forward(x);
+            for (std::size_t k = l0; k < l1; ++k) deep += std::norm(x[k]);
+            for (std::size_t k = m0; k < m1; ++k) body[t] += std::norm(x[k]);
+        }
+    std::vector<double> sorted = body;
+    std::sort(sorted.begin(), sorted.end());
+    const double loud = sorted[static_cast<std::size_t>(0.95 * static_cast<double>(T - 1))];
+    std::size_t playing = 0;
+    for (double b : body) {
+        all += b;
+        playing += b > 0.001 * loud;
+    }
+    return deep > 0.1 * all && static_cast<double>(playing) >= 0.85 * static_cast<double>(T);
+}
+
+bool strikesLikeADrum(const std::vector<double>& p, double tick, double from, double till) {
+    const std::size_t T = p.size();
+    auto at = [&](double s) { return std::min(T, static_cast<std::size_t>(std::max(0.0, s) / tick)); };
+    const std::size_t first = at(from), end = std::min(T, std::max(at(till), first + 1));
+    if (first >= end) return false;
+    std::size_t top = first;
+    for (std::size_t i = first; i < end; ++i)
+        if (p[i] > p[top]) top = i;
+    if (!(p[top] > 0.0)) return false;
+    std::size_t a = top, b = top + 1;
+    while (a > 0 && p[a - 1] > 0.25 * p[top]) --a;
+    while (b < T && p[b] > 0.25 * p[top]) ++b;
+    const double held = static_cast<double>(b - a) * tick;
+    if (b - a < 2 || !(held < 0.055)) return false;
+    const std::size_t half = (a + b) / 2;
+    double h1 = 0.0, h2 = 0.0;
+    for (std::size_t i = a; i < b; ++i) (i < half ? h1 : h2) += p[i];
+    return dB(h1 / static_cast<double>(half - a)) - dB(h2 / static_cast<double>(b - half)) >= (held < 0.043 ? 1.5 : 2.5);
 }
 
 HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& close, double fs, std::size_t n, double share, double maxCutDb, double lineDb) {

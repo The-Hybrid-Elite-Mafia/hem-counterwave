@@ -449,7 +449,7 @@ void limitSibilanceToBudget(Field& g, const Field& mag, double fs, std::size_t n
 
 Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n, double strength, double thresholdDb, StageStats* st,
                      double ratio, double maxCutDb, bool shaped, double songLimitDb, double phraseLimitDb, double burstCreditDb,
-                     double lineDb, std::vector<SibilantEvent>* events) {
+                     double lineDb, std::vector<SibilantEvent>* events, const std::function<bool(const SibilantEvent&)>& drumHit) {
     if (events) events->clear();
     const bool lineRule = lineDb > 0.0;
     Field g(mag.frames, mag.bins, 1.0);
@@ -485,7 +485,7 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
     std::vector<double> body, core, upper; // per frame: power below 4 kHz; power per bin in 5-10 kHz and in 13-16 kHz
     double fileAll = 0.0, upperAll = 0.0;
     bool topKnown = false;
-    std::size_t undecided = 0;
+    std::size_t undecided = 0, drums = 0;
     if (lineRule && mag.frames > 0) {
         const std::size_t c0 = hzToBin(100.0, fs, n, mag.bins), c1 = hzToBin(4000.0, fs, n, mag.bins);
         const std::size_t m0 = hzToBin(5000.0, fs, n, mag.bins), m1 = hzToBin(10000.0, fs, n, mag.bins);
@@ -606,7 +606,17 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
             const bool sibilant = over > 0.0 && voice && swells && fallsAway && static_cast<double>(e - f) * hopSec <= 0.4;
             // A file with nothing above 13 kHz cannot show that test either way: there an S is left alone and counted.
             if (sibilant && !topKnown) ++undecided;
-            const double c = sibilant && topKnown ? std::clamp(strength * ratio, 0.0, 1.0) * std::min(maxCutDb, over) : 0.0;
+            double c = sibilant && topKnown ? std::clamp(strength * ratio, 0.0, 1.0) * std::min(maxCutDb, over) : 0.0;
+            if (c > 0.0 && drumHit) {
+                // a hit inside it keeps its attack anyway (below): the shape asked for is that of what would be turned down
+                std::size_t first = e, end = f;
+                for (std::size_t i = f; i < e; ++i) {
+                    bool hit = false;
+                    for (std::size_t j = i >= 4 ? i - 4 : 0; j <= std::min(mag.frames - 1, i + 2) && !hit; ++j) hit = onsets[j];
+                    if (!hit) { first = std::min(first, i); end = i + 1; }
+                }
+                if (first < end && drumHit({first, end, over, c})) { c = 0.0; ++drums; }
+            }
             for (std::size_t i = f; i < e; ++i) cut[i] = c;
             if (c > 0.0 && events) events->push_back({f, e, over, c});
         }
@@ -676,7 +686,7 @@ Field sibilanceGains(const Field& mag, const Hpss& hp, double fs, std::size_t n,
         *events=std::move(kept);
     }
     fillStats(g, a, b, st);
-    if (st) st->undecidedSibilants = undecided;
+    if (st) { st->undecidedSibilants = undecided; st->drumHits = drums; }
     return g;
 }
 

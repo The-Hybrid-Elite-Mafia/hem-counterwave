@@ -9,6 +9,7 @@
 #include "core/lab/SpectralDefects.h"
 #include "core/numerics/Stft.h"
 #include "engines/clean/AutoChain.h"
+#include "engines/clean/HatSibilance.h"
 #include "tests/TestHarness.h"
 
 #include <algorithm>
@@ -410,4 +411,116 @@ TEST(sibilance_line_leaves_noise_in_the_singers_place_alone) {
             CHECK(rep.sibilants.empty());
             CHECK(changeDb(out, song) < -120.0);
         }
+}
+
+// ---- drum hits in a full mix (strikesLikeADrum in HatSibilance.h; the owner's go of 2026-12-25) ----
+
+namespace {
+// A voice with every S 14 dB too loud, and between them drum hits of the same noise: struck in 6 ms, then dying away (32 ms to
+// a third), over a faint steady hiss for the rest of the band, which buries their tails as in the owner's songs. `bass`: with a
+// held 50 Hz bass under it, which makes it a full mix.
+struct DrumSong {
+    Song voice;
+    AudioBuffer mix;                // what the app gets
+    std::vector<double> hits;       // seconds
+};
+DrumSong drumSong(unsigned seed, bool bass) {
+    DrumSong d{sung(seed, 14.0), {}, {}};
+    const std::size_t N = d.voice.loud.frames();
+    const double body = std::sqrt(lab::bandEnergy(d.voice.natural, 20.0, 20000.0) / static_cast<double>(2 * N));
+    const auto drum = strokes({"drum", 6.0, 0.0, 32.0, 0.9}, N, 1.4 * body, seed); // at 0.45 s + 0.9 s x k; the S sounds: 0.4 + 0.9 x k
+    d.mix = d.voice.loud;
+    lab::addInto(d.mix, strokes({"band", 1.0, 1e6, 1.0, 1e9}, N, 0.15 * body, seed + 90));
+    const auto later = static_cast<std::size_t>(0.45 * kFs);
+    for (int c = 0; c < 2; ++c)
+        for (std::size_t i = later; i < N; ++i) {
+            d.mix.channel(c)[i] += drum.channel(c)[i - later];
+            if (bass) d.mix.channel(c)[i] += body * std::sin(2.0 * 3.14159265358979 * 50.0 * static_cast<double>(i) / kFs);
+        }
+    for (double t = 0.45; t + 1.0 < static_cast<double>(N) / kFs; t += 0.9) d.hits.push_back(t + 0.45);
+    return d;
+}
+std::size_t near(const clean::ChainReport& r, const std::vector<double>& at) { // how many of these moments were turned down
+    std::size_t n = 0;
+    for (double t : at)
+        n += std::any_of(r.sibilants.begin(), r.sibilants.end(), [&](const auto& s) { return s.startSec < t + 0.03 && s.endSec > t; });
+    return n;
+}
+} // namespace
+
+TEST(sibilance_line_leaves_drum_hits_in_a_full_mix_alone) {
+    std::size_t hits = 0, wasTaken = 0;
+    for (unsigned seed : {5u, 6u, 7u}) {
+        const auto d = drumSong(seed, true);
+        std::vector<double> ess;
+        for (auto [st, len] : d.voice.where) ess.push_back((static_cast<double>(st) + 0.5 * static_cast<double>(len)) / kFs);
+        auto s = stage3(clean::Preset::GentleClean);
+        clean::ChainReport before, after;
+        AudioBuffer a, b;
+        s.sibilanceSparesDrums = false;
+        if (auto r = clean::runAutoChain(d.mix, s, a)) before = *r;
+        s.sibilanceSparesDrums = true;
+        if (auto r = clean::runAutoChain(d.mix, s, b)) after = *r;
+        // what a run does to the hits that were taken for an S: 60 ms from the start of each
+        auto change = [&](const AudioBuffer& out) {
+            double ch = 0.0, ref = 0.0;
+            for (double t : d.hits) {
+                if (near(before, {t}) == 0) continue;
+                for (int c = 0; c < 2; ++c)
+                    for (auto i = static_cast<std::size_t>(t * kFs); i < std::min(out.frames(), static_cast<std::size_t>((t + 0.06) * kFs)); ++i) {
+                        ch += std::pow(out.channel(c)[i] - d.mix.channel(c)[i], 2.0);
+                        ref += std::pow(d.mix.channel(c)[i], 2.0);
+                    }
+            }
+            return db(ch / ref);
+        };
+        INFO("full mix, seed %u: %zu S sounds, %zu drum hits. Turned down without the rule: %zu S, %zu hits (changed by %.1f dB); with it: %zu S, %zu hits (%.1f dB)",
+             seed, ess.size(), d.hits.size(), near(before, ess), near(before, d.hits), change(a), near(after, ess), near(after, d.hits), change(b));
+        hits += d.hits.size();
+        wasTaken += near(before, d.hits);
+        CHECK(near(after, d.hits) == 0);
+        CHECK(near(after, ess) == near(before, ess));
+        CHECK(near(after, ess) * 10 >= ess.size() * 9);
+        CHECK(change(a) > -20.0);
+        CHECK(change(b) < -60.0);
+    }
+    CHECK(wasTaken * 3 >= hits); // the test bites: without the rule at least every third hit is taken for an S
+}
+
+TEST(sibilance_line_never_asks_about_drums_in_a_vocal_stem) {
+    // The same song without its bass is not a full mix (a voice by itself has next to nothing under 70 Hz): bit for bit what it was.
+    for (unsigned seed : {5u, 6u}) {
+        const auto d = drumSong(seed, false);
+        CHECK(!clean::soundsLikeAFullMix(d.mix));
+        CHECK(!clean::soundsLikeAFullMix(d.voice.loud));
+        CHECK(clean::soundsLikeAFullMix(drumSong(seed, true).mix));
+        auto s = stage3(clean::Preset::GentleClean);
+        AudioBuffer a, b;
+        s.sibilanceSparesDrums = false;
+        CHECK(clean::runAutoChain(d.mix, s, a).has_value());
+        s.sibilanceSparesDrums = true;
+        CHECK(clean::runAutoChain(d.mix, s, b).has_value());
+        bool same = a.frames() == b.frames();
+        for (int c = 0; c < 2 && same; ++c)
+            for (std::size_t i = 0; i < a.frames() && same; ++i) same = a.channel(c)[i] == b.channel(c)[i];
+        CHECK(same);
+        CHECK(changeDb(a, d.mix) > -90.0); // the stage is at work in both
+    }
+}
+
+// The shape by itself, on made-up envelopes of 1 ms steps (4.5-12 kHz power): what counts as a hit and what does not.
+TEST(sibilance_line_tells_a_struck_sound_from_a_held_one) {
+    auto shape = [](double holdMs, double fallDb) { // holds holdMs, falling evenly by fallDb over that time; then gone
+        std::vector<double> p(400, 1e-6);
+        for (std::size_t i = 0; i < static_cast<std::size_t>(holdMs); ++i) p[150 + i] = std::pow(10.0, -fallDb * static_cast<double>(i) / holdMs / 10.0);
+        return clean::strikesLikeADrum(p, 0.001, 0.12, 0.28);
+    };
+    CHECK(shape(30.0, 5.0));   // struck: short, the first half 2.5 dB louder than the second
+    CHECK(shape(50.0, 5.9));   // the same a little longer: 2.9 dB
+    CHECK(!shape(50.0, 4.0));  // as long, but it falls too little (2 dB)
+    CHECK(!shape(30.0, 2.0));  // short, but it keeps its level
+    CHECK(!shape(60.0, 5.9));  // held too long for a hit
+    CHECK(!shape(120.0, 5.9)); // an S that dies away
+    CHECK(!clean::strikesLikeADrum({}, 0.001, 0.0, 0.1));
+    CHECK(!clean::strikesLikeADrum(std::vector<double>(100, 0.0), 0.001, 0.0, 0.1));
 }

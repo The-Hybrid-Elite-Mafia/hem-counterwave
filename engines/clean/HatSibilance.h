@@ -45,6 +45,7 @@ struct CloseLook {
     // Two channels: 4.5-12 kHz power of the middle (L+R)/2 and of the side (L-R)/2, and what the two have in common. They give the
     // power of any one place left to right, whichever it turns out to be (apartFrom).
     std::vector<double> middle, side, common;
+    bool fullMix = false; // soundsLikeAFullMix
 };
 CloseLook closeLook(const AudioBuffer& in, std::size_t fftSize);
 
@@ -56,6 +57,18 @@ std::vector<double> apartFrom(const CloseLook& close, double voice, double other
 // for 55 ms or more (a shaker's stroke: 40 to 53), is as loud in its first half as in its second (a struck sound dies away, a riser grows), and there are fewer
 // than eleven like it in four seconds. Near enough the tests the search below uses where the hats leave a sound open.
 bool shapedLikeAnS(const std::vector<double>& power, double tickSec, double fromSec, double tillSec);
+
+// Is it a whole track and not a voice by itself? A track has a kick or a bass and hardly ever stops: 30-70 Hz holds more than a
+// tenth of what 150 Hz-4 kHz holds, and it plays for at least 85% of the file. Measured on real songs: 14 full mixes -6.7 to +3.7 dB
+// and at most 2% silence, 19 lead and backing vocal stems -15.3 dB or less (18 of them -29 dB or less, and that one is silent for
+// 47%). Anything else, a song without a low end for one, counts as "not a full mix".
+bool soundsLikeAFullMix(const AudioBuffer& in);
+
+// Does the sound in `power` between two moments go like a drum hit? Struck, then dying away: what stands within 6 dB of its peak is
+// over within 43 ms and at least 1.5 dB louder in its first half than in its second, or is over within 55 ms and at least 2.5 dB
+// louder. A sung S holds longer or keeps its level (docs/REPAIR_RESEARCH.md, item 5: 16 of 26 drum hits and none of 366 sung S
+// sounds in eleven full mixes with stems). Only asked in a full mix: in a vocal stem there is no drum.
+bool strikesLikeADrum(const std::vector<double>& power, double tickSec, double fromSec, double tillSec);
 
 // strengthShare = share of the excess that goes (0..1).
 HatSibilance hatSibilance(const Field& mag, const Hpss& hp, const CloseLook& close, double sampleRate, std::size_t fftSize, double strengthShare, double maxCutDb,

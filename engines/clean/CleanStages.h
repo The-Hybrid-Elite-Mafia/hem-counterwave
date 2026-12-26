@@ -12,6 +12,7 @@
 #include "core/numerics/Stft.h"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,7 @@ struct StageStats {
     // they could not be told from a cymbal.
     std::size_t undecidedSibilants = 0;
     std::size_t hatHits = 0; // stage 3 in a song with hats (HatSibilance.h): hits their level was learned from
+    std::size_t drumHits = 0; // stage 3, line rule in a full mix: sounds over the line left alone because they go like a drum hit
 };
 // The same numbers for a gain field made elsewhere, over the bins between two frequencies.
 StageStats gainStats(const Field& gains, double sampleRate, std::size_t fftSize, double loHz, double hiHz);
@@ -112,6 +114,8 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double sampleRate, std:
 //     line. Under the line it is left alone, exactly. Over the line the whole sibilant is turned down by its excess
 //     (at most maxCutDb), times min(1, strength x ratio);
 //   - the budget self-limit is not applied: what goes is the excess of a sibilant over the line and nothing else.
+//   - in a full mix only (`drumHit` is given there): a sound over the line that goes like a drum hit is left alone and
+//     counted (StageStats::drumHits; the test is strikesLikeADrum in HatSibilance.h).
 // The sibilants that were turned down are listed in `events`.
 struct SibilantEvent {
     std::size_t firstFrame = 0, endFrame = 0; // STFT frames [first, end)
@@ -121,7 +125,8 @@ struct SibilantEvent {
 Field sibilanceGains(const Field& mag, const Hpss& hp, double sampleRate, std::size_t fftSize, double strength, double thresholdDb,
                      StageStats* st = nullptr, double ratio = 1.0, double maxCutDb = 12.0, bool shaped = false,
                      double songLimitDb = 0.0, double phraseLimitDb = 0.0, double burstCreditDb = 0.0, double lineDb = 0.0,
-                     std::vector<SibilantEvent>* events = nullptr);
+                     std::vector<SibilantEvent>* events = nullptr,
+                     const std::function<bool(const SibilantEvent&)>& drumHit = {});
 
 // Stage 4. Between 2 and 12 kHz, a spectral peak that stands thresholdDb above every other peak within +-1/3 octave each side
 // and 15 dB above the local median is flagged. Only a bin (+-1 bin) flagged in at least half of the surrounding
