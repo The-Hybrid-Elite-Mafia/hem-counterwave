@@ -1,11 +1,14 @@
 #include "engines/dethump/Dethump.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/AutoRegressive.h"
 #include "engines/declick/ArInterpolators.h"
+#include "engines/declick/SideCheck.h"
 
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <optional>
 #include <span>
 
 namespace cw::dethump {
@@ -189,26 +192,25 @@ std::vector<PulseEvent> detectCore(const std::vector<double>& x, const std::vect
     std::vector<std::vector<double>> shapes;
     for (auto L : lengths) shapes.push_back(halfSine(L));
 
-    std::vector<unsigned char> flagged(N, 0);
-    std::vector<PulseEvent> events;
-    std::vector<double> e, pre, best, bestAmp;
-    std::vector<std::size_t> bestL;
-    for (std::size_t b0 = 0; b0 < N; b0 += cfg.blockSamples) {
+    // One block of the song. flagged: its window's samples that earlier blocks have marked (they are left out of the model); what this block
+    // finds is marked on top.
+    const auto judge = [&](std::size_t b0, std::vector<unsigned char> flagged) {
+        std::vector<PulseEvent> blockEvents;
+        std::vector<double> e, pre, best, bestAmp;
+        std::vector<std::size_t> bestL;
         const std::size_t b1 = std::min(N, b0 + cfg.blockSamples);
         const std::size_t w0 = b0 >= margin ? b0 - margin : 0, w1 = std::min(N, b1 + margin);
         const std::size_t len = w1 - w0;
-        if (len < 4 * p + Lmax) continue;
+        if (len < 4 * p + Lmax) return blockEvents;
         std::span<const double> win(x.data() + w0, len);
         double energy = 0.0;
         for (double v : win) energy += v * v;
-        if (!(energy > 1e-20 * static_cast<double>(len))) continue;
-
-        std::vector<PulseEvent> blockEvents;
+        if (!(energy > 1e-20 * static_cast<double>(len))) return blockEvents;
         for (int pass = 0; pass < cfg.passes; ++pass) {
             std::vector<std::span<const double>> segs;
             std::size_t run = 0;
             for (std::size_t i = 0; i <= len; ++i)
-                if (i == len || flagged[w0 + i]) { if (i > run) segs.emplace_back(win.data() + run, i - run); run = i + 1; }
+                if (i == len || flagged[i]) { if (i > run) segs.emplace_back(win.data() + run, i - run); run = i + 1; }
             auto model = ar::burg(segs, p);
             if (!model.ok) break;
             e.assign(len, 0.0);
@@ -301,13 +303,46 @@ std::vector<PulseEvent> detectCore(const std::vector<double>& x, const std::vect
                 ev.score = best[t0];
                 ev.amplitude = amp;
                 blockEvents.push_back(ev);
-                for (std::size_t k = ev.start; k < ev.start + ev.length; ++k) flagged[k] = 1;
+                for (std::size_t k = std::max(w0, ev.start); k < std::min(w1, ev.start + ev.length); ++k) flagged[k - w0] = 1;
                 added = true;
             }
             if (!added) break;
         }
-        events.insert(events.end(), blockEvents.begin(), blockEvents.end());
+        return blockEvents;
+    };
+    // The blocks belong in a row: each one leaves out what the ones before it have marked in its window. To use every core all the same, all of
+    // them are first judged as if nothing were marked before them; then those that had something marked are judged again with those marks, until
+    // every block has seen exactly what it would have seen in the row. The first block is right from the start and each round makes at least one
+    // more right, so this always ends, with the same events.
+    struct Block { std::vector<unsigned char> seen; std::vector<PulseEvent> found; };
+    std::vector<Block> blocks(N ? (N - 1) / cfg.blockSamples + 1 : 0);
+    const auto window = [&](std::size_t k) {
+        const std::size_t b0 = k * cfg.blockSamples, b1 = std::min(N, b0 + cfg.blockSamples);
+        return std::pair{b0 >= margin ? b0 - margin : 0, std::min(N, b1 + margin)};
+    };
+    std::vector<std::size_t> todo(blocks.size());
+    for (std::size_t k = 0; k < todo.size(); ++k) {
+        todo[k] = k;
+        const auto [w0, w1] = window(k);
+        blocks[k].seen.assign(w1 - w0, 0);
     }
+    for (std::size_t round = 0; !todo.empty(); ++round) {
+        const par::Share part(round == 0 ? 0.9 : 0.5);
+        par::forEach(todo.size(), [&](std::size_t t) { blocks[todo[t]].found = judge(todo[t] * cfg.blockSamples, blocks[todo[t]].seen); });
+        todo.clear();
+        for (std::size_t k = 1; k < blocks.size(); ++k) {
+            const auto [w0, w1] = window(k);
+            std::vector<unsigned char> now(w1 - w0, 0);
+            for (std::size_t j = k; j-- > 0 && (j + 2) * cfg.blockSamples + 2 * margin >= w0;) // no block marks anything further away than this
+                for (const PulseEvent& ev : blocks[j].found)
+                    for (std::size_t i = std::max(w0, ev.start); i < std::min(w1, ev.start + ev.length); ++i) now[i - w0] = 1;
+            if (now == blocks[k].seen) continue;
+            blocks[k].seen = std::move(now);
+            todo.push_back(k);
+        }
+    }
+    std::vector<PulseEvent> events;
+    for (const Block& b : blocks) events.insert(events.end(), b.found.begin(), b.found.end());
     std::sort(events.begin(), events.end(), [](const PulseEvent& a, const PulseEvent& b) { return a.start < b.start; });
     // merge overlaps across block borders
     std::vector<PulseEvent> merged;
@@ -340,15 +375,18 @@ std::vector<double> decimate(const std::vector<double>& x, std::size_t D) {
     for (auto& v : h) v /= sum;
     const std::size_t n = x.size() / D;
     std::vector<double> y(n, 0.0);
-    for (std::size_t i = 0; i < n; ++i) {
-        const auto c = static_cast<long long>(i * D);
-        double acc = 0.0;
-        for (int k = -half; k <= half; ++k) {
-            const long long j = c + k;
-            if (j >= 0 && j < static_cast<long long>(x.size())) acc += h[static_cast<std::size_t>(k + half)] * x[static_cast<std::size_t>(j)];
+    constexpr std::size_t kStretch = 4096;
+    par::forEach((n + kStretch - 1) / kStretch, [&](std::size_t s) {
+        for (std::size_t i = s * kStretch; i < std::min(n, (s + 1) * kStretch); ++i) {
+            const auto c = static_cast<long long>(i * D);
+            double acc = 0.0;
+            for (int k = -half; k <= half; ++k) {
+                const long long j = c + k;
+                if (j >= 0 && j < static_cast<long long>(x.size())) acc += h[static_cast<std::size_t>(k + half)] * x[static_cast<std::size_t>(j)];
+            }
+            y[i] = acc;
         }
-        y[i] = acc;
-    }
+    });
     return y;
 }
 } // namespace
@@ -359,11 +397,11 @@ std::vector<PulseEvent> detectPulses(const std::vector<double>& x, const PulseCo
     constexpr std::size_t D = 4;
     std::vector<std::size_t> shortL, longL;
     for (auto L : cfg.lengths) (L >= 4 * D ? longL : shortL).push_back(L);
-    std::vector<PulseEvent> all;
+    std::vector<PulseEvent> all, slow;
     const std::size_t Lall = *std::max_element(cfg.lengths.begin(), cfg.lengths.end());
     const std::size_t refineFull = Lall + Lall / 2;
-    if (!shortL.empty()) all = detectCore(x, shortL, refineFull, cfg);
-    if (!longL.empty() && x.size() > 64 * D) {
+    par::together({[&] { if (!shortL.empty()) all = detectCore(x, shortL, refineFull, cfg); }, [&] {
+        if (longL.empty() || x.size() <= 64 * D) return;
         const auto y = decimate(x, D);
         std::vector<std::size_t> lens;
         for (auto L : longL) lens.push_back(L / D);
@@ -379,9 +417,10 @@ std::vector<PulseEvent> detectPulses(const std::vector<double>& x, const PulseCo
             // the pulse amplitude check of detectCore ran on the filtered copy; re-check on the real signal
             double pk = 0.0;
             for (std::size_t k = e.start; k < e.start + e.length; ++k) pk = std::max(pk, std::fabs(x[k]));
-            if (pk >= cfg.minEventPeak && e.length > 0) all.push_back(e);
+            if (pk >= cfg.minEventPeak && e.length > 0) slow.push_back(e);
         }
-    }
+    }});
+    all.insert(all.end(), slow.begin(), slow.end());
     std::sort(all.begin(), all.end(), [](const PulseEvent& a, const PulseEvent& b) { return a.start < b.start; });
     std::vector<PulseEvent> merged;
     for (const auto& ev : all) {
@@ -473,8 +512,11 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
     const std::size_t fitP = static_cast<std::size_t>(std::lround(params_.at("ar_order") * std::max(1.0, sampleRate_ / 48000.0)));
     const std::size_t fitCtx = std::max<std::size_t>(4 * fitP, toSamples(Milliseconds{params_.at("context_ms")}, Hertz{sampleRate_}));
     const auto half = static_cast<std::size_t>(0.05 * in.sampleRate());
-    std::size_t inaudible = 0, notPulseShaped = 0, secondLook = 0;
-    for (int c = 0; c < in.channels(); ++c) {
+    struct Channel { std::size_t inaudible = 0, notPulseShaped = 0, secondLook = 0; std::vector<DetectedEvent> events; };
+    std::vector<Channel> channels(static_cast<std::size_t>(in.channels()));
+    par::forEach(channels.size(), [&](std::size_t channel) { // the channels do not depend on each other
+        const int c = static_cast<int>(channel);
+        auto& [inaudible, notPulseShaped, secondLook, own] = channels[channel];
         const auto& x = in.channel(c);
         std::vector<double> sq(x.size() + 1, 0.0);
         for (std::size_t i = 0; i < x.size(); ++i) sq[i + 1] = sq[i] + x[i] * x[i];
@@ -497,7 +539,10 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
             for (std::size_t k = p.start; k < std::min(x.size(), p.start + p.length); ++k) mask[k] = 1;
         std::vector<DetectedEvent> found;
         const std::size_t longest = cfg.lengths.empty() ? 0 : cfg.lengths.back() + cfg.lengths.back() / 2; // as refineFull
-        for (std::size_t i = 0; i < cand.size(); ++i) {
+        enum class Kind : unsigned char { Event, Inaudible, NotShaped };
+        std::vector<Kind> kinds(cand.size(), Kind::Event);
+        found.resize(cand.size());
+        par::forEach(cand.size(), [&](std::size_t i) { // every candidate is judged on its own; put together in order below
             PulseEvent p = cand[i];
             const TemplateFit tf = fitPulseTemplate(x, mask, p.start, p.length, fitP, fitCtx);
             std::string kind = "pulse";
@@ -524,8 +569,8 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
                 if (kind != "pulse") {
                     // no pulse here. If even the best bump in the marked span is under 1% of the level around it,
                     // there is nothing audible to report either: not an event.
-                    if (tf.ok && std::fabs(tf.amplitude) < kMinPulseRelRms * level[i]) { ++inaudible; continue; }
-                    ++notPulseShaped;
+                    if (tf.ok && std::fabs(tf.amplitude) < kMinPulseRelRms * level[i]) { kinds[i] = Kind::Inaudible; return; }
+                    kinds[i] = Kind::NotShaped;
                 }
             }
             DetectedEvent ev;
@@ -535,7 +580,18 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
             ev.peakScore = p.score;
             ev.confidence = std::clamp(1.0 - cfg.thresholdK / p.score, 0.0, 1.0);
             ev.kind = kind;
-            found.push_back(ev);
+            found[i] = std::move(ev);
+        });
+        {
+            std::size_t kept = 0;
+            for (std::size_t i = 0; i < cand.size(); ++i) {
+                inaudible += kinds[i] == Kind::Inaudible ? 1u : 0u;
+                notPulseShaped += kinds[i] == Kind::NotShaped ? 1u : 0u;
+                if (kinds[i] == Kind::Inaudible) continue;
+                if (kept != i) found[kept] = std::move(found[i]);
+                ++kept;
+            }
+            found.resize(kept);
         }
         // Second look under the bar (repair list, item 2). Measured on the QA mix (the song the Windows build tests):
         // the pops still missed were big ones (1 to 10 times the level of the music around them) that the matched
@@ -558,7 +614,13 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
             // first look
             std::erase_if(low.lengths, [](std::size_t L) { return L < kLowBarMinLength; });
             auto rmsOf = [&](std::size_t a, std::size_t b) { return b > a ? std::sqrt((sq[b] - sq[a]) / static_cast<double>(b - a)) : 0.0; };
-            for (PulseEvent q : low.lengths.empty() ? std::vector<PulseEvent>{} : detectPulses(x, low)) {
+            const auto looks = low.lengths.empty() ? std::vector<PulseEvent>{} : detectPulses(x, low);
+            std::vector<std::optional<DetectedEvent>> more(looks.size());
+            constexpr std::size_t kTogether = 256; // so many share one copy of the marks (each one puts its own back before the next)
+            par::forEach((looks.size() + kTogether - 1) / kTogether, [&](std::size_t stretch) {
+              auto marks = mask;
+              for (std::size_t at = stretch * kTogether; at < std::min(looks.size(), (stretch + 1) * kTogether); ++at) {
+                PulseEvent q = looks[at];
                 bool onMain = false;
                 for (const auto& p : mainAll) {
                     if (p.start >= q.start + q.length + 8) break; // sorted by start
@@ -567,19 +629,19 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
                 if (onMain) continue; // the first look has judged this spot already
                 std::vector<std::size_t> set;
                 for (std::size_t k = q.start; k < std::min(x.size(), q.start + q.length); ++k)
-                    if (!mask[k]) { mask[k] = 1; set.push_back(k); }
-                TemplateFit use = fitPulseTemplate(x, mask, q.start, q.length, fitP, fitCtx);
+                    if (!marks[k]) { marks[k] = 1; set.push_back(k); }
+                TemplateFit use = fitPulseTemplate(x, marks, q.start, q.length, fitP, fitCtx);
                 std::size_t base = q.start;
                 bool wideFit = false, ok = isFullBump(use);
                 const std::size_t a = q.start > longest ? q.start - longest : 0;
                 const std::size_t b = std::min(x.size(), q.start + q.length + longest);
                 if (!ok && b > a + q.length) {
-                    use = fitPulseTemplate(x, mask, a, b - a, fitP, fitCtx, longest);
+                    use = fitPulseTemplate(x, marks, a, b - a, fitP, fitCtx, longest);
                     base = a;
                     wideFit = true;
                     ok = isFullBump(use);
                 }
-                for (auto k : set) mask[k] = 0;
+                for (auto k : set) marks[k] = 0;
                 if (!ok || !isStrongBump(use)) continue;
                 const std::size_t s0 = base + use.offset, s1 = std::min(x.size(), s0 + use.length);
                 const double before = rmsOf(s0 > half ? s0 - half : 0, s0), after = rmsOf(s1, std::min(x.size(), s1 + half));
@@ -597,9 +659,11 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
                 ev.peakScore = q.score;
                 ev.confidence = std::clamp(1.0 - kLowBarFitSigma / std::sqrt(use.explained / use.innovationPower), 0.0, 1.0);
                 ev.kind = "pulse";
-                found.push_back(ev);
-                ++secondLook;
-            }
+                more[at] = std::move(ev);
+              }
+            });
+            for (auto& ev : more)
+                if (ev) { found.push_back(std::move(*ev)); ++secondLook; }
         }
         // Two candidates can be the two kinks of one pulse: after the wider look both sit on the same bump. Keep one
         // event per pulse, and drop a rejected candidate that lies inside a confirmed pulse (it is that pulse).
@@ -616,7 +680,14 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
             if (!onPulse) keep.push_back(ev);
         }
         std::stable_sort(keep.begin(), keep.end(), [](const DetectedEvent& l, const DetectedEvent& m) { return l.start < m.start; });
-        r.events.insert(r.events.end(), keep.begin(), keep.end());
+        own = std::move(keep);
+    });
+    std::size_t inaudible = 0, notPulseShaped = 0, secondLook = 0;
+    for (auto& ch : channels) {
+        inaudible += ch.inaudible;
+        notPulseShaped += ch.notPulseShaped;
+        secondLook += ch.secondLook;
+        r.events.insert(r.events.end(), ch.events.begin(), ch.events.end());
     }
     // Roll protection: real thumps and pops are isolated. Five or more pulse events of one channel within 0.5 s are a
     // musical pattern (a hi-hat or snare roll, a fast picked figure). Found on a real Suno song on 2026-12-12: the
@@ -640,6 +711,18 @@ DetectionResult DethumpEngine::detect(const AudioBuffer& inRaw) const {
         for (std::size_t k = 0; k < idx.size(); ++k)
             if (prot[k]) r.events[idx[k]].kind = "protected-transient";
     }
+    // 1.3.3: a pulse in one channel only must be in the side signal too (SideCheck.h). If it is not, both channels carry the same there and it is
+    // the music: found on a real song, where a sung or played bump passed the tests in one channel and just missed them in the other.
+    std::size_t sharedCount = 0;
+    if (in.channels() == 2) {
+        AudioBuffer tried;
+        ProcessReport ignored;
+        std::vector<unsigned char> shared;
+        repair(in, r.events, 1.0, tried, ignored, shared);
+        for (std::size_t k = 0; k < r.events.size(); ++k)
+            if (shared[k]) { r.events[k].kind = "protected-transient"; ++sharedCount; }
+    }
+    r.diagnostics["pulses_in_both_channels"] = static_cast<double>(sharedCount);
     for (const auto& ev : r.events) protectedCount += ev.kind == "protected-transient" ? 1 : 0;
     r.diagnostics["pulse_events"] = static_cast<double>(r.events.size() - protectedCount);
     r.diagnostics["protected_transients"] = static_cast<double>(protectedCount);
@@ -657,6 +740,14 @@ std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuff
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;
     if (bypassed_ || w == 0.0) { rep.notes.push_back("bypassed: output is bit-identical to input"); return rep; }
+    std::vector<unsigned char> shared;
+    repair(in, approved.events, w, out, rep, shared);
+    return rep;
+}
+
+void DethumpEngine::repair(const AudioBuffer& in, const std::vector<DetectedEvent>& approved, double w, AudioBuffer& out, ProcessReport& rep,
+                           std::vector<unsigned char>& shared) const {
+    out = in;
     // v1.3.1: the AR order is set for 44.1/48 kHz; at higher rates the same musical span (a pitch period) holds
     // proportionally more samples, so the repair model scales with the rate (32 at 48 kHz -> 64 at 96 kHz). With
     // a fixed order, LSAR fills at 88.2/96 kHz made the pulses worse (harness Gate 3).
@@ -667,11 +758,11 @@ std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuff
     for (int c = 0; c < in.channels(); ++c) {
         const auto& x = in.channel(c);
         std::vector<unsigned char> mask(x.size(), 0);
-        for (const auto& e : approved.events)
+        for (const auto& e : approved)
             if (e.channel == c && e.kind == "pulse")
                 for (std::size_t k = e.start; k < std::min(x.size(), e.start + e.length); ++k) mask[k] = 1;
         auto& y = out.channel(c);
-        for (const auto& e : approved.events) {
+        for (const auto& e : approved) {
             if (e.channel != c || e.kind != "pulse") continue;
             declick::GapRequest req;
             req.start = e.start;
@@ -727,17 +818,23 @@ std::expected<ProcessReport, std::string> DethumpEngine::process(const AudioBuff
             if (!(est <= 1.5 * around + 1e-6)) { ++rep.eventsSkipped; rep.notes.push_back("skipped pulse at " + std::to_string(e.start) + ": estimate implausible"); continue; }
             for (std::size_t k = 0; k < e.length; ++k) {
                 const double v = x[e.start + k] + w * (fill[k] - x[e.start + k]);
-                if (v != y[e.start + k]) { y[e.start + k] = v; ++rep.samplesModified; }
+                if (v != y[e.start + k]) y[e.start + k] = v;
             }
             if (usedTemplate) ++templateRepairs;
             rep.samplesEstimated += e.length;
             ++rep.eventsRepaired;
         }
     }
+    shared = declick::undoShared(in, out, approved, w, p);
+    const auto left = static_cast<std::uint64_t>(std::count(shared.begin(), shared.end(), static_cast<unsigned char>(1)));
+    rep.eventsRepaired -= left;
+    rep.eventsSkipped += left;
+    if (left > 0) rep.notes.push_back(std::to_string(left) + " spot(s) left alone: both channels carry the same there, so it is the music");
+    for (int c = 0; c < in.channels(); ++c)
+        for (std::size_t i = 0; i < in.frames(); ++i) rep.samplesModified += out.channel(c)[i] != in.channel(c)[i] ? 1u : 0u;
     if (rep.eventsRepaired > 0)
         rep.notes.push_back(std::to_string(templateRepairs) + " of " + std::to_string(rep.eventsRepaired) +
                             " pulses removed by subtracting the fitted pulse shape (music underneath kept); the rest filled by LSAR");
-    return rep;
 }
 
 } // namespace cw::dethump

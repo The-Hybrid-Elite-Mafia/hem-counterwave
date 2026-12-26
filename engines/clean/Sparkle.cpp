@@ -1,6 +1,7 @@
 // HEM CounterWave - (c) Steven Reliford / Hybrid Elite Mafia (HEM). All rights reserved.
 #include "engines/clean/Sparkle.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/StreamingStft.h"
 
 #include <algorithm>
@@ -148,41 +149,51 @@ std::vector<Candidate> candidates(const AudioBuffer& x, const SparkleConfig& cfg
         const std::size_t frames = stft::frameCount(x.frames(), n, hop);
         const auto when = [&](std::size_t t) { return (static_cast<double>(t * hop) - 0.5 * static_cast<double>(n) + static_cast<double>(hop)) / fs; };
         std::vector<std::vector<float>> P(frames);
-        std::vector<Cx> z(n);
         double total = 0.0;
-        std::size_t looked = 0, stretch = 0;
+        std::vector<std::size_t> places; // the frames to look at
+        std::size_t stretch = 0;
         for (std::size_t t = 0; t < frames; ++t) {
             if (only) {
                 const double at = when(t);
                 while (stretch < only->size() && at >= (*only)[stretch].second) ++stretch;
                 if (stretch == only->size() || at < (*only)[stretch].first) continue;
             }
-            P[t].assign(width, 0.0f);
-            ++looked;
-            const auto start = static_cast<std::ptrdiff_t>(t * hop) - static_cast<std::ptrdiff_t>(n - hop);
-            for (int c = 0; c < x.channels(); c += 2) {
-                const auto& l = x.channel(c);
-                const auto* r = c + 1 < x.channels() ? &x.channel(c + 1) : nullptr;
-                for (std::size_t i = 0; i < n; ++i) {
-                    const std::ptrdiff_t q = start + static_cast<std::ptrdiff_t>(i);
-                    const bool in = q >= 0 && q < static_cast<std::ptrdiff_t>(x.frames());
-                    z[i] = in ? win[i] * Cx(l[static_cast<std::size_t>(q)], r ? (*r)[static_cast<std::size_t>(q)] : 0.0) : Cx(0.0);
-                }
-                plan.forward(z);
-                for (std::size_t k = 0; k < bins; ++k) {
-                    const double e = 0.5 * (std::norm(z[k]) + std::norm(z[(n - k) % n]));
-                    total += e;
-                    if (k >= base && k < base + width) P[t][k - base] += static_cast<float>(e);
-                }
-            }
+            places.push_back(t);
         }
+        const std::size_t looked = places.size();
+        struct Look { std::vector<Cx> z; std::vector<double> e; }; // the transforms side by side, their energies added up in order
+        par::inOrder<Look>(looked,
+            [&](std::size_t at, Look& own) {
+                const std::size_t t = places[at];
+                P[t].assign(width, 0.0f);
+                own.z.resize(n);
+                own.e.clear();
+                auto& z = own.z;
+                const auto start = static_cast<std::ptrdiff_t>(t * hop) - static_cast<std::ptrdiff_t>(n - hop);
+                for (int c = 0; c < x.channels(); c += 2) {
+                    const auto& l = x.channel(c);
+                    const auto* r = c + 1 < x.channels() ? &x.channel(c + 1) : nullptr;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const std::ptrdiff_t q = start + static_cast<std::ptrdiff_t>(i);
+                        const bool in = q >= 0 && q < static_cast<std::ptrdiff_t>(x.frames());
+                        z[i] = in ? win[i] * Cx(l[static_cast<std::size_t>(q)], r ? (*r)[static_cast<std::size_t>(q)] : 0.0) : Cx(0.0);
+                    }
+                    plan.forward(z);
+                    for (std::size_t k = 0; k < bins; ++k) {
+                        const double e = 0.5 * (std::norm(z[k]) + std::norm(z[(n - k) % n]));
+                        own.e.push_back(e);
+                        if (k >= base && k < base + width) P[t][k - base] += static_cast<float>(e);
+                    }
+                }
+            },
+            [&](std::size_t, const Look& own) { for (double e : own.e) total += e; });
         const std::size_t T = P.size();
         const double least = total / static_cast<double>(std::max<std::size_t>(1, looked)) * std::pow(10.0, cfg.floorDb / 10.0);
         struct Tone { std::size_t k; float e; };
         std::vector<std::vector<Tone>> tones(T);
-        for (std::size_t t = 0; t < T; ++t) {
+        par::forEach(T, [&](std::size_t t) {
             const auto& p = P[t];
-            if (p.empty()) continue;
+            if (p.empty()) return;
             for (std::size_t k = k0 - base; k < k1 - base; ++k) {
                 const double e = p[k];
                 if (e <= 0.0 || e < least || p[k] < p[k - 1] || p[k] < p[k + 1]) continue; // (a silent song: least = 0, every bin 0)
@@ -190,7 +201,7 @@ std::vector<Candidate> candidates(const AudioBuffer& x, const SparkleConfig& cfg
                 for (std::size_t b = 5; b <= beside; ++b) side += static_cast<double>(p[k - b]) + static_cast<double>(p[k + b]);
                 if (e >= stand * side / static_cast<double>(2 * (beside - 4))) tones[t].push_back({k, p[k]});
             }
-        }
+        });
         for (std::size_t t = 0; t < T; ++t)
             for (const Tone& q : tones[t]) {
                 bool top = true; // the loudest of its kind close by

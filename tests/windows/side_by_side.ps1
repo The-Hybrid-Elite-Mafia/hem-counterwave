@@ -5,15 +5,18 @@
 #   -OpenGl: a software OpenGL (Mesa) opengl32.dll for machines without a graphics card, as GitHub's are. It lies next to
 #   the program only while the window is open, and is no part of the installer.
 param([Parameter(Mandatory)][string]$OldSetup, [Parameter(Mandatory)][string]$NewSetup, [Parameter(Mandatory)][string]$NewVersion,
-      [Parameter(Mandatory)][string]$Song, [Parameter(Mandatory)][string]$Shots, [string]$OpenGl = "", [string]$Tag = "")
+      [Parameter(Mandatory)][string]$Song, [Parameter(Mandatory)][string]$Shots, [string]$OpenGl = "", [string]$Tag = "",
+      [string]$OldVersion = "") # empty: 1.3.1, which has no version in its folder and shortcut names; every later one has
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 $programs = Join-Path $env:LOCALAPPDATA "Programs"
-$oldDir = Join-Path $programs "HEM CounterWave"
+$oldDir = Join-Path $programs $(if ($OldVersion) { "HEM CounterWave $OldVersion" } else { "HEM CounterWave" })
 $newDir = Join-Path $programs "HEM CounterWave $NewVersion"
 $menu = [Environment]::GetFolderPath("Programs")
 $desktop = [Environment]::GetFolderPath("Desktop")
-$oldLinks = "$menu\HEM CounterWave\HEM CounterWave Studio.lnk", "$desktop\HEM CounterWave Studio.lnk"
+$oldLinks = if ($OldVersion) { "$menu\HEM CounterWave $OldVersion\HEM CounterWave Studio $OldVersion.lnk", "$desktop\HEM CounterWave Studio $OldVersion.lnk" }
+            else { "$menu\HEM CounterWave\HEM CounterWave Studio.lnk", "$desktop\HEM CounterWave Studio.lnk" }
+$oldTitle = if ($OldVersion) { "HEM CounterWave Studio $OldVersion*" } else { "HEM CounterWave Studio*Hybrid Elite Mafia" }
 $newLinks = "$menu\HEM CounterWave $NewVersion\HEM CounterWave Studio $NewVersion.lnk", "$desktop\HEM CounterWave Studio $NewVersion.lnk"
 $exeName = "HEM_CounterWave_Studio.exe"
 $classes = "HKCU:\Software\Classes"
@@ -38,8 +41,9 @@ function InPlace([string]$dir, [string[]]$links, [string]$who) {
     Need (Test-Path "$dir\$exeName") "$who program is in $dir"
     foreach ($l in $links) { Need ((Test-Path $l) -and ((Target $l) -eq "$dir\$exeName")) "$who shortcut opens $who program: $l" }
 }
-function OldOpenWith { # 1.3.1's own entry still starts the old copy
-    $cmd = (Get-ItemProperty "$classes\Applications\$exeName\shell\open\command")."(default)"
+function OldOpenWith { # the old copy's own entry still starts the old copy
+    $key = if ($OldVersion) { "$classes\HEM.CounterWave.$OldVersion" } else { "$classes\Applications\$exeName" }
+    $cmd = (Get-ItemProperty "$key\shell\open\command")."(default)"
     Need ($cmd -like "*$oldDir\$exeName*") "old Open-with entry starts the old copy"
 }
 function Picture([string]$file) { # the whole Windows desktop, as a person would see it
@@ -97,7 +101,7 @@ Need (-not (Test-Path $oldDir) -and -not (Test-Path $newDir)) "the machine start
 Quietly $OldSetup @("/CURRENTUSER", "/TASKS=openwith,desktopicon")
 InPlace $oldDir $oldLinks "old"
 OldOpenWith
-Opens $oldDir $oldLinks[1] "HEM CounterWave Studio*Hybrid Elite Mafia" "1_old_before"
+Opens $oldDir $oldLinks[1] $oldTitle "1_old_before"
 $before = Prints $oldDir
 
 Write-Host "2. $NewVersion goes in next to it"
@@ -109,7 +113,7 @@ OldOpenWith
 $cmd = (Get-ItemProperty "$classes\HEM.CounterWave.$NewVersion\shell\open\command")."(default)"
 Need ($cmd -like "*$newDir\$exeName*") "new Open-with entry starts the new copy"
 Need (@(Get-ChildItem $removeList | Where-Object { "$($_.GetValue('DisplayName'))" -like "HEM CounterWave*" }).Count -eq 2) "Windows lists two copies, each with its own Uninstall"
-Opens $oldDir $oldLinks[1] "HEM CounterWave Studio*Hybrid Elite Mafia" "2_old_beside_new"
+Opens $oldDir $oldLinks[1] $oldTitle "2_old_beside_new"
 Opens $newDir $newLinks[1] "HEM CounterWave Studio $NewVersion*" "3_new"
 
 Write-Host "3. $NewVersion comes out again"
@@ -122,7 +126,7 @@ Need (-not (Test-Path "$classes\HEM.CounterWave.$NewVersion")) "new Open-with en
 InPlace $oldDir $oldLinks "old"
 Need ((Prints $oldDir) -eq $before) "every file of the old copy is still the same"
 OldOpenWith
-Opens $oldDir $oldLinks[1] "HEM CounterWave Studio*Hybrid Elite Mafia" "4_old_after"
+Opens $oldDir $oldLinks[1] $oldTitle "4_old_after"
 
 Write-Host "4. The old version comes out (cleaning up the test machine)"
 Quietly "$oldDir\unins000.exe"

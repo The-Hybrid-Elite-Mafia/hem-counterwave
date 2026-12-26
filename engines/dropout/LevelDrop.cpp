@@ -1,14 +1,14 @@
 // HEM CounterWave - (c) Steven Reliford / Hybrid Elite Mafia (HEM). All rights reserved.
 #include "engines/dropout/LevelDrop.h"
 
+#include "core/numerics/Parallel.h"
+
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <complex>
 #include <map>
 #include <numbers>
-#include <thread>
 #include <utility>
 
 namespace cw::dropout {
@@ -82,7 +82,9 @@ Bands split(const std::vector<double>& x, double fs, double over, double cut, do
         proto[static_cast<std::size_t>(i + half)] = v;
         sum += v;
     }
-    for (std::size_t q = 0; q < n; ++q) {
+    b.z.resize(n);
+    b.floor.assign(n, floor);
+    par::forEach(n, [&](std::size_t q) { // every band on its own
         const double w = 2.0 * std::numbers::pi * (static_cast<double>(q) + 0.5) * kBandHz / fs;
         std::vector<double> re(proto.size()), im(proto.size());
         for (std::size_t i = 0; i < proto.size(); ++i) {
@@ -103,9 +105,8 @@ Bands split(const std::vector<double>& x, double fs, double over, double cut, do
             }
             z[j] = {r, m};
         }
-        b.z.push_back(std::move(z));
-        b.floor.push_back(floor);
-    }
+        b.z[q] = std::move(z);
+    });
     return b;
 }
 
@@ -368,30 +369,26 @@ bool heard(const Bands& b, int t, int gap, int room, bool in, double gainDb) {
 }
 
 struct EdgeList { std::vector<Edge> in, out; };
-EdgeList findEdges(const Bands& b, int gap, unsigned threads) {
+EdgeList findEdges(const Bands& b, int gap) {
     const int hop = std::max(1, static_cast<int>(0.0034 * b.rate)), count = b.len() / hop + 1;
     const int look = static_cast<int>(0.02 * b.rate), o1 = static_cast<int>(kOutside[1] * b.rate), i1 = static_cast<int>(0.025 * b.rate), room = static_cast<int>(kInside[0] * b.rate);
     std::vector<std::array<Edge, 2>> at(static_cast<std::size_t>(count));
-    std::atomic<int> next{0};
-    auto run = [&] {
+    constexpr int kTogether = 64;
+    par::forEach(static_cast<std::size_t>((count + kTogether - 1) / kTogether), [&](std::size_t stretch) { // every place on its own
         Work w;
-        for (int a = next.fetch_add(256); a < count; a = next.fetch_add(256))
-            for (int j = a; j < std::min(count, a + 256); ++j) {
-                const int t = j * hop;
-                const double fall = levelStep(b, t, gap, look);
-                if (std::fabs(fall) < 1.0) continue;
-                for (std::size_t s = 0; s < 2; ++s) {
-                    if ((s == 0) != (fall < 0.0)) continue;
-                    const Edge e = edgeAt(b, t, gap, o1, i1, s == 0, w, true);
-                    if (!e.usable() || e.err > kUsable || e.db - 2.0 * e.err > -kMinDb) continue;
-                    at[static_cast<std::size_t>(j)][s] = bestNear(b, t, gap, room, s == 0, w);
-                }
+        const int a = static_cast<int>(stretch) * kTogether;
+        for (int j = a; j < std::min(count, a + kTogether); ++j) {
+            const int t = j * hop;
+            const double fall = levelStep(b, t, gap, look);
+            if (std::fabs(fall) < 1.0) continue;
+            for (std::size_t s = 0; s < 2; ++s) {
+                if ((s == 0) != (fall < 0.0)) continue;
+                const Edge e = edgeAt(b, t, gap, o1, i1, s == 0, w, true);
+                if (!e.usable() || e.err > kUsable || e.db - 2.0 * e.err > -kMinDb) continue;
+                at[static_cast<std::size_t>(j)][s] = bestNear(b, t, gap, room, s == 0, w);
             }
-    };
-    std::vector<std::thread> pool;
-    for (unsigned i = 1; i < threads; ++i) pool.emplace_back(run);
-    run();
-    for (auto& t : pool) t.join();
+        }
+    });
     EdgeList out;
     for (std::size_t s = 0; s < 2; ++s) { // of neighbours that see the same edge, the surest
         auto& list = s == 0 ? out.in : out.out;
@@ -652,15 +649,16 @@ DropScan findDrops(const AudioBuffer& x) {
     DropScan out;
     const double fs = x.sampleRate();
     if (x.frames() == 0 || fs < 8000.0) return out;
-    const unsigned threads = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
     std::size_t left = 0;
     // Every drop-out one signal proves by itself: a channel, or what the two channels differ by. goBy: the channel to go by (b.ref is its bands).
+    // Several of them run at the same time: each works on its own things only and says how many it left out (taken).
+    struct Searched { std::vector<Drop> found; bool ducks = false; std::size_t taken = 0; };
     const auto search = [&](const std::vector<double>& wave, const Bands& b, int c, const std::vector<double>* goBy = nullptr) {
         const double floor = b.floor.empty() ? 0.0 : b.floor[0];
         Bands fine = forPlaces(wave, fs, floor), fineOther;
         if (goBy) { fineOther = forPlaces(*goBy, fs, floor); fine.ref = &fineOther; }
         const int gap = std::max(4, static_cast<int>(std::lround(kGapSec * b.rate)));
-        const EdgeList edges = findEdges(b, gap, threads);
+        const EdgeList edges = findEdges(b, gap);
         std::vector<Drop> found;
         Work w;
         const double step = static_cast<double>(b.step);
@@ -791,17 +789,25 @@ DropScan findDrops(const AudioBuffer& x) {
         };
         const std::size_t falls = alone(true), rises = alone(false), odd = std::max(falls, rises) - std::min(falls, rises); // drop-outs that are not understood leave as many of one as of the other
         const bool ducks = odd >= 4 && odd > 2 * found.size();
-        if (ducks) { left += found.size(); found.clear(); }
-        return std::pair{std::move(found), ducks};
+        const std::size_t taken = ducks ? found.size() : 0;
+        if (ducks) found.clear();
+        return Searched{std::move(found), ducks, taken};
     };
-    std::vector<Bands> all;
+    std::vector<Bands> all(static_cast<std::size_t>(x.channels()));
     std::vector<std::vector<Drop>> per;
     bool ducked = false;
-    for (int c = 0; c < x.channels(); ++c) {
-        all.push_back(forEdges(x.channel(c), fs));
-        auto [found, ducks] = search(x.channel(c), all.back(), c);
-        ducked = ducked || ducks;
-        per.push_back(std::move(found));
+    std::vector<Searched> first(all.size());
+    {
+        const par::Share part(0.45);
+        par::forEach(all.size(), [&](std::size_t c) {
+            all[c] = forEdges(x.channel(static_cast<int>(c)), fs);
+            first[c] = search(x.channel(static_cast<int>(c)), all[c], static_cast<int>(c));
+        });
+    }
+    for (auto& one : first) {
+        ducked = ducked || one.ducks;
+        left += one.taken;
+        per.push_back(std::move(one.found));
     }
     // What the two channels differ by has no kick, no snare and no lead in it when those stand in the middle, so nothing hides an edge there. What falls in both channels falls there by the same gain. It has
     // to fall in the middle too, or it is one wide part that was played softer.
@@ -815,8 +821,12 @@ DropScan findDrops(const AudioBuffer& x) {
             em += mid[i] * mid[i];
         }
         if (es > kSideFloor * em) {
-            const auto [wide, ducks] = search(side, forEdges(side, fs), 0);
-            const Bands middle = forEdges(mid, fs);
+            const par::Share part(0.45);
+            Searched beside;
+            Bands middle;
+            par::together({[&] { beside = search(side, forEdges(side, fs), 0); }, [&] { middle = forEdges(mid, fs); }});
+            const auto& wide = beside.found;
+            left += beside.taken;
             const int gap = std::max(4, static_cast<int>(std::lround(kGapSec * middle.rate)));
             Work w;
             std::vector<Bands> apart; // the middle, one band at a time
@@ -882,10 +892,15 @@ DropScan findDrops(const AudioBuffer& x) {
     // One channel alone falls: the other one shows what this one would have been.
     if (per.size() == 2 && !ducked) {
         const auto own = per;
-        for (std::size_t c = 0; c < 2; ++c) {
+        Searched alone[2];
+        par::forEach(2, [&](std::size_t c) {
             Bands b = all[c];
             b.ref = &all[1 - c];
-            for (const Drop& d : search(x.channel(static_cast<int>(c)), b, static_cast<int>(c), &x.channel(static_cast<int>(1 - c))).first)
+            alone[c] = search(x.channel(static_cast<int>(c)), b, static_cast<int>(c), &x.channel(static_cast<int>(1 - c)));
+        });
+        for (std::size_t c = 0; c < 2; ++c) {
+            left += alone[c].taken;
+            for (const Drop& d : alone[c].found)
                 if (std::none_of(own.begin(), own.end(), [&](const auto& v) { return std::any_of(v.begin(), v.end(), [&](const Drop& q) { return q.start < d.end && q.end > d.start; }); })) per[c].push_back(d);
         }
     }

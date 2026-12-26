@@ -1,5 +1,6 @@
 #include "core/continuum/Continuum.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/StreamingStft.h"
 #include "core/project/Sha256.h"
 #include "engines/air/Air.h"
@@ -26,6 +27,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <numbers>
 #include <sstream>
@@ -250,6 +252,17 @@ struct SlotRun {
 };
 
 // Detect (and for the spectral slot, also build the candidate).
+// How long each search takes against the others (seconds on one core for a 102 s song, measured 2026-12-26). Only for the progress count.
+double searchCost(const std::string& id) {
+    static const std::map<std::string, double> cost{{"declip", 0.3}, {"declick", 20.0}, {"decrackle", 75.0}, {"dethump", 7.0}, {"dropout", 11.0}, {"hum", 10.0},
+        {"alias", 2.0}, {"comb", 10.0}, {"surgeon", 0.5}, {"denoise", 6.0}, {"dereverb", 8.0}, {"transient", 8.0}, {"defizz", 5.0}, {"spectral", 35.0},
+        {"warble", 16.0}, {"stereo", 1.3}, {"air", 2.0}, {"glue", 2.0}};
+    const auto it = cost.find(id);
+    return it != cost.end() ? it->second : 5.0;
+}
+constexpr double kDnaCost = 7.0, kJudgeCost = 24.0, kFinalCost = 16.0; // the Musical DNA of the song, one safety check, the last check
+double songBytes(const AudioBuffer& x) { return static_cast<double>(x.frames()) * x.channels() * sizeof(double); }
+
 std::expected<SlotRun, std::string> detectSlot(const std::string& id, const AudioBuffer& y, const Settings& s, std::size_t hop) {
     SlotRun r;
     if (id == "spectral") {
@@ -1190,7 +1203,25 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
     p.sampleRate = x.sampleRate();
     p.channels = x.channels();
     p.profile = s.dna.profile;
-    auto dnaRes = dna::MusicalDna::analyze(x, s.dna);
+    // Every engine looks at the same untouched song, so they all search side by side (as many as fit in memory); the plan is put together
+    // afterwards, in the order of the chain.
+    const auto searches = [&](const std::string& id) {
+        return !(s.skip.count(id) || id == "surgeon" || (id == "dereverb" && !s.allowReverbReduction) || (id == "transient" && !s.allowTransientRepair) ||
+                 (id == "glue" && !s.allowGlue));
+    };
+    std::vector<std::string> slots; // that search, the longest first
+    for (const char* id : kSlots)
+        if (searches(id)) slots.push_back(id);
+    std::stable_sort(slots.begin(), slots.end(), [](const std::string& a, const std::string& b) { return searchCost(a) > searchCost(b); });
+    std::vector<double> cost{kDnaCost};
+    for (const auto& id : slots) cost.push_back(searchCost(id));
+    std::expected<dna::MusicalDna, std::string> dnaRes = std::unexpected("not measured");
+    std::vector<std::expected<SlotRun, std::string>> found(slots.size());
+    const std::size_t dnaHop = dna::frameHop(x.sampleRate());
+    par::forEach(cost, [&](std::size_t i) {
+        if (i == 0) dnaRes = dna::MusicalDna::analyze(x, s.dna);
+        else found[i - 1] = detectSlot(slots[i - 1], x, s, dnaHop);
+    }, par::fitting(6.0 * songBytes(x)));
     if (!dnaRes) return std::unexpected(dnaRes.error());
     const auto& D = *dnaRes;
     p.dnaSummary = D.summary();
@@ -1231,7 +1262,7 @@ std::expected<Plan, std::string> analyze(const AudioBuffer& xRaw, const Settings
             p.actions.push_back(std::move(a));
             continue;
         }
-        auto run = detectSlot(id, x, s, hop);
+        auto& run = found[static_cast<std::size_t>(std::find(slots.begin(), slots.end(), id) - slots.begin())];
         if (!run) return std::unexpected(run.error());
         a.detection = run->detection;
         a.engineId = run->detection.engineId;
@@ -1331,7 +1362,15 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
     if (approved == 0) return std::unexpected("Continuum: nothing approved (analysis only: the song was not changed)");
     for (const auto& [id, v] : s.slotStrength)
         if (!(v >= 0.0 && v <= 1.0)) return std::unexpected("Continuum: module strength must be 0-100% (" + id + ")");
-    auto dnaRes = dna::MusicalDna::analyze(x, s.dna);
+    // what every part of the work is worth, for the progress count
+    double whole = kDnaCost + kFinalCost;
+    for (const auto& a : plan.actions)
+        if (a.approved) whole += searchCost(a.id) + kJudgeCost;
+    std::expected<dna::MusicalDna, std::string> dnaRes = std::unexpected("not measured");
+    {
+        const par::Share part(kDnaCost / whole);
+        dnaRes = dna::MusicalDna::analyze(x, s.dna);
+    }
     if (!dnaRes) return std::unexpected(dnaRes.error());
     const auto& D = *dnaRes;
     const std::size_t hop = D.mask().hop, T = D.mask().frames, N = x.frames();
@@ -1349,6 +1388,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
     // only the collateral changes (see Footprint).
     AudioBuffer explained = x;
     for (int c = 0; c < explained.channels(); ++c) std::fill(explained.channel(c).begin(), explained.channel(c).end(), 0.0);
+    bool anyExplained = false;
     Footprint fp;          // the current stage's footprint
     double fullRatio = 0.0; // the current try's full-change DNA ratio (when a footprint is used)
     auto judge = [&](const std::string& id, const AudioBuffer& before, const AudioBuffer& cand, dna::Verdict& v, budget::StageReport& br) {
@@ -1356,32 +1396,20 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             // judged like before, on the collateral view (the earlier stages' credited repairs taken out)
             const AudioBuffer beforeView = plus(before, explained, -1.0);
             const AudioBuffer candView = plus(cand, explained, -1.0);
-            v = D.evaluate(candView);
-            bool ok = v.pass;
-            if (bud) {
-                br = bud->evaluateStage(id, beforeView, candView, allowed);
-                ok = ok && br.report.pass;
-            }
-            return ok;
+            par::together({[&] { v = D.evaluate(candView); }, [&] { if (bud) br = bud->evaluateStage(id, beforeView, candView, allowed); }});
+            return v.pass && (!bud || br.report.pass);
         }
         const AudioBuffer stageExplained = explainedChange(before, cand, fp, fs);
         // collateral view: what the song would be if only the out-of-footprint part of every kept stage had happened
         const AudioBuffer beforeView = plus(before, explained, -1.0);
         const AudioBuffer candView = plus(plus(cand, explained, -1.0), stageExplained, -1.0);
-        v = D.evaluate(candView);
-        {
-            // a stereo fix changes the stereo picture by design: its own stereo criteria do not count toward the slack
-            const auto full = D.evaluate(cand);
-            fullRatio = 0.0;
-            for (const auto& c : full.criteria)
-                if (c.applicable && c.limit > 0.0 && !(id == "stereo" && c.id.rfind("stereo", 0) == 0)) fullRatio = std::max(fullRatio, c.measured / c.limit);
-        }
-        bool ok = v.pass;
-        if (bud) {
-            br = bud->evaluateStage(id, beforeView, candView, allowed);
-            ok = ok && br.report.pass;
-        }
-        return ok;
+        dna::Verdict full;
+        par::together({[&] { v = D.evaluate(candView); }, [&] { full = D.evaluate(cand); }, [&] { if (bud) br = bud->evaluateStage(id, beforeView, candView, allowed); }});
+        // a stereo fix changes the stereo picture by design: its own stereo criteria do not count toward the slack
+        fullRatio = 0.0;
+        for (const auto& c : full.criteria)
+            if (c.applicable && c.limit > 0.0 && !(id == "stereo" && c.id.rfind("stereo", 0) == 0)) fullRatio = std::max(fullRatio, c.measured / c.limit);
+        return v.pass && (!bud || br.report.pass);
     };
     AudioBuffer y = x;
     std::optional<AudioBuffer> beforeFinish; // the restoration before the Glue Bus finish (repairs are judged on it)
@@ -1394,9 +1422,14 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             R.stages.push_back(std::move(st));
             continue;
         }
+        const par::Share stagePart((searchCost(a.id) + kJudgeCost) / whole);
         const SlotInfo& info = *infoFor(a.id);
         // Re-evaluate on the current audio: earlier stages may have removed what this engine found.
-        auto run = detectSlot(a.id, y, s, hop);
+        std::expected<SlotRun, std::string> run = std::unexpected("not searched");
+        {
+            const par::Share searchPart(searchCost(a.id) / (searchCost(a.id) + kJudgeCost));
+            run = detectSlot(a.id, y, s, hop);
+        }
         if (!run) return std::unexpected(run.error());
         st.eventsAtRun = run->approved.events.size();
         if (st.eventsAtRun == 0) {
@@ -1509,6 +1542,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             continue;
         }
         if (bud) bud->commit(br.charge);
+        if (a.id == "spectral") R.budgetBasis.sSounds = run->sibilantSpans;
         const double keptE = diffEnergy(tryOut, y);
         st.changeDbReSong = toDb(keptE / songE);
         st.keptShare = proposedE > 0.0 ? std::min(1.0, std::sqrt(keptE / proposedE)) : 1.0; // by level (RMS), like a strength
@@ -1526,6 +1560,7 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
             const AudioBuffer ex = explainedChange(y, tryOut, fp, fs);
             const double exE = energy(ex);
             explained = plus(explained, ex);
+            anyExplained = true;
             st.footprintShare = keptE > 0.0 ? std::min(1.0, exE / keptE) : 0.0;
             std::snprintf(b, sizeof b, "; %.0f%% of its change is inside the defect it found (credited), the rest was judged by the guards (the full change measures %.1fx the Musical DNA limits against the damaged original)",
                           100.0 * st.footprintShare, fullRatio);
@@ -1548,11 +1583,20 @@ std::expected<Result, std::string> execute(const AudioBuffer& xRaw, const Plan& 
     // The final Musical DNA verdict and budget judge the REPAIRS; a Glue Bus finish is reported on its own stage line.
     // (the repairs' credited footprint changes are taken out: the final guards judge the collateral changes)
     const AudioBuffer judgedSong = plus(beforeFinish ? *beforeFinish : R.restored, explained, -1.0);
-    R.finalVerdict = D.evaluate(judgedSong);
     R.explainedDbReSong = toDb(std::max(energy(explained), 1e-300) / songE);
-    R.verification = R.ledger->verify();
-    if (bud) R.finalBudget = bud->measure(judgedSong);
-    R.overlaps = budget::findOverlaps(*R.ledger);
+    // Everything done on purpose, the finish too, goes into the budget's basis: the validation then measures by the same rule.
+    if (bud) { R.budgetBasis.limits = bud->limits(); R.budgetBasis.history = bud->history(); }
+    if (beforeFinish) explained = plus(R.restored, judgedSong, -1.0);
+    if (anyExplained || beforeFinish) R.budgetBasis.onPurpose = std::move(explained);
+    par::together({[&] { R.finalVerdict = D.evaluate(judgedSong); }, [&] { R.verification = R.ledger->verify(); },
+                   [&] {
+                       if (!bud) return;
+                       auto spent = budget::spend(x, R.restored, R.budgetBasis);
+                       R.finalBudget = std::move(spent.counted);
+                       R.wholeBudget = std::move(spent.whole);
+                       R.budgetNote = std::move(spent.note);
+                   },
+                   [&] { R.overlaps = budget::findOverlaps(*R.ledger); }});
     return R;
 }
 
@@ -1630,6 +1674,7 @@ std::string toPlainText(const Result& r) {
     o << "Final check against the original: " << r.finalVerdict.text << "\n";
     o << "Residual check: " << r.verification.text << "\n";
     if (r.budgetOn) o << "Correction budget against the untouched original: " << budget::toPlainText(r.finalBudget);
+    if (r.budgetOn && !r.budgetNote.empty()) o << "  " << r.budgetNote << "\n";
     for (const auto& f : r.overlaps) o << "Overlap: " << f.text << "\n";
     return o.str();
 }
@@ -1650,6 +1695,7 @@ std::string toJson(const Result& r) {
     }
     o << "],\"final\":" << dna::toJson(r.finalVerdict) << ",\"verified\":" << (r.verification.pass ? "true" : "false");
     if (r.budgetOn) o << ",\"budget\":" << budget::toJson(r.finalBudget);
+    if (r.budgetOn && !r.budgetNote.empty()) o << ",\"budgetNote\":\"" << r.budgetNote << "\",\"budgetWhole\":" << budget::toJson(r.wholeBudget);
     o << ",\"overlaps\":[";
     for (std::size_t i = 0; i < r.overlaps.size(); ++i)
         o << (i ? "," : "") << "{\"stageA\":\"" << r.overlaps[i].idA << "\",\"stageB\":\"" << r.overlaps[i].idB << "\",\"repeatedShare\":"

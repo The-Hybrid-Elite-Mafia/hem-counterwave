@@ -1,5 +1,6 @@
 #include "engines/warble/Warble.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/Stft.h"
 #include "core/numerics/StreamingStft.h"
 #include "engines/warble/HarmonicLock.h"
@@ -59,23 +60,33 @@ std::vector<Track> trackPartials(const std::vector<double>& x, double sr, const 
     if (x.size() < 2 * n) return done;
     const double binHz = sr / static_cast<double>(n);
     const auto minLen = static_cast<std::size_t>(cfg.minTrackSec * sr / static_cast<double>(hop));
-    std::vector<double> prevPhase(bins, 0.0), db(bins), scratch;
-    std::vector<std::size_t> peaks;
+    std::vector<double> prevPhase(bins, 0.0);
     std::vector<Track> active;
     bool havePrev = false;
     auto retire = [&](Track& t) {
         if (t.freqHz.size() >= minLen) done.push_back(std::move(t));
     };
-    stft::forEachFrame(x, n, hop, [&](std::size_t f, const std::vector<std::complex<double>>& X) {
-        for (std::size_t k = 0; k < bins; ++k) db[k] = 10.0 * std::log10(std::norm(X[k]) + 1e-30);
+    // levels, phases and peaks of every frame side by side; the tracks are followed from frame to frame, in order
+    struct Frame { std::vector<std::complex<double>> X; std::vector<double> db, phase, scratch; std::vector<std::size_t> peaks; };
+    const stft::FrameSource source(x, n, hop);
+    par::inOrder<Frame>(source.frames(), [&](std::size_t f, Frame& o) {
+        source.load(f, o.X);
+        o.db.resize(bins);
+        o.phase.resize(bins);
+        for (std::size_t k = 0; k < bins; ++k) {
+            o.db[k] = 10.0 * std::log10(std::norm(o.X[k]) + 1e-30);
+            o.phase[k] = std::arg(o.X[k]);
+        }
+        findPeaks(o.db, cfg, o.peaks, o.scratch);
+    }, [&](std::size_t f, const Frame& o) {
+        const auto& db = o.db;
         std::vector<Track> next;
         if (havePrev) {
-            findPeaks(db, cfg, peaks, scratch);
             // instantaneous frequency of each peak from the phase advance
             std::vector<std::pair<double, double>> pk; // (freq, level)
-            for (auto k : peaks) {
+            for (auto k : o.peaks) {
                 const double expected = kTwoPi * static_cast<double>(k) * static_cast<double>(hop) / static_cast<double>(n);
-                const double dev = princarg(std::arg(X[k]) - prevPhase[k] - expected);
+                const double dev = princarg(o.phase[k] - prevPhase[k] - expected);
                 const double fr = (static_cast<double>(k) + dev * static_cast<double>(n) / (kTwoPi * static_cast<double>(hop))) * binHz;
                 pk.emplace_back(fr, db[k]);
             }
@@ -106,7 +117,7 @@ std::vector<Track> trackPartials(const std::vector<double>& x, double sr, const 
                 if (!taken[i]) retire(active[i]);
         }
         active = std::move(next);
-        for (std::size_t k = 0; k < bins; ++k) prevPhase[k] = std::arg(X[k]);
+        prevPhase = o.phase;
         havePrev = true;
     });
     for (auto& t : active) retire(t);
@@ -431,14 +442,19 @@ DetectionResult WarbleEngine::detect(const AudioBuffer& inRaw) const {
     lock.thresholdCents = cfg.thresholdCents;
     // A stereo song whose sides are quieter than its middle: its notes are looked for once, in the middle, and count for
     // both channels (process() then turns them together). Otherwise every channel is looked at on its own.
-    std::vector<LockedNote> shared;
     const auto mid = middleOf(in);
-    if (!mid.empty()) shared = findNotes(mid, in.sampleRate(), lock);
+    const std::size_t C = static_cast<std::size_t>(in.channels());
+    std::vector<std::vector<LockedNote>> notes(mid.empty() ? C : 1);
+    std::vector<WarbleAnalysis> apart(C);
+    par::forEach(notes.size() + C, [&](std::size_t k) { // side by side; put together below, channel by channel
+        if (k < C) apart[k] = analyzeWarble(in.channel(static_cast<int>(k)), in.sampleRate(), cfg);
+        else notes[k - C] = findNotes(mid.empty() ? in.channel(static_cast<int>(k - C)) : mid, in.sampleRate(), lock);
+    });
     for (int c = 0; c < in.channels(); ++c) {
         // Warbled notes first; the segments then cover what lies outside them.
         std::vector<std::pair<std::size_t, std::size_t>> locked;
         double worst = 0.0;
-        for (auto& n : mid.empty() ? findNotes(in.channel(c), in.sampleRate(), lock) : shared) {
+        for (const auto& n : notes[mid.empty() ? static_cast<std::size_t>(c) : 0]) {
             if (!isWarbled(n, lock)) continue;
             DetectedEvent ev;
             ev.channel = c;
@@ -454,7 +470,7 @@ DetectionResult WarbleEngine::detect(const AudioBuffer& inRaw) const {
         }
         r.diagnostics["warbled_notes_ch" + std::to_string(c)] = static_cast<double>(locked.size());
         r.diagnostics["worst_note_wobble_cents_ch" + std::to_string(c)] = worst;
-        const auto a = analyzeWarble(in.channel(c), in.sampleRate(), cfg);
+        const auto& a = apart[static_cast<std::size_t>(c)];
         const std::string ch = std::to_string(c);
         r.diagnostics["partial_tracks_ch" + ch] = static_cast<double>(a.tracks);
         r.diagnostics["harmonic_pairs_ch" + ch] = static_cast<double>(a.pairs);

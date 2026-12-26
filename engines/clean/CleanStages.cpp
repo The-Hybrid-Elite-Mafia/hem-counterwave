@@ -1,7 +1,7 @@
 #include "engines/clean/CleanStages.h"
 
+#include "core/numerics/Parallel.h"
 #include "engines/clean/HazeFloor.h"
-
 #include "engines/declick/ArInterpolators.h"
 
 #include <algorithm>
@@ -116,9 +116,9 @@ StageStats gainStats(const Field& g, double fs, std::size_t n, double loHz, doub
 Hpss computeHpss(const Field& mag, std::size_t timeLen, std::size_t freqLen) {
     Hpss r{Field(mag.frames, mag.bins, 0.0), Field(mag.frames, mag.bins, 0.0)};
     const long ht = static_cast<long>(timeLen / 2), hf = static_cast<long>(freqLen / 2);
-    std::vector<double> buf;
-    buf.reserve(std::max(timeLen, freqLen));
-    for (std::size_t f = 0; f < mag.frames; ++f)
+    par::forEach(mag.frames, [&](std::size_t f) { // every value comes from the spectrum alone
+        std::vector<double> buf;
+        buf.reserve(std::max(timeLen, freqLen) + 1);
         for (std::size_t k = 0; k < mag.bins; ++k) {
             buf.clear();
             for (long d = -ht; d <= ht; ++d) {
@@ -133,6 +133,7 @@ Hpss computeHpss(const Field& mag, std::size_t timeLen, std::size_t freqLen) {
             }
             r.P.at(f, k) = median(buf);
         }
+    });
     return r;
 }
 
@@ -196,7 +197,6 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t 
     const std::size_t boxHalf = std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(0.075 / hopSec)));
     const double floorGain = dbToLin(-12.0 * std::clamp(strength, 0.0, 1.0));
     const double overSub = 1.0 + strength;
-    std::vector<double> pw(mag.frames), sm(mag.frames), light(mag.frames);
     // Within +-2 frames of a broadband attack (see attackOnsets) the bright first milliseconds of a struck note or a
     // drum are never treated as shimmer.
     std::vector<unsigned char> attack(mag.frames, 0);
@@ -210,16 +210,19 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t 
     // no stable peaks; a partial of a note does, so it keeps its level even when it sits close to the haze floor.
     Field tonal(mag.frames, mag.bins, 0.0);
     {
-        std::vector<double> nb;
-        for (std::size_t f = 0; f < mag.frames; ++f)
+        par::forEach(mag.frames, [&](std::size_t f) {
+            std::vector<double> nb;
             for (std::size_t k = k0; k < mag.bins; ++k) {
                 nb.clear();
                 for (std::size_t j = k >= 4 ? k - 4 : 0; j <= std::min(mag.bins - 1, k + 4); ++j) nb.push_back(mag.at(f, j));
                 const double r = mag.at(f, k) / (median(nb) + kEps);
                 tonal.at(f, k) = std::clamp((r - 1.5) / 1.5, 0.0, 1.0);
             }
+        });
     }
-    for (std::size_t k = k0; k < mag.bins; ++k) {
+    par::forEach(mag.bins > k0 ? mag.bins - k0 : 0, [&](std::size_t bin) { // every bin is followed through the song on its own
+        const std::size_t k = k0 + bin;
+        std::vector<double> pw(mag.frames), sm(mag.frames), light(mag.frames);
         const double hz = static_cast<double>(k) * fs / static_cast<double>(n);
         const double w = ramp(hz, 2000.0, 5000.0);
         // How far a sung partial can move in one frame: vibrato of a semitone either way, 7 times a second.
@@ -304,7 +307,7 @@ Field shimmerHazeGains(const Field& mag, const Hpss& hp, double fs, std::size_t 
             }
             g.at(f, k) = std::clamp(gain, dbToLin(-18.0), 1.0);
         }
-    }
+    });
     smoothGains(g);
     fillStats(g, k0, mag.bins, st);
     return g;

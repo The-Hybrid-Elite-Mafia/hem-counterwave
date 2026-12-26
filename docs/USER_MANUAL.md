@@ -25,11 +25,29 @@ Nothing needs installing; the Visual C++ runtime is built in.
 Needs Windows 10 or 11 (64-bit) and an OpenGL 3 graphics driver. Plan on about 4 GB of free memory for a 4-minute
 song (more for stem folders).
 
-## 2. The restoration workspace (main screen)
+## 2. The start screen
 
-The window opens on the restoration workspace. **Nothing is processed when you open a song** (zero state).
+1. Press **OPEN SONG** (or drop a WAV, FLAC or MP3 on the window). Nothing is changed yet.
+2. Press **FIX MY SONG**. The app scans the song, fixes what it finds, checks the result and saves a new file next to your song. The bar shows how far
+   it is; the time left shows as soon as the app can work it out. **STOP** ends it after the step that is running, and nothing is saved.
+3. Read what it did, and the name of the new file. If the song was already clean it says so, and says whether a new file was saved.
+4. Press **BEFORE** and **AFTER** to compare. The song goes on from the same spot, and both play at the same loudness, so the louder one does not win
+   just for being louder. This is for listening only: the saved file keeps its own level.
+5. **OPEN FOLDER** shows the new file.
 
-**One press: AUTO RESTORE** (toolbar, top right). Open a song, press AUTO RESTORE and walk away. It scans the song,
+If the app's own check found something you should hear for yourself, it says so in orange, with the times. Click a time (or the small orange mark on
+the song) and it plays from one second before that spot. Then flip between BEFORE and AFTER there.
+
+Keys: **Space** play / pause, **1** BEFORE, **2** AFTER, **Home** start, **←/→** jump 5 seconds.
+
+**ADVANCED** (top right) opens the full screen with every module, plan, report and test. **SIMPLE SCREEN** there brings you back.
+Everything is drawn to fit your window and your Windows zoom. A name that is too long ends in "..."; point at it to read all of it.
+
+## 3. The restoration workspace (ADVANCED)
+
+**Nothing is processed when you open a song** (zero state).
+
+**One press: AUTO RESTORE** (toolbar, top right; the same as FIX MY SONG). Open a song, press AUTO RESTORE and walk away. It scans the song,
 switches on every repair the scan proposes, restores (every stage still checked against the Musical DNA and the
 correction budget), measures the result and saves `<song>_RESTORED.wav`, `<song>_DIFFERENCE.wav` and the reports next
 to the song. The button shows AUTO 1/4, 2/4, 3/4 while it runs; press it again to stop after the current step. If
@@ -48,7 +66,7 @@ Doing it by hand, step by step:
      **ASK**, then **APPLY SUGGESTION**;
    * set modules by hand in the **RESTORATION ENGINE RACK** (power button + strength slider). Modules marked
      **NOT BUILT** have no engine yet, and modules marked **OFF IN THIS VERSION** did not repair well enough to be let
-     near a song; neither can be switched on (section 6 lists them). If you switch on 15 or 26, or tick "Allow generative" for 06, AFTER the scan, RESTORE asks you to press ANALYZE again first, because
+     near a song; neither can be switched on (section 7 lists them). If you switch on 15 or 26, or tick "Allow generative" for 06, AFTER the scan, RESTORE asks you to press ANALYZE again first, because
      those modules have not measured the song yet.
      **08 SIBILANCE ZERO** turns down harsh S, T and CH sounds on a vocal stem and in a full mix. In a mix it has to tell the
      singer from the hi-hats. It does that best when the hats are panned away from the singer. With hats in the middle it
@@ -112,7 +130,7 @@ What it cannot do: bring back a drum hit or a word that was under the noise. Und
 loud as the voice there; a quieter noise is better left alone. In the pauses between words it works well.
 
 Tabs under the analysis view: **ANALYSIS** (lanes, spectrogram, maps), **SPECTRAL SURGERY** (draw repairs on the spectrogram),
-**WAVEFORM**, **STEM VIEW**, **COMPETITION LAB**, **LISTENING LAB** (blind tests, section 4) and **REPORTS** (plan,
+**WAVEFORM**, **STEM VIEW**, **COMPETITION LAB**, **LISTENING LAB** (blind tests, section 5) and **REPORTS** (plan,
 result, validation, assistant, versions).
 
 **COMPETITION LAB** runs the algorithm competition inside the program: **RUN QUICK TEST** (a few seconds) or **RUN
@@ -126,7 +144,7 @@ amber = restricted, grey = experimental or not validated yet.
 The **DIFFERENCE** file is exactly what was removed. It usually sounds like "robot / dial-up" noise with no words;
 that is normal and shows that the music itself was left alone.
 
-## 3. Quick Clean, stems and AI Rebuild
+## 4. Quick Clean, stems and AI Rebuild
 
 **QUICK CLEAN** (top right) opens the one-click screen: press RENDER on **Gentle Clean** or **Deep Clean**, switch
 BEFORE / GENTLE / DEEP / what each removed with keys 1-5, then SAVE FILES. **RESTORATION WORKSPACE** goes back.
@@ -140,7 +158,7 @@ stem. They are not included (about 4.3 GB). Copy the `.onnx` model files into th
 program, open a stem folder and switch AI REBUILD on. It is slow (minutes per stem) and fully offline. The models
 were trained on a non-commercial dataset: check their licence before selling music processed with them.
 
-## 4. Listening Lab (blind tests)
+## 5. Listening Lab (blind tests)
 
 The LISTENING LAB tab runs a blind test for you:
 * **ABX** — can you hear any difference? Listen to A, B and X, then say whether X is A or B.
@@ -152,7 +170,7 @@ Versions are played at the same loudness and from the same spot; labels stay hid
 be changed. **SAVE RESULTS** writes `<song>_LISTENING_*.json / .csv / .txt` next to the song. A Suno song has no
 clean original, so a result means "audible" or "preferred", not "closer to the original recording".
 
-## 5. Drag-and-drop tools (no typing)
+## 6. Drag-and-drop tools (no typing)
 
 In the program folder:
 * `GENTLE_CLEAN.bat`, `DEEP_CLEAN.bat` — drag a WAV on it; cleaned song, DIFFERENCE and report appear next to it.
@@ -163,7 +181,7 @@ In the program folder:
 
 `counterwave_cli.exe` does everything from a command prompt; run it without arguments for the full list.
 
-## 6. What it does not do (yet)
+## 7. What it does not do (yet)
 
 * Rack modules marked NOT BUILT have no engine of their own: 12 VOCAL RECONSTRUCT (the AI vocal rebuild works on a
   vocal stem in a stem folder instead), 22 STEM SURGERY (stem folders are cleaned on the QUICK CLEAN screen) and 24 GENERATIVE LAB
@@ -178,7 +196,7 @@ In the program folder:
 * Engines are tuned on test material and a handful of real songs. Results on your songs are measured and reported,
   never promised; listen to the DIFFERENCE file and use the Listening Lab.
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 * **The window does not open / is black:** update the graphics driver (OpenGL 3 needed).
 * **No sound:** check the Windows default playback device; the program follows it.

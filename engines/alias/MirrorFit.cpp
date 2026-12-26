@@ -1,16 +1,15 @@
 // HEM CounterWave - (c) Steven Reliford / Hybrid Elite Mafia (HEM). All rights reserved.
 #include "engines/alias/MirrorFit.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/StreamingStft.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <functional>
 #include <numbers>
 #include <numeric>
-#include <thread>
 
 namespace cw::alias {
 namespace {
@@ -532,10 +531,7 @@ AudioBuffer render(const AudioBuffer& y, double origin, double oldRate, const st
             }
         }
     };
-    std::vector<std::thread> pool;
-    for (int c = 1; c < y.channels(); ++c) pool.emplace_back(one, c);
-    one(0);
-    for (auto& t : pool) t.join();
+    par::forEach(static_cast<std::size_t>(y.channels()), [&](std::size_t c) { one(static_cast<int>(c)); });
     return out;
 }
 
@@ -584,10 +580,7 @@ std::vector<FitOne> gatherAll(const AudioBuffer& y, double origin, double fo, co
         Frames F(y.sampleRate(), fo, orders, origin);
         ch[static_cast<std::size_t>(c)] = gather(y.channel(c), F, f0, f1, from ? &from->channel(c) : nullptr);
     };
-    std::vector<std::thread> pool;
-    for (int c = 1; c < y.channels(); ++c) pool.emplace_back(one, c);
-    one(0);
-    for (auto& t : pool) t.join();
+    par::forEach(static_cast<std::size_t>(y.channels()), [&](std::size_t c) { one(static_cast<int>(c)); });
     return ch;
 }
 
@@ -728,21 +721,14 @@ double findRate(const AudioBuffer& song, double songOrigin) {
     for (double fo : kUsual)
         if (fo <= 2.2 * fs && std::fabs(wrap(fo, fs)) > 1.0) tries.push_back({fo, 0.0});
     // 1. every usual rate, first copies only
-    std::atomic<std::size_t> next{0};
-    auto screen = [&] {
-        for (std::size_t i = next++; i < tries.size(); i = next++) {
-            Frames F(fs, tries[i].fo, ordersFor(tries[i].fo, fs, 1, 1), origin);
-            std::vector<FitOne> ch;
-            for (int c = 0; c < x.channels(); ++c) ch.push_back(gather(x.channel(c), F, 0, frames));
-            const FitOne f = pool(ch);
-            const double cells = cellsOf(f);
-            tries[i].share = cells > 0.0 ? heldOut(f, f, fs).gain / cells : 0.0;
-        }
-    };
-    std::vector<std::thread> crew;
-    for (unsigned t = 1; t < std::clamp(std::thread::hardware_concurrency(), 1u, 4u); ++t) crew.emplace_back(screen);
-    screen();
-    for (auto& t : crew) t.join();
+    par::forEach(tries.size(), [&](std::size_t i) {
+        Frames F(fs, tries[i].fo, ordersFor(tries[i].fo, fs, 1, 1), origin);
+        std::vector<FitOne> ch;
+        for (int c = 0; c < x.channels(); ++c) ch.push_back(gather(x.channel(c), F, 0, frames));
+        const FitOne f = pool(ch);
+        const double cells = cellsOf(f);
+        tries[i].share = cells > 0.0 ? heldOut(f, f, fs).gain / cells : 0.0;
+    });
     std::sort(tries.begin(), tries.end(), [](const Try& a, const Try& b) { return a.share != b.share ? a.share > b.share : a.fo < b.fo; });
     // 2. the best of them with three orders of copies. (A rate that is off by half a hertz explains nothing: the phase of its copies turns between the two halves.)
     auto fit = [&](double fo, const AudioBuffer* other = nullptr) -> Try {

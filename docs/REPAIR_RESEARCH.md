@@ -1764,6 +1764,80 @@ wrongly changed. Allowing edges longer than 8 ms: synth releases were taken for 
 
 ---
 
+## Version 1.3.3 (2026-12-26): clicks the repair made itself, two reports that disagreed, speed
+
+Asked for by the owner after running 1.3.2 on his own two songs: the app's own check found more clicks after AUTO RESTORE than before (0 to 6 and 5 to 7), the two reports
+disagreed about the correction budget (99% and 108%), and a 4:16 song took about 15 minutes with the CPU around 5%.
+
+### More clicks after the repair than before: real, and the repair made them
+
+Click, crackle and thump repair looked at each channel on its own. A sharp sound that sits in both channels (a pick, a hi-hat, a hard synth edge) could pass for a crackle in one
+channel and just miss the bar in the other. It was then smoothed in that one channel only. The difference between the two channels is a new click. On a real song of 102 s, 17 of the
+18 new clicks came from repairs in one channel only.
+
+**The rule (`engines/declick/SideCheck`).** The side signal (L-R)/2 knows. A defect in one channel is in the side signal too, at half its size, and taking it out makes the side
+signal more regular. A sound that both channels share is not in the side signal, and changing it in one channel puts it there. The repair's change is whitened with a model of
+the side signal and compared with what the side signal holds at that place: 1 = all of the change was there, 0 = none of it. Under one half the side signal is rougher after the
+repair than before (this follows from least squares, it is not a tuned number), and the repair is taken back. Only places changed in one channel are judged.
+
+| what was measured | result |
+|---|---|
+| real defects put into one channel of real songs, taken back by mistake (2 to 240 samples long) | 0 of 38 |
+| shared sounds changed in one channel, taken back | 38 of 38 |
+| crackles put into one channel, repaired by the whole engine | 46 of 46, 30.0 dB nearer to the clean song |
+| clicks put into one channel, repaired by the whole engine | 46 of 46, 35.9 dB |
+| real song of 102 s, made by the repair itself, before the rule and with it | clicks 17 and 0, crackles 21 and 2 |
+
+Unit tests: `tests/integration/test_side_check.cpp`.
+
+**What it costs Pop Surge.** The pops of the repair test (gate 7) are the same in both channels. Pop Surge sometimes finds such a pop in one channel only. 1.3.2 then
+took it out of that one channel, which counts as half a repair and makes a click in the difference. By the rule it is left alone in both: 10 of the 192 pops of that test. So the
+numbers are lower than in 1.3.2, and every mark still passes (3 dB, unchanged). Light on the full mix is close to the mark.
+
+| Pop Surge, dB nearer to the clean song | light | medium | heavy |
+|---|---|---|---|
+| held voice, 1.3.2 | 6.15 | 9.47 | 9.14 |
+| held voice, 1.3.3 | 6.15 | 8.20 | 9.14 |
+| full mix, 1.3.2 | 3.80 | 7.19 | 9.40 |
+| full mix, 1.3.3 | **3.04** | 7.03 | 7.62 |
+
+Not built, for the owner to decide: take such a pop out of both channels when it is found in one. It would have to be told from music that is in both channels.
+
+### What the check counts now
+
+A count that goes up is not always a new click: taking a loud defect away lets a quiet one next to it stand out. So the check now compares by place. A finding is **new** when
+nothing was found there before, and **made by the repair** when it sits in what the repair changed. Only what the repair made is a warning. It is shown on the screen with the times to
+listen at. The totals are still in the report.
+
+### The two reports
+
+| | restoration report | validation report |
+|---|---|---|
+| 1.3.2 | left out what a repair does on purpose (an S sound turned down): "kept" | counted it: "limit exceeded" |
+| 1.3.3 | the same rule | the same rule |
+
+The rule for the verdict is the restoration report's: side effects only. Both reports also say what it comes to with everything counted, and name the longest change and its time. On two real
+songs that change was an S sound turned down (169.4 ms at 55.620 s, and 121.3 ms at 38.241 s). The limit is as it was, 120 ms.
+
+### All cores, the same samples
+
+`core/numerics/Parallel` splits the work into pieces that do not depend on each other and puts them together in the old order, so the number of cores cannot change the result.
+
+It also counts what is finished, and that count drives the progress bar and the time left. The time is shown only once there is something to work it out from.
+Engines that need much memory for each part run only as many at a time as fit in about 4 GB.
+
+### The one test that was changed for 1.3.3
+
+No mark was lowered, nothing was taken out.
+
+| test | it was | it is | why |
+|---|---|---|---|
+| `tests/windows/side_by_side.ps1` | only 1.3.1 as the old version | 1.3.1 as before, and 1.3.2 with `-OldVersion` | the owner wants 1.3.3 next to 1.3.2. 1.3.2 has its version in its folder and shortcut names, 1.3.1 has not |
+
+New tests: `test_side_check.cpp` (4), `test_real_song_report.cpp` (3), `test_parallel.cpp` (4), two in `test_playback_engine.cpp` (BEFORE / AFTER at the same spot and loudness), one in
+`test_restoration_model.cpp` (the time left is only said when it is known) with more checks in two others, the side-by-side test with the 1.3.2 installer, and the screen test (`--check-layout`).
+Every one of the screen test's rules was tried on a screen with that mistake planted in it, and it failed there.
+
 ## Sources
 
 - [G&R] S. J. Godsill, P. J. W. Rayner, *Digital Audio Restoration*, Springer 1998.

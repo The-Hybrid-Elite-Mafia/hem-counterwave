@@ -81,6 +81,9 @@ public:
     PulseConfig config() const;
 
 private:
+    // The repair itself, at strength 0..1. shared: one flag per approved event, 1 = both channels carry the same there, left alone (SideCheck.h).
+    void repair(const AudioBuffer& in, const std::vector<DetectedEvent>& approved, double strength, AudioBuffer& out, ProcessReport& rep,
+                std::vector<unsigned char>& shared) const;
     ParameterSet params_;
     bool bypassed_ = true;
     double sampleRate_ = 44100.0;

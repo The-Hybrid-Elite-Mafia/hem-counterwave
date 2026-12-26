@@ -1,5 +1,6 @@
 #include "core/preservation/MusicalDna.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/Stft.h"
 
 #include <algorithm>
@@ -370,7 +371,7 @@ Features extractFeatures(const AudioBuffer& a, int threads) {
     const double fs = a.sampleRate();
     if (a.frames() == 0 || a.channels() == 0 || fs <= 0.0) return F;
     const std::size_t n = analysisFftSize(fs);
-    const std::size_t hop = n / 4;
+    const std::size_t hop = frameHop(fs);
     F.fftSize = n;
     F.hop = hop;
     F.frames = frameCount(a.frames(), hop);
@@ -502,16 +503,12 @@ Features extractFeatures(const AudioBuffer& a, int threads) {
             F.aperiodicity[f] = static_cast<float>(ap);
         }
     };
+    // Every frame is measured from the song alone (the frame before it is read again at the start of a stretch), so the stretches run side by side.
     if (nt == 1) {
         worker(0, T);
     } else {
-        std::vector<std::thread> pool;
-        for (int t = 0; t < nt; ++t) {
-            const std::size_t a0 = T * static_cast<std::size_t>(t) / static_cast<std::size_t>(nt);
-            const std::size_t a1 = T * static_cast<std::size_t>(t + 1) / static_cast<std::size_t>(nt);
-            pool.emplace_back(worker, a0, a1);
-        }
-        for (auto& th : pool) th.join();
+        constexpr std::size_t kStretch = 128;
+        par::forEach((T + kStretch - 1) / kStretch, [&](std::size_t k) { worker(k * kStretch, std::min(T, (k + 1) * kStretch)); });
     }
     return F;
 }
@@ -614,7 +611,6 @@ double timingShiftMs(const AudioBuffer& x, const AudioBuffer& y, const std::vect
     const std::size_t count = std::min<std::size_t>(24, (N - 2 * L) / B);
     const std::size_t F = pow2AtLeast(2 * B + 2 * L);
     const stft::FftPlan plan(F);
-    std::vector<cplx> X(F), Y(F);
     // Block energies to skip near-silent blocks.
     std::vector<std::size_t> starts;
     std::vector<double> energies;
@@ -626,14 +622,13 @@ double timingShiftMs(const AudioBuffer& x, const AudioBuffer& y, const std::vect
         energies.push_back(e);
     }
     const double emax = *std::max_element(energies.begin(), energies.end());
-    double worst = -1.0;
-    for (std::size_t b = 0; b < count; ++b) {
-        if (energies[b] < emax * 1e-6 || energies[b] < 1e-12) continue;
+    std::vector<double> lagOf(count, -1.0); // ms, per block; -1 = says nothing
+    par::forEach(count, [&](std::size_t b) {
+        if (energies[b] < emax * 1e-6 || energies[b] < 1e-12) return;
         const std::size_t s = starts[b];
         const std::size_t cf = (s + B / 2) / hop;
-        if (cf < judged.size() && !judged[cf]) continue;
-        std::fill(X.begin(), X.end(), cplx(0.0, 0.0));
-        std::fill(Y.begin(), Y.end(), cplx(0.0, 0.0));
+        if (cf < judged.size() && !judged[cf]) return;
+        std::vector<cplx> X(F, cplx(0.0, 0.0)), Y(F, cplx(0.0, 0.0));
         std::vector<double> pre(B + 2 * L + 1, 0.0);
         for (std::size_t i = 0; i < B; ++i) X[i] = midOf(x, s + i);
         for (std::size_t i = 0; i < B + 2 * L; ++i) {
@@ -655,7 +650,7 @@ double timingShiftMs(const AudioBuffer& x, const AudioBuffer& y, const std::vect
         std::size_t best = 0;
         for (std::size_t m = 0; m <= 2 * L; ++m)
             if (r[m] > r[best]) best = m;
-        if (r[best] < 0.5) continue;
+        if (r[best] < 0.5) return;
         // Steady periodic notes correlate almost as well one period away; a shift must beat lag 0 clearly
         // (a real 0.5 ms shift of a 50 Hz bass lowers the lag-0 correlation by about 0.012).
         if (r[best] < r[L] + 0.005) best = L;
@@ -667,9 +662,10 @@ double timingShiftMs(const AudioBuffer& x, const AudioBuffer& y, const std::vect
                 if (std::fabs(sh) < 1.0) shift = sh;
             }
         }
-        const double lagMs = std::fabs(static_cast<double>(best) + shift - static_cast<double>(L)) / fs * 1000.0;
-        worst = std::max(worst, lagMs);
-    }
+        lagOf[b] = std::fabs(static_cast<double>(best) + shift - static_cast<double>(L)) / fs * 1000.0;
+    });
+    double worst = -1.0;
+    for (double v : lagOf) worst = std::max(worst, v);
     return worst;
 }
 
@@ -1378,13 +1374,7 @@ std::expected<AudioBuffer, std::string> applyProtection(const AudioBuffer& x, co
         auto& yc = y.channel(c);
         for (std::size_t i = 0; i < N; ++i) yc[i] = xc[i] + (norm[i] > 1e-12 ? acc[i] / norm[i] : cc[i] - xc[i]);
     };
-    if (x.channels() == 1) {
-        doChannel(0);
-    } else {
-        std::vector<std::thread> th;
-        for (int c = 0; c < x.channels(); ++c) th.emplace_back(doChannel, c);
-        for (auto& t : th) t.join();
-    }
+    par::forEach(static_cast<std::size_t>(x.channels()), [&](std::size_t c) { doChannel(static_cast<int>(c)); });
     return y;
 }
 

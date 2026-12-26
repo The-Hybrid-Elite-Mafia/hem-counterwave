@@ -26,6 +26,7 @@
 #include <array>
 #include <expected>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cw::budget {
@@ -101,11 +102,15 @@ struct Report {
     std::string worstId;
     double worstSpent = 0.0;
     std::string text;
+    double longestSec = 0.0, longestMs = 0.0; // the longest single change: where it starts, how long it is ...
+    std::string longestWhat;                  // ... and what was done there, in plain words ("an S sound turned down 3.6 dB")
 };
 
 // The same measurements for any pair (reference, candidate). Exposed for tests and the reference checks.
 struct PairStats {
     double sampleChangePct = 0.0, longestEventMs = 0.0;
+    double longestEventSec = 0.0;               // where that longest run starts ...
+    std::string longestEventWhat;               // ... and what was done there, in plain words ("top end turned down 3.6 dB")
     std::size_t events = 0;
     std::vector<double> bandHz;                 // band centres
     std::vector<double> bandDb;                 // whole-song level change per band (NaN = not judged)
@@ -175,6 +180,8 @@ public:
         allowed_.insert(allowed_.end(), c.allowedHz.begin(), c.allowedHz.end());
     }
     const std::vector<StageCharge>& history() const noexcept { return history_; }
+    // S sounds that were turned down, in samples: the longest change is called by its name when it is one of them.
+    void nameSSounds(std::vector<std::pair<std::size_t, std::size_t>> spans) { sSounds_ = std::move(spans); }
 
 private:
     Report build(const PairStats& s, const std::vector<StageCharge>& hist) const;
@@ -182,7 +189,25 @@ private:
     Limits limits_;
     std::vector<StageCharge> history_;
     HzRanges allowed_;
+    std::vector<std::pair<std::size_t, std::size_t>> sSounds_;
 };
+
+// One rule for every report (1.3.3). The limits are there to catch side effects. What a repair was asked to do (an S sound turned down to
+// the line, a click written over) is credited: it is taken out before the limits are applied, and then named in the note with everything
+// counted in. The restoration and the validation both call spend() with the same Basis, so they cannot disagree.
+struct Basis {
+    Limits limits{};
+    std::vector<StageCharge> history;  // the kept repairs, with the defect lines each was allowed to remove
+    AudioBuffer onPurpose;             // what the kept repairs were credited for (no channels = nothing)
+    std::vector<std::pair<std::size_t, std::size_t>> sSounds; // S sounds turned down, in samples
+};
+struct Spending {
+    Report counted;        // side effects only: this one has to stay within the limits
+    Report whole;          // everything the repair changed (the same as 'counted' when nothing was credited)
+    bool credited = false; // something was done on purpose and taken out of 'counted'
+    std::string note;      // one line: what the whole change comes to and where its longest piece is; empty when nothing was credited
+};
+Spending spend(const AudioBuffer& original, const AudioBuffer& restored, const Basis& basis);
 
 // Audit a finished chain from its ledger: every stage judged in order (as if the budget had run during the chain),
 // the final cumulative report, and the overlap findings.

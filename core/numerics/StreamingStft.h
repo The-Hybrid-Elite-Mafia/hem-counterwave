@@ -20,6 +20,19 @@ std::size_t frameCount(std::size_t len, std::size_t fftSize, std::size_t hop);
 // Periodic Hann window of length n.
 std::vector<double> hannPeriodic(std::size_t n);
 
+// The transforms of forEachFrame one by one, for work that runs side by side: load(f, buf) puts the spectrum of frame f into buf.
+class FrameSource {
+public:
+    FrameSource(const std::vector<double>& x, std::size_t n, std::size_t hop);
+    std::size_t frames() const noexcept { return frames_; }
+    void load(std::size_t f, std::vector<std::complex<double>>& buf) const;
+private:
+    const std::vector<double>& x_;
+    std::size_t n_, hop_, frames_;
+    FftPlan plan_;
+    std::vector<double> w_;
+};
+
 // Analysis only. fn(frameIndex, spectrum) sees the full N-point spectrum; bins 0..N/2 are the meaningful half.
 void forEachFrame(const std::vector<double>& x, std::size_t fftSize, std::size_t hop,
                   const std::function<void(std::size_t, const std::vector<std::complex<double>>&)>& fn);

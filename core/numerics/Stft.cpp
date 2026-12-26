@@ -1,5 +1,7 @@
 #include "core/numerics/Stft.h"
 
+#include "core/numerics/Parallel.h"
+
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
@@ -71,8 +73,8 @@ Spectrogram analyze(const std::vector<double>& x, double sampleRate, std::size_t
     s.X.assign(s.frames * s.bins, {0.0, 0.0});
     const FftPlan plan(fftSize);
     const auto w = periodicHann(fftSize);
-    std::vector<std::complex<double>> buf(fftSize);
-    for (std::size_t f = 0; f < s.frames; ++f) {
+    par::forEach(s.frames, [&](std::size_t f) { // every frame on its own
+        std::vector<std::complex<double>> buf(fftSize);
         // Sample index of buf[0] is f*hop - pad (may be negative => zero).
         for (std::size_t i = 0; i < fftSize; ++i) {
             const std::size_t pos = f * hop + i;
@@ -82,7 +84,7 @@ Spectrogram analyze(const std::vector<double>& x, double sampleRate, std::size_t
         }
         plan.forward(buf);
         for (std::size_t k = 0; k < s.bins; ++k) s.at(f, k) = buf[k];
-    }
+    });
     return s;
 }
 
@@ -91,17 +93,20 @@ std::vector<double> synthesize(const Spectrogram& s) {
     const FftPlan plan(n);
     const auto w = periodicHann(n);
     std::vector<double> acc(s.signalLength + 2 * n, 0.0), norm(s.signalLength + 2 * n, 0.0);
-    std::vector<std::complex<double>> buf(n);
-    for (std::size_t f = 0; f < s.frames; ++f) {
-        for (std::size_t k = 0; k < s.bins; ++k) buf[k] = s.at(f, k);
-        for (std::size_t k = 1; k < n / 2; ++k) buf[n - k] = std::conj(buf[k]);
-        plan.inverse(buf);
-        for (std::size_t i = 0; i < n; ++i) {
-            const std::size_t pos = f * s.hop + i;
-            acc[pos] += buf[i].real() * w[i];
-            norm[pos] += w[i] * w[i];
-        }
-    }
+    par::inOrder<std::vector<std::complex<double>>>(s.frames,
+        [&](std::size_t f, std::vector<std::complex<double>>& buf) {
+            buf.resize(n);
+            for (std::size_t k = 0; k < s.bins; ++k) buf[k] = s.at(f, k);
+            for (std::size_t k = 1; k < n / 2; ++k) buf[n - k] = std::conj(buf[k]);
+            plan.inverse(buf);
+        },
+        [&](std::size_t f, const std::vector<std::complex<double>>& buf) {
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::size_t pos = f * s.hop + i;
+                acc[pos] += buf[i].real() * w[i];
+                norm[pos] += w[i] * w[i];
+            }
+        });
     std::vector<double> y(s.signalLength, 0.0);
     for (std::size_t i = 0; i < s.signalLength; ++i) {
         const double d = norm[i + pad];

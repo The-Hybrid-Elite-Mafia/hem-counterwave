@@ -99,6 +99,7 @@ struct Features {
 struct Band { double loHz, centreHz, hiHz; };
 std::vector<Band> thirdOctaveBands(double sampleRate);
 std::size_t analysisFftSize(double sampleRate); // ~43 ms: 2048 at 44.1/48 kHz
+inline std::size_t frameHop(double sampleRate) { return analysisFftSize(sampleRate) / 4; } // samples from one frame to the next
 Features extractFeatures(const AudioBuffer& a, int threads = 0);
 
 // YIN on one window (exposed for the independent reference check). Returns {f0 Hz or 0, aperiodicity}.

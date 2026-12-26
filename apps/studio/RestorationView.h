@@ -37,6 +37,7 @@ struct ViewActions {
     std::function<void()> importSong;    // native open dialog
     std::function<void()> importStems;   // native folder dialog
     std::function<void()> quickClean;    // switch to the Gentle / Deep + stems screen
+    std::function<void()> simpleScreen;  // back to the simple start screen
     std::function<void(const std::string&, bool)> status; // status bar message (text, isError)
 };
 
@@ -62,6 +63,15 @@ public:
     void setSpectrumKind(SpectrumKind k) { specKind_ = k; }
     void setView(double start, double len) { viewStart_ = start; viewLen_ = len; }
     void setLoop(bool on, double a, double b);
+    void setReport(int i) { reportTab_ = i; } // REPORTS: 0 plan, 1 result, 2 validation, 3 assistant, 4 versions
+    void setListeningKind(int k) { labKind_ = k; }
+    void selectBox(int i) { boxSel_ = i; drawBoxes_ = i >= 0; }
+    void autoSeen() { // AUTO RESTORE ended while another screen showed: what it made is not announced again here
+        lastAuto_ = model_.autoStep();
+        if (lastAuto_ == AutoStep::Done) { setTab(WorkspaceTab::Reports); reportTab_ = 1; }
+    }
+    // The layout test only: show these instead of the model's own, so every length of text gets checked. Null = off.
+    void setLayoutSample(const Summary* s, const Progress* p) { sampleSummary_ = s; sampleProgress_ = p; }
     bool wantsFrames() const; // something is moving (job, playback, spectrogram on its way)
 
 private:
@@ -72,7 +82,7 @@ private:
     void drawCentre(float w, float h);
     void drawRight(float w, float h);
     void drawBottom(float w, float h);
-    void drawStatusBar(float W, float H, float h);
+    void drawStatusBar(float W, float H, float h, const std::string& statusMsg, bool statusError);
     // centre tabs
     void tabAnalysis(float w, float h);
     void tabSpectral(float w, float h);
@@ -82,6 +92,9 @@ private:
     void tabListening(float w, float h);
     void tabReports(float w, float h);
     void drawTransport(float w, float h);
+    void drawWarning(float w, float& bodyH);
+    Summary shownSummary() const { return sampleSummary_ ? *sampleSummary_ : model_.summary(); }
+    Progress shownProgress() const { return sampleProgress_ ? *sampleProgress_ : model_.progress(); }
     // drawing helpers
     void lane(ImDrawList* dl, ImVec2 a, ImVec2 b, const char* tag, const char* title, const char* sub, int which, bool hot);
     void ruler(ImDrawList* dl, ImVec2 a, ImVec2 b);
@@ -98,6 +111,8 @@ private:
     void meterBar(ImDrawList* dl, ImVec2 a, ImVec2 b, const MeterSnapshot& m, float* peakDisp, float* holdDisp, float* holdAge);
     bool knob(const char* id, float* value, float vmin, float vmax, float radius, const char* fmt, ImU32 accent, bool enabled = true);
     bool button(const char* label, ImVec2 size, bool active, bool enabled = true, ImU32 accent = 0);
+    // A button as wide as its own words, on the same row as the last one when it fits (gap in pixels), else on a new row. gap < 0: starts a row.
+    bool rowButton(const char* label, float gap, bool active, bool enabled = true, ImU32 accent = 0, float height = 24.0f);
     bool switchToggle(const char* id, bool on, bool enabled = true);
     void title(const char* t, ImU32 col = 0);
     void act(std::expected<void, std::string> r, const std::string& okMsg);
@@ -161,8 +176,10 @@ private:
     int labScoresTrial_ = -1;
 
     AutoStep lastAuto_ = AutoStep::Off;
+    const Summary* sampleSummary_ = nullptr;
+    const Progress* sampleProgress_ = nullptr;
 
-        platform::ResourceSampler sampler_;
+    platform::ResourceSampler sampler_;
     platform::ResourceUsage usage_;
     double usageAt_ = -10.0;
 };

@@ -2,6 +2,7 @@
 #include "engines/declick/OneSidedClicks.h"
 
 #include "core/numerics/AutoRegressive.h"
+#include "core/numerics/Parallel.h"
 #include "engines/declick/ClickDetector.h"
 
 #include <algorithm>
@@ -233,9 +234,10 @@ std::vector<OneSidedClick> findOneSidedClicks(const AudioBuffer& x, const OneSid
                 }
             }
         }
+        std::vector<std::optional<Place>> seen(places.size()); // nothing is taken out of the song until all places were looked at
+        par::forEach(places.size(), [&](std::size_t k) { seen[k] = lookAt(y, side, places[k].first, maxClick, z, cfg); });
         std::vector<Place> now;
-        for (const auto& [n, s] : places) {
-            auto c = lookAt(y, side, n, maxClick, z, cfg);
+        for (auto& c : seen) {
             if (!c) continue;
             // one place, seen twice: the click counts, or else the stronger look
             if (!now.empty() && c->click.start < now.back().click.start + now.back().click.shape.size() + cfg.arOrder) {

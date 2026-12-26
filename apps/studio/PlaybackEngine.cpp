@@ -140,9 +140,9 @@ float PlaybackEngine::sourceSample(Source s, std::size_t frame, int trackCh, con
     const Track* o = t[0];
     const float orig = o->sample(frame, trackCh);
     const float rg = removedGain_.load(std::memory_order_relaxed);
-    const float og = outputGain_.load(std::memory_order_relaxed);
+    const float og = outGainNow_;
     switch (s) {
-    case Source::Before: return orig * inputGain_.load(std::memory_order_relaxed);
+    case Source::Before: return orig * inGainNow_;
     case Source::Gentle: return t[1]->sample(frame, trackCh) * og;
     case Source::Deep: return t[2]->sample(frame, trackCh) * og;
     case Source::GentleRemoved: return (orig - t[1]->sample(frame, trackCh)) * rg * og;
@@ -242,6 +242,11 @@ void PlaybackEngine::render(float* out, std::uint32_t frames, int outChannels) n
 
     const int tc = o->channels;
     const float ig = inputGain_.load(std::memory_order_relaxed);
+    const float og = outputGain_.load(std::memory_order_relaxed);
+    if (mode_ == Mode::Stopped || gain_ <= 0.f) { inGainNow_ = ig; outGainNow_ = og; } // nothing is heard: no need to glide
+    const auto glide = [step](float& now, float to) {
+        if (now != to) now = to > now ? std::min(to, now + step) : std::max(to, now - step);
+    };
     float inPk[2] = {0.f, 0.f};
     double inSs[2] = {0.0, 0.0};
     std::uint32_t inCount = 0;
@@ -273,6 +278,8 @@ void PlaybackEngine::render(float* out, std::uint32_t frames, int outChannels) n
                 else { mode_ = Mode::Stopped; for (int c = 0; c < outChannels; ++c) frameOut[c] = 0.f; continue; }
             }
         }
+        glide(inGainNow_, ig);
+        glide(outGainNow_, og);
         const std::size_t f = std::min(pos_, n - 1);
         const float a = fadingFrom_ >= 0 ? static_cast<float>(xfadePos_) / static_cast<float>(fadeLen) : 1.0f;
         const float g = gain_ * mon;

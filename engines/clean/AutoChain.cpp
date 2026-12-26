@@ -8,6 +8,7 @@
 #include "engines/clean/Sparkle.h"
 #include "engines/clean/SteadyTone.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/Stft.h"
 #include "engines/clean/CleanStages.h"
 #include "engines/declick/DeclickEngine.h"
@@ -61,10 +62,11 @@ TfCache buildCache(const AudioBuffer& in) {
     for (int ch = 0; ch < in.channels(); ++ch) c.spec.push_back(stft::analyze(in.channel(ch), in.sampleRate(), c.n, c.n / 4));
     const auto& s0 = c.spec[0];
     c.mag = Field(s0.frames, s0.bins, 0.0);
-    for (const auto& s : c.spec)
-        for (std::size_t i = 0; i < c.mag.v.size(); ++i) c.mag.v[i] += std::abs(s.X[i]) / static_cast<double>(c.spec.size());
-    c.hp = computeHpss(c.mag);
-    c.close = closeLook(in, c.n);
+    par::forEach(s0.frames, [&](std::size_t f) {
+        for (const auto& s : c.spec)
+            for (std::size_t i = f * s0.bins; i < (f + 1) * s0.bins; ++i) c.mag.v[i] += std::abs(s.X[i]) / static_cast<double>(c.spec.size());
+    });
+    par::together({[&] { c.hp = computeHpss(c.mag); }, [&] { c.close = closeLook(in, c.n); }});
     return c;
 }
 
@@ -325,11 +327,11 @@ Field tfGains(const TfCache& c, double fs, const ChainSettings& s, const double 
 
 AudioBuffer applyGains(const TfCache& c, const AudioBuffer& in, const Field& g) {
     AudioBuffer out(in.channels(), in.frames(), in.sampleRate());
-    for (int ch = 0; ch < in.channels(); ++ch) {
-        stft::Spectrogram s = c.spec[static_cast<std::size_t>(ch)];
+    par::forEach(static_cast<std::size_t>(in.channels()), [&](std::size_t ch) {
+        stft::Spectrogram s = c.spec[ch];
         for (std::size_t i = 0; i < s.X.size(); ++i) s.X[i] *= g.v[i];
-        out.channel(ch) = stft::synthesize(s);
-    }
+        out.channel(static_cast<int>(ch)) = stft::synthesize(s);
+    });
     return out;
 }
 
@@ -430,10 +432,13 @@ ChainReport runStages2to5(const AudioBuffer& input, const ChainSettings& s, Audi
             int worst = -1;
             double worstMargin = -1e9;
             bool anyAlone = false;
+            PreservationResult alone[3];
+            par::forEach(3, [&](std::size_t k) {
+                if (str[k] > 0.0) alone[k] = probe.check(applyGains(cache, in, each[k]), s.vocalBodyLimitDb, s.transientLimitDb);
+            });
             for (int k = 0; k < 3; ++k) {
                 if (str[k] <= 0.0) continue;
-                const AudioBuffer one = applyGains(cache, in, each[k]);
-                const auto c1 = probe.check(one, s.vocalBodyLimitDb, s.transientLimitDb);
+                const auto& c1 = alone[k];
                 const double margin = std::max(c1.vocalBodyDb - s.vocalBodyLimitDb, c1.transientDb - s.transientLimitDb);
                 if (margin > worstMargin) { worstMargin = margin; worst = k; }
                 if (!c1.pass) {
@@ -817,28 +822,30 @@ PreservationResult DifferenceProbe::check(const AudioBuffer& out, double vocalLi
     PreservationResult r;
     auto d = mono(out);
     for (std::size_t i = 0; i < d.size(); ++i) d[i] = in_[i] - d[i];
-    const auto D = stft::analyze(d, sampleRate_, n_, n_ / 4);
-    const auto O = stft::analyze(mono(out), sampleRate_, n_, n_ / 4);
+    stft::Spectrogram D, O;
+    par::together({[&] { D = stft::analyze(d, sampleRate_, n_, n_ / 4); }, [&] { O = stft::analyze(mono(out), sampleRate_, n_, n_ / 4); }});
     double maxV = 0.0;
     for (std::size_t f = 0; f < frames_; ++f) maxV = std::max(maxV, vocalIn_[f]);
     std::vector<double> vr, pr;
-    for (std::size_t f = 0; f < frames_; ++f) {
-        double dv = 0.0, dp = 0.0;
-        for (std::size_t k = 0; k < bins_; ++k) {
-            const double p = std::norm(D.at(f, k));
-            if (k >= v0_ && k < v1_) dv += p;
-            if (perc_[f * bins_ + k]) dp += p;
+    std::vector<std::optional<double>> vocal(frames_), hits(frames_); // per frame, gathered in order below
+    par::forEach(frames_, [&](std::size_t f) {
+        if (vocalIn_[f] > maxV * 1e-5) {
+            double dv = 0.0;
+            for (std::size_t k = 0; k < bins_; ++k)
+                if (k >= v0_ && k < v1_) dv += std::norm(D.at(f, k));
+            vocal[f] = 10.0 * std::log10((dv + kEps) / (vocalIn_[f] + kEps));
         }
-        if (vocalIn_[f] > maxV * 1e-5) vr.push_back(10.0 * std::log10((dv + kEps) / (vocalIn_[f] + kEps)));
         if (hit_[f] && f > 0 && fluxIn_[f] > 0.0) {
             double fo = 0.0;
             for (std::size_t k = 0; k < bins_; ++k)
                 if (perc_[f * bins_ + k]) fo += std::max(0.0, std::abs(O.at(f, k)) - std::abs(O.at(f - 1, k)));
             const double lost = std::max(0.0, 1.0 - fo / fluxIn_[f]);
-            pr.push_back(10.0 * std::log10(lost + 1e-12));
-            ++r.onsetFrames;
+            hits[f] = 10.0 * std::log10(lost + 1e-12);
         }
-        (void)dp;
+    });
+    for (std::size_t f = 0; f < frames_; ++f) {
+        if (vocal[f]) vr.push_back(*vocal[f]);
+        if (hits[f]) { pr.push_back(*hits[f]); ++r.onsetFrames; }
     }
     r.vocalBodyDb = pct(vr, 0.95);
     r.transientDb = pct(pr, 0.95);

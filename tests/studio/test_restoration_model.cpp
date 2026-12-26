@@ -5,6 +5,7 @@
 #include "core/validation/Validation.h"
 #include "tests/TestHarness.h"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <chrono>
@@ -159,6 +160,17 @@ TEST(restoration_full_workflow_on_clicks) {
     CHECK(eng.sourceAvailable(Source::Solo) && m.solo() == 1);
     CHECK(!m.setSolo(10).has_value());
     CHECK(m.setSolo(0).has_value());
+    // the RESULT page is worked out once with the restore, not again every time the screen is drawn; word for word the same
+    {
+        const std::string fresh = continuum::toPlainText(*m.result()) + residual::toPlainText(*m.result()->ledger);
+        const auto t0 = std::chrono::steady_clock::now();
+        bool same = true;
+        for (int i = 0; i < 60; ++i) same = same && m.resultText() == fresh; // one second of a moving screen
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(same);
+        CHECK(took < 0.1);
+        INFO("RESULT page: %zu letters, 60 times in %.4f s", fresh.size(), took);
+    }
     // validation of the real result
     CHECK(m.startValidate().has_value());
     CHECK(m.waitIdle(300.0));
@@ -230,6 +242,34 @@ TEST(restoration_auto_restore_one_press) {
     }
     CHECK(restoredWritten);
     CHECK(m.autoText().find("Done. ") == 0 && m.autoText().find("repairs kept") != std::string::npos);
+    // what the start screen says: what was fixed, and the name of the file that is really there
+    {
+        const Summary sum = m.summary();
+        INFO("%s | %s | %s | %s", sum.headline.c_str(), sum.detail.c_str(), sum.file.c_str(), sum.warning.c_str());
+        CHECK(sum.ready && sum.saved);
+        CHECK(sum.headline.find("click") != std::string::npos || sum.detail.find("click") != std::string::npos);
+        const std::string name = m.version(m.currentVersion())->savedAs;
+        CHECK(!name.empty() && sum.file.size() > name.size() && sum.file.compare(sum.file.size() - name.size(), name.size(), name) == 0);
+        CHECK(std::filesystem::exists(dir / pathFromUtf8(name)));
+        CHECK(sum.file.find(sum.nothingToHear ? "A new file was saved anyway: " : "New file: ") == 0);
+        CHECK(sum.warning == validation::warningText(*m.validationReport()) && sum.spots.size() == m.validationReport()->spots.size());
+        // BEFORE and AFTER at the same loudness: the louder one is turned down by the difference, never up; the advanced screen's own levels come back
+        const double lb = m.loudness(false).lufs, la = m.loudness(true).lufs;
+        CHECK(std::fabs((lb + m.matchedDb(false)) - (la + m.matchedDb(true))) < 0.05); // under 0.05 dB apart both play untouched
+        CHECK(m.matchedDb(false) <= 0.0 && m.matchedDb(true) <= 0.0 && std::max(m.matchedDb(false), m.matchedDb(true)) == 0.0);
+        // going back to the original: the text follows, and says nothing about a file
+        CHECK(m.undo().has_value());
+        CHECK(!m.summary().saved);
+        CHECK(m.redo().has_value());
+        CHECK(m.summary().file == sum.file);
+        // a scan of its own afterwards is not an AUTO run any more
+        CHECK(m.startAnalyze().has_value());
+        CHECK(m.autoStep() == AutoStep::Off);
+        m.update();
+        CHECK(m.progress().running);
+        CHECK(m.waitIdle(600.0));
+        CHECK(!m.progress().running);
+    }
 
     // stop: requested during the scan, the run ends after it with nothing restored or exported
     StudioSession s2(eng);
@@ -237,7 +277,9 @@ TEST(restoration_auto_restore_one_press) {
     s2.openBuffer(dirty, (dir / "song2.wav").string(), "WAV", true);
     m2.update();
     CHECK(m2.startAuto().has_value());
+    CHECK(!m2.autoStopping());
     m2.stopAuto();
+    CHECK(m2.autoStopping());
     CHECK(m2.waitIdle(600.0));
     CHECK(m2.autoStep() == AutoStep::Stopped);
     CHECK(m2.result() == nullptr && m2.autoFiles().empty());
@@ -253,6 +295,52 @@ TEST(restoration_auto_restore_one_press) {
     if (m3.autoStep() != AutoStep::NothingToDo) INFO("silence auto ended in step %d: %s", static_cast<int>(m3.autoStep()), m3.autoText().c_str());
     CHECK(m3.autoStep() == AutoStep::NothingToDo);
     CHECK(m3.result() == nullptr && m3.autoFiles().empty());
+    // ... and it says so in plain words, with whether a file was saved
+    const Summary quiet = m3.summary();
+    CHECK(quiet.ready && quiet.nothingToHear && !quiet.saved);
+    CHECK(quiet.headline == "This song was already clean.");
+    CHECK(quiet.detail.find("You probably won't hear a difference.") == 0);
+    CHECK(quiet.file == "No new file was saved. Your song is as it was.");
+    CHECK(quiet.warning.empty() && quiet.spots.empty());
+}
+
+TEST(restoration_time_left_is_only_said_when_it_is_known) {
+    CHECK(timeLeftText(-1.0) == "working out the time");
+    CHECK(timeLeftText(2.0) == "almost done");
+    CHECK(timeLeftText(38.0) == "about 40 seconds left");
+    CHECK(timeLeftText(62.0) == "about 1 minute left");
+    CHECK(timeLeftText(125.0) == "about 2 minutes left");
+    CHECK(timeLeftText(740.0) == "about 12 minutes left");
+    // a real run: the bar only grows, the time is unknown at first, and once it is said it is a real number
+    PlaybackEngine eng;
+    StudioSession s(eng);
+    RestorationModel m(s, eng);
+    s.openBuffer(clickySong(), (tempDir("cw_restoration_time") / "song.wav").string(), "WAV", true);
+    m.update();
+    CHECK(!m.progress().running);
+    CHECK(m.startAuto().has_value());
+    m.update();
+    CHECK(m.progress().running && m.progress().secondsLeft < 0.0);
+    const auto t0 = std::chrono::steady_clock::now();
+    double last = 0.0;
+    int back = 0, said = 0;
+    std::vector<std::pair<double, double>> guesses; // when, how much was left
+    while (m.autoRunning()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        m.update();
+        const Progress p = m.progress();
+        if (!p.running) continue;
+        back += p.share < last - 1e-9;
+        last = std::max(last, p.share);
+        CHECK(p.share >= 0.0 && p.share <= 1.0);
+        if (p.secondsLeft >= 0.0) { ++said; guesses.emplace_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), p.secondsLeft); }
+    }
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    double mean = 0.0;
+    for (const auto& [at, left] : guesses) mean += std::fabs(at + left - took) / took;
+    INFO("%.1f s in all, last share %.2f, went back %d times, time said %d times, off by %.0f%% of the whole on average", took, last, back, said, guesses.empty() ? 0.0 : 100.0 * mean / static_cast<double>(guesses.size()));
+    CHECK(back == 0);
+    CHECK(last > 0.5);
 }
 
 TEST(restoration_opt_in_module_switched_on_after_the_scan_is_not_a_silent_no_op) {

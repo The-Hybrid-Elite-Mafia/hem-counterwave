@@ -1,5 +1,6 @@
 #include "engines/denoise/Denoise.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/StreamingStft.h"
 
 #include <algorithm>
@@ -884,13 +885,13 @@ DetectionResult DenoiseEngine::detect(const AudioBuffer& inRaw) const {
     const bool force = params_.at("force") >= 0.5;
     double musicE = 0.0, noiseVar = 0.0;
     std::size_t total = 0;
-    std::vector<NoiseProfile> profiles;
+    std::vector<NoiseProfile> profiles(static_cast<std::size_t>(in.channels()));
+    par::forEach(profiles.size(), [&](std::size_t c) { profiles[c] = estimateNoise(in.channel(static_cast<int>(c)), in.sampleRate(), cfg); });
     for (int c = 0; c < in.channels(); ++c) {
         const auto& x = in.channel(c);
         for (double v : x) musicE += v * v;
         total += x.size();
-        profiles.push_back(estimateNoise(x, in.sampleRate(), cfg));
-        const auto& p = profiles.back();
+        const auto& p = profiles[static_cast<std::size_t>(c)];
         const std::string ch = std::to_string(c);
         r.diagnostics["noise_rms_dbfs_ch" + ch] = p.noiseRmsDbfs;
         r.diagnostics["stationary_fraction_ch" + ch] = p.stationaryFraction;

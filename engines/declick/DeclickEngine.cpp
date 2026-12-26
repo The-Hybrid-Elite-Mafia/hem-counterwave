@@ -1,10 +1,13 @@
 #include "engines/declick/DeclickEngine.h"
 
+#include "core/numerics/Parallel.h"
 #include "engines/declick/GapArbiter.h"
 #include "engines/declick/OneSidedClicks.h"
+#include "engines/declick/SideCheck.h"
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <sstream>
 
@@ -145,11 +148,18 @@ DetectionResult DeclickEngine::detect(const AudioBuffer& inRaw) const {
         const bool stereo = in.channels() == 2;
         std::vector<std::vector<double>> own(stereo ? 2 : 0);                           // each channel's own click statistic
         v.zcSpans.resize(static_cast<std::size_t>(in.channels()));
+        struct Found { std::vector<DetectedEvent> clicks; double sigma = 0.0; ZeroCrossTickResult ticks; };
+        std::vector<Found> found(static_cast<std::size_t>(in.channels()));
+        par::forEach(2 * found.size(), [&](std::size_t k) { // both searches of every channel side by side
+            const int c = static_cast<int>(k / 2);
+            auto& f = found[k / 2];
+            if (k % 2 == 0) f.clicks = detectClicks(in.channel(c), c, cfg, &f.sigma, stereo ? &own[k / 2] : nullptr);
+            else f.ticks = detectZeroCrossTicks(in.channel(c), c, fs);
+        });
         for (int c = 0; c < in.channels(); ++c) {
-            double sigma = 0.0;
-            auto ev = detectClicks(in.channel(c), c, cfg, &sigma, stereo ? &own[static_cast<std::size_t>(c)] : nullptr);
-            v.diagnostics["ch" + std::to_string(c) + "_mean_residual_sigma"] = sigma;
-            auto zc = detectZeroCrossTicks(in.channel(c), c, fs);
+            const auto& ev = found[static_cast<std::size_t>(c)].clicks;
+            const auto& zc = found[static_cast<std::size_t>(c)].ticks;
+            v.diagnostics["ch" + std::to_string(c) + "_mean_residual_sigma"] = found[static_cast<std::size_t>(c)].sigma;
             for (std::size_t k = 0; k < zc.regions.size(); ++k) {
                 const auto& g = zc.regions[k];
                 const std::string key = "zc_region_ch" + std::to_string(c) + "_" + std::to_string(k);
@@ -213,13 +223,16 @@ DetectionResult DeclickEngine::detect(const AudioBuffer& inRaw) const {
         }
         return v;
     };
-    auto seen = look(single.empty() ? whole : without);
+    Look seen, asItCame; // asItCame: the same look at the song with the clicks of step 0 still in it (only when there are any)
+    std::vector<std::function<void()>> looks{[&] { seen = look(single.empty() ? whole : without); }};
+    if (!single.empty()) looks.push_back([&] { asItCame = look(whole); });
+    par::together(looks);
     auto& all = seen.all;
     // What that same look sees clearly (1.5 times the threshold, the level the app repairs from) in the song as it came
     // counts too: taking the clicks of step 0 out changes the models it works with, and nothing it found before may get
     // lost by that.
     if (!single.empty())
-        for (const auto& e : look(whole).all) {
+        for (const auto& e : asItCame.all) {
             if (e.kind != "click" || e.peakScore < 1.5 * cfg.thresholdK) continue;
             const auto near = [&](int channel, std::size_t start, std::size_t length) {
                 return channel == e.channel && start < e.start + e.length + cfg.arOrder && e.start < start + length + cfg.arOrder;
@@ -304,6 +317,17 @@ DetectionResult DeclickEngine::detect(const AudioBuffer& inRaw) const {
     std::sort(all.begin(), all.end(), [](const DetectedEvent& a, const DetectedEvent& b) {
         return a.channel != b.channel ? a.channel < b.channel : a.start < b.start;
     });
+    // 4. (1.3.3) A click in one channel only must be in the side signal too (SideCheck.h). If it is not, both channels carry the same there and
+    //    it is the music: listed as "protected-transient", like the bursts above.
+    std::size_t sharedCount = 0;
+    if (whole.channels() == 2 && !all.empty()) {
+        AudioBuffer tried;
+        ProcessReport ignored;
+        std::vector<unsigned char> shared;
+        repair(whole, all, 1.0, tried, ignored, shared, &single);
+        for (std::size_t k = 0; k < all.size(); ++k)
+            if (shared[k]) { all[k].kind = "protected-transient"; ++sharedCount; }
+    }
     std::size_t clicks = 0, longT = 0;
     for (const auto& e : all) {
         if (e.kind == "click") ++clicks;
@@ -318,6 +342,7 @@ DetectionResult DeclickEngine::detect(const AudioBuffer& inRaw) const {
     r.diagnostics["zc_replaced_ar_events"] = static_cast<double>(seen.replaced);
     r.diagnostics["protected_bursts"] = static_cast<double>(protectedBursts);
     r.diagnostics["protected_events"] = static_cast<double>(protectedEvents);
+    r.diagnostics["clicks_in_both_channels"] = static_cast<double>(sharedCount);
     if (whole.channels() == 2) r.diagnostics["side_signal_clicks"] = static_cast<double>(seen.sideClicks);
     if (whole.channels() == 2) r.diagnostics["one_channel_clicks"] = static_cast<double>(singleKept);
     return r;
@@ -334,18 +359,30 @@ std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuff
         rep.notes.push_back(bypassed_ ? "engine bypassed: output identical to input" : "strength 0%: output identical to input");
         return rep;
     }
+    std::vector<unsigned char> shared;
+    repair(whole, approved.events, w, out, rep, shared);
+    return rep;
+}
+
+void DeclickEngine::repair(const AudioBuffer& whole, const std::vector<DetectedEvent>& approved, double w, AudioBuffer& out, ProcessReport& rep,
+                           std::vector<unsigned char>& shared, const std::vector<OneSidedClick>* oneSidedClicks) const {
+    out = whole;
     const double sr = whole.sampleRate();
     const double methodParam = params_.at("method");
     const bool compete = methodParam == 2.0;
     // Clicks in one channel of a stereo file (OneSidedClicks.h): the approved ones are subtracted, and the repairs below
     // work on the song without them.
     std::vector<OneSidedClick> single;
-    if (std::any_of(approved.events.begin(), approved.events.end(), [](const DetectedEvent& e) { return isRepairable(e); })) {
-        DeclickEngine tmp = *this;
-        tmp.sampleRate_ = sr;
-        single = oneSided(whole, tmp.detectorConfig(), sr);
+    if (std::any_of(approved.begin(), approved.end(), [](const DetectedEvent& e) { return isRepairable(e); })) {
+        if (oneSidedClicks) {
+            single = *oneSidedClicks;
+        } else {
+            DeclickEngine tmp = *this;
+            tmp.sampleRate_ = sr;
+            single = oneSided(whole, tmp.detectorConfig(), sr);
+        }
         std::erase_if(single, [&](const OneSidedClick& k) {
-            return std::none_of(approved.events.begin(), approved.events.end(), [&](const DetectedEvent& e) {
+            return std::none_of(approved.begin(), approved.end(), [&](const DetectedEvent& e) {
                 return isRepairable(e) && e.channel == k.channel && e.start == k.start && e.length == k.shape.size();
             });
         });
@@ -356,7 +393,6 @@ std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuff
         for (const auto& k : single) {
             subtract(without, k);
             subtract(out, k, w);
-            rep.samplesModified += k.shape.size();
             ++rep.eventsRepaired;
         }
         if (compete) rep.methodWins["one-channel fit"] += static_cast<int>(single.size()); // no contest: it knows what lies under the click
@@ -373,7 +409,7 @@ std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuff
 
     for (int c = 0; c < in.channels(); ++c) {
         std::vector<DetectedEvent> evs;
-        for (const auto& e : approved.events)
+        for (const auto& e : approved)
             if (e.channel == c && !subtracted(e)) evs.push_back(e);
         std::sort(evs.begin(), evs.end(), [](auto& a, auto& b) { return a.start < b.start; });
         auto& y = out.channel(c);
@@ -429,14 +465,19 @@ std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuff
             for (std::size_t i = 0; i < e.length; ++i) {
                 const std::size_t n = e.start + i;
                 const double corrected = x[n] + w * (g.estimate[i] - x[n]);
-                if (corrected != y[n]) ++rep.samplesModified;
                 y[n] = corrected;
             }
             rep.samplesEstimated += e.length;
             ++rep.eventsRepaired;
         }
     }
-    return rep;
+    shared = undoShared(whole, out, approved, w, order);
+    const auto left = static_cast<std::uint64_t>(std::count(shared.begin(), shared.end(), static_cast<unsigned char>(1)));
+    rep.eventsRepaired -= left;
+    rep.eventsSkipped += left;
+    if (left > 0) rep.notes.push_back(std::to_string(left) + " spot(s) left alone: both channels carry the same there, so it is the music");
+    for (int c = 0; c < whole.channels(); ++c)
+        for (std::size_t i = 0; i < whole.frames(); ++i) rep.samplesModified += out.channel(c)[i] != whole.channel(c)[i] ? 1u : 0u;
 }
 
 std::string DeclickEngine::serialize() const {

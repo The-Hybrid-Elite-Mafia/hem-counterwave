@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(HEMCounterWave VERSION 1.3.2 LANGUAGES CXX)
+project(HEMCounterWave VERSION 1.3.3 LANGUAGES CXX)
 
 # HEM CounterWave — Omega Continuum
 # Phase F/G/H foundation build. No third-party dependencies are required for
@@ -56,6 +56,7 @@ add_library(cw_core STATIC
   core/project/Sha256.cpp
   core/engine/Engine.cpp
   core/numerics/Linalg.cpp
+  core/numerics/Parallel.cpp
   core/numerics/AutoRegressive.cpp
   core/numerics/Fft.cpp
   core/numerics/Stft.cpp
@@ -64,6 +65,7 @@ add_library(cw_core STATIC
   core/validation/Metrics.cpp
   core/validation/Validation.cpp
   core/validation/ValidationSuite.cpp
+  core/validation/Audible.cpp
   core/validation/RealSong.cpp
   core/diagnostics/Diagnostics.cpp
   core/lab/DegradationLab.cpp
@@ -79,6 +81,7 @@ add_library(cw_core STATIC
   engines/declick/GapCandidates.cpp
   engines/declick/GapArbiter.cpp
   engines/declick/OneSidedClicks.cpp
+  engines/declick/SideCheck.cpp
   engines/declick/OutlierDetectors.cpp
   core/competition/Competition.cpp
   core/benchmark/Benchmark.cpp
@@ -246,12 +249,20 @@ if(CW_BUILD_STUDIO)
   # Dear ImGui with the GLFW + OpenGL3 backends.
   find_package(OpenGL REQUIRED)
   set(IMGUI_DIR ${cw_imgui_SOURCE_DIR})
+  # The layout test (--check-layout) listens to every text and control Dear ImGui draws: one hook line goes into our build copy of
+  # imgui_draw.cpp, and Dear ImGui's own test hooks report the controls. Both do nothing in normal use.
+  set(CW_IMGUI_DRAW ${CMAKE_CURRENT_BINARY_DIR}/generated/imgui_draw_cw.cpp)
+  file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/generated)
+  add_custom_command(OUTPUT ${CW_IMGUI_DRAW}
+    COMMAND ${CMAKE_COMMAND} -DIN=${IMGUI_DIR}/imgui_draw.cpp -DOUT=${CW_IMGUI_DRAW} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ImGuiTextHook.cmake
+    DEPENDS ${IMGUI_DIR}/imgui_draw.cpp ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ImGuiTextHook.cmake
+    VERBATIM)
   add_library(cw_imgui STATIC
-    ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp
+    ${IMGUI_DIR}/imgui.cpp ${CW_IMGUI_DRAW} ${IMGUI_DIR}/imgui_tables.cpp
     ${IMGUI_DIR}/imgui_widgets.cpp ${IMGUI_DIR}/imgui_demo.cpp
     ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
   target_include_directories(cw_imgui SYSTEM PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
-  target_compile_definitions(cw_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+  target_compile_definitions(cw_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_ENABLE_TEST_ENGINE)
   target_link_libraries(cw_imgui PUBLIC glfw OpenGL::GL)
   if(MSVC)
     target_compile_options(cw_imgui PRIVATE /w)
@@ -277,6 +288,11 @@ if(CW_BUILD_STUDIO)
   add_executable(HEM_CounterWave_Studio WIN32
     apps/studio/StudioApp.cpp
     apps/studio/RestorationView.cpp
+    apps/studio/SimpleView.cpp
+    apps/studio/SpotLine.cpp
+    apps/studio/LayoutPages.cpp
+    apps/studio/LayoutCheck.cpp
+    apps/studio/Fit.cpp
     apps/studio/HemTheme.cpp
     apps/studio/Platform.cpp
     ${CW_FONT_CPP}
@@ -307,6 +323,9 @@ add_executable(counterwave_tests
   tests/integration/test_sibilance_line.cpp
   tests/integration/test_haze_floor.cpp
   tests/integration/test_one_sided_clicks.cpp
+  tests/integration/test_side_check.cpp
+  tests/integration/test_real_song_report.cpp
+  tests/unit/test_parallel.cpp
   tests/integration/test_spectral_surgeon.cpp
   tests/integration/test_alias_guard.cpp
   tests/integration/test_level_dropouts.cpp

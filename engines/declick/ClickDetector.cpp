@@ -1,6 +1,7 @@
 #include "engines/declick/ClickDetector.h"
 
 #include "core/numerics/AutoRegressive.h"
+#include "core/numerics/Parallel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -52,21 +53,26 @@ std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, co
     const std::size_t guard = std::max<std::size_t>(cfg.maxClickSamples / 2, 8) + p / 2;
     const std::size_t width = std::max<std::size_t>(2 * p, 64);
 
-    std::vector<double> ef, eb, sfLoc, sbLoc;
-    std::vector<unsigned char> suspect;
-    for (std::size_t b0 = 0; b0 < N; b0 += cfg.blockSamples) {
+    // Each block is judged on its own (it reads the song and writes its own part of the score), so they run side by side; their noise levels are
+    // added up in order afterwards.
+    const std::size_t blocks = N ? (N - 1) / cfg.blockSamples + 1 : 0;
+    std::vector<double> sigma(blocks, -1.0); // -1: this block has none
+    par::forEach(blocks, [&](std::size_t blockIndex) {
+        std::vector<double> ef, eb, sfLoc, sbLoc;
+        std::vector<unsigned char> suspect;
+        const std::size_t b0 = blockIndex * cfg.blockSamples;
         const std::size_t b1 = std::min(N, b0 + cfg.blockSamples);
         const std::size_t margin = p + guard + width;
         const std::size_t w0 = b0 >= margin ? b0 - margin : 0;
         const std::size_t w1 = std::min(N, b1 + margin);
         const std::size_t len = w1 - w0;
-        if (len < 4 * p + 1) continue;
+        if (len < 4 * p + 1) return;
         std::span<const double> win(x.data() + w0, len);
 
         // Silent / digitally constant blocks cannot contain detectable clicks against a model.
         double energy = 0.0;
         for (double v : win) energy += v * v;
-        if (!(energy > 1e-20 * static_cast<double>(len))) continue;
+        if (!(energy > 1e-20 * static_cast<double>(len))) return;
 
         // Up to four passes: each AR fit excludes the strongest outliers found so far, so loud clicks
         // cannot bias the model they are detected against (iterative scheme, Godsill & Rayner ch. 5).
@@ -99,7 +105,7 @@ std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, co
             if (!(sf > 0.0) || !(sb > 0.0)) break;
             localScale(ef, p, len, guard, width, 0.25 * sf, sfLoc);
             localScale(eb, 0, len - p, guard, width, 0.25 * sb, sbLoc);
-            if (pass == kPasses - 1) { sigmaSum += 0.5 * (sf + sb); ++sigmaCount; }
+            if (pass == kPasses - 1) sigma[blockIndex] = 0.5 * (sf + sb);
 
             double zmax = 0.0;
             for (std::size_t i = 0; i < len; ++i) {
@@ -123,7 +129,9 @@ std::vector<DetectedEvent> detectClicks(const std::vector<double>& x, int ch, co
                 for (std::size_t n = b0; n < b1; ++n) score[n] = zbuf[n - w0];
             }
         }
-    }
+    });
+    for (double v : sigma)
+        if (v >= 0.0) { sigmaSum += v; ++sigmaCount; }
     if (meanSigmaOut) *meanSigmaOut = sigmaCount ? sigmaSum / static_cast<double>(sigmaCount) : 0.0;
     if (scoreOut) *scoreOut = score;
 

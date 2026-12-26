@@ -4,6 +4,7 @@
 #include "core/engine/Engine.h"
 #include "engines/declick/ArInterpolators.h"
 #include "engines/declick/ClickDetector.h"
+#include "engines/declick/OneSidedClicks.h"
 #include "engines/declick/ZeroCrossTicks.h"
 
 namespace cw::declick {
@@ -31,6 +32,9 @@ public:
     DetectorConfig detectorConfig() const;
 
 private:
+    // The repair itself, at strength 0..1. shared: one flag per approved event, 1 = both channels carry the same there, left alone (SideCheck.h).
+    void repair(const AudioBuffer& in, const std::vector<DetectedEvent>& approved, double strength, AudioBuffer& out, ProcessReport& rep,
+                std::vector<unsigned char>& shared, const std::vector<OneSidedClick>* oneSidedClicks = nullptr) const; // those of 'in', if known already
     ParameterSet params_;
     bool bypassed_ = true; // zero-state rule
     double sampleRate_ = 44100.0;

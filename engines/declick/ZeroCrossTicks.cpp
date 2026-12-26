@@ -1,11 +1,13 @@
 #include "engines/declick/ZeroCrossTicks.h"
 
 #include "core/numerics/Fft.h"
+#include "core/numerics/Parallel.h"
 
 #include <algorithm>
 #include <cmath>
 #include <complex>
 #include <numbers>
+#include <optional>
 #include <set>
 
 namespace cw::declick {
@@ -124,28 +126,29 @@ ZeroCrossTickResult detectZeroCrossTicks(const std::vector<double>& x, int ch, d
     const std::size_t H = std::max<std::size_t>(1, static_cast<std::size_t>(cfg.hopSeconds * fs));
     if (W < 64 || N < W || !(fs > 2.0 * cfg.highPassHz)) return res;
 
-    const auto hp = zeroPhase(x, true, cfg.highPassHz, fs);
-    const auto lp = zeroPhase(x, false, cfg.lowPassHz, fs);
+    std::vector<double> hp, lp;
+    par::together({[&] { hp = zeroPhase(x, true, cfg.highPassHz, fs); }, [&] { lp = zeroPhase(x, false, cfg.lowPassHz, fs); }});
 
     struct Flag { std::size_t a, b; double f0, r1, r2, rate; std::vector<std::size_t> ticks; double floor; };
-    std::vector<Flag> flags;
-    std::vector<double> mags;
-    for (std::size_t a = 0; a + W <= N; a += H) {
+    const std::size_t windows = (N - W) / H + 1;
+    std::vector<std::optional<Flag>> at(windows); // each window is judged on its own
+    par::forEach(windows, [&](std::size_t windowIndex) {
+        const std::size_t a = windowIndex * H;
         const std::size_t b = a + W;
         const double lpRms = rms(lp, a, b), allRms = rms(x, a, b);
-        if (!(allRms > 0.0) || lpRms < 1e-3 || lpRms / allRms < cfg.minBassShare) continue;
+        if (!(allRms > 0.0) || lpRms < 1e-3 || lpRms / allRms < cfg.minBassShare) return;
         const double f0 = lowToneF0(lp, a, b, fs, cfg);
-        if (f0 <= 0.0) continue;
-        mags.assign(W, 0.0);
+        if (f0 <= 0.0) return;
+        std::vector<double> mags(W, 0.0);
         for (std::size_t i = a; i < b; ++i) mags[i - a] = std::fabs(hp[i]);
         auto mid = mags.begin() + static_cast<std::ptrdiff_t>(W / 2);
         std::nth_element(mags.begin(), mid, mags.end());
         const double floor = 1.4826 * *mid + 1e-12;
         const std::size_t period = static_cast<std::size_t>(fs / f0);
         auto ticks = pickTicks(hp, a, b, cfg.tickThreshold * floor, std::max<std::size_t>(1, period / 4));
-        if (ticks.size() < cfg.minTicks) continue;
+        if (ticks.size() < cfg.minTicks) return;
         const double rate = static_cast<double>(ticks.size()) / cfg.windowSeconds;
-        if (std::fabs(rate / (2.0 * f0) - 1.0) > cfg.rateTolerance) continue;
+        if (std::fabs(rate / (2.0 * f0) - 1.0) > cfg.rateTolerance) return;
         const auto ph = analyticPhase(lp, a, b, static_cast<std::size_t>(0.1 * fs));
         std::complex<double> s1{0, 0}, s2{0, 0};
         for (std::size_t t : ticks) {
@@ -155,9 +158,12 @@ ZeroCrossTickResult detectZeroCrossTicks(const std::vector<double>& x, int ch, d
         }
         const double n = static_cast<double>(ticks.size());
         const double r1 = std::abs(s1) / n, r2 = std::abs(s2) / n;
-        if (r2 < cfg.minR2 || r1 > cfg.maxR1) continue;
-        flags.push_back({a, b, f0, r1, r2, rate, std::move(ticks), floor});
-    }
+        if (r2 < cfg.minR2 || r1 > cfg.maxR1) return;
+        at[windowIndex] = Flag{a, b, f0, r1, r2, rate, std::move(ticks), floor};
+    });
+    std::vector<Flag> flags;
+    for (auto& f : at)
+        if (f) flags.push_back(std::move(*f));
 
     // Merge overlapping flagged windows into regions; collect their ticks.
     const std::size_t pre = std::max<std::size_t>(1, static_cast<std::size_t>(cfg.tickPreMs * 1e-3 * fs));

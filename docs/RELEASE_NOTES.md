@@ -1,5 +1,33 @@
 # HEM CounterWave release notes
 
+## 1.3.3 (test version, not released; branch `repairs-clean-start`)
+
+The engines and their limits are those of 1.3.2 (below), with the changes listed here. Nothing here has been judged by ear.
+
+**A simple start screen.** OPEN SONG, FIX MY SONG (the same as AUTO RESTORE), BEFORE / AFTER, OPEN FOLDER. Everything else is behind ADVANCED,
+with a button to come back. BEFORE and AFTER go on from the same spot at the same loudness. It names the file it saved, says when a song
+was already clean, and shows how long it still takes once that is known.
+
+**What the app's own check finds is on the screen**, in plain words, with the times to listen at. Click a time, or its orange mark on the song.
+
+**The screen fits.** The size comes from the Windows zoom and from the window, and follows when the window is resized. Names that are too long end in
+"..." and show in full when you point at them. A test on Windows looks at every page at 100, 125, 150, 175 and 200% zoom on 1920x1080 and 2560x1600
+and fails when a word or a button is cut off or lies on another, or when a panel flickers. It found one: with stems open, the left side of
+QUICK CLEAN could flicker at some window sizes. Fixed.
+
+**The REPORTS page no longer slows the window down.** Up to 1.3.2 the RESULT page measured the whole song again for every picture on the screen.
+Now it is worked out once, together with the repair. The text is the same.
+
+**Fewer clicks made by the repair itself.** 01 IMPULSE ZERO, 02 POP SURGE and 03 CRACKLE MATRIX sometimes smoothed a sharp sound in one channel only,
+while the other channel carried the same sound. The difference between the two was a new click. Such a place is left alone now. A click, crackle or pop
+that really is in one channel only is still repaired.
+
+**The two reports agree.** The restoration report left out what a repair does on purpose (an S sound turned down), the validation report counted it: "kept" beside
+"limit exceeded". Both now use the same rule, both also say what it comes to with everything counted, and both name the longest change and where it
+is. The limit itself did not change (120 ms).
+
+**All CPU cores are used,** with the same result to the last bit.
+
 ## 1.3.2 (test version, not released; branch `repairs-clean-start`)
 
 Numbers, methods and limits of everything below: `docs/REPAIR_RESEARCH.md`. Almost all of it was measured on made-up test songs.
@@ -153,5 +181,5 @@ Measured in the full benchmark (`reports/phase_V_full_song_benchmark.md`): Gentl
 full-length lab songs worse (-3 to -4.7 dB) and changed clean material at -21 to -24 dB, so it stays an explicit,
 reviewed choice.
 
-Known limits: see `USER_MANUAL.md` section 6 and `STATUS.md`. No independent listening panel has evaluated the
+Known limits: see `USER_MANUAL.md`, "What it does not do (yet)", and `STATUS.md`. No independent listening panel has evaluated the
 results yet; the program is not code-signed.

@@ -1,6 +1,7 @@
-# Phase status (as of 2026-12-25, version 1.3.2, not released)
+# Phase status (as of 2026-12-26, version 1.3.3, not released)
 
-**Where things stand.** Version 1.3.2, branch `repairs-clean-start` (not released): 13 SPECTRAL SURGEON, 18 ALIAS GUARD and 20 DYNAMIC INTEGRITY are built. The
+**Where things stand.** Version 1.3.3, branch `repairs-clean-start` (not released): a simple start screen, a screen that fits every window and Windows zoom, no new
+clicks from one-sided repairs, both reports on one budget rule, and all CPU cores in use (see `docs/RELEASE_NOTES.md`). The engines are those of 1.3.2: 13 SPECTRAL SURGEON, 18 ALIAS GUARD and 20 DYNAMIC INTEGRITY are built. The
 Studio rack has **19 engine modules in use on 16 HEM Continuum slots**, 2 modules OFF IN THIS VERSION and not fixed (04 FIZZ ERASER, parked; 14 SPACE
 RECLAIM, dropped), 16 GAP RECOVERY in use inside 01, and 3 NOT BUILT modules (12, 22, 24). Sibilance Zero works on vocal stems and full mixes, and leaves short drum hits in a full mix alone. What else
 changed on that branch is in `docs/REPAIR_RESEARCH.md`. In version 1.3.1 as released

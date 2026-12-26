@@ -1,5 +1,6 @@
 #include "engines/hum/HumNull.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/StreamingStft.h"
 
 #include <algorithm>
@@ -833,8 +834,11 @@ HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig&
     // pass 1: frame energies, and the per-bin dB of every inside frame (float, for the median spectrum)
     std::vector<double> energy(F, 0.0);
     std::vector<std::vector<float>> spec(F);
-    stft::forEachFrame(x, n, hop, [&](std::size_t f, const std::vector<std::complex<double>>& X) {
+    const stft::FrameSource source(x, n, hop);
+    par::forEach(source.frames(), [&](std::size_t f) { // every frame on its own
         if (!inside[f]) return;
+        std::vector<std::complex<double>> X;
+        source.load(f, X);
         double e = 0.0;
         spec[f].resize(bins);
         for (std::size_t k = 0; k < bins; ++k) {
@@ -859,20 +863,22 @@ HumAnalysis analyzeHum(const std::vector<double>& x, double sr, const HumConfig&
     std::vector<double> near(bins, 0.0), nearQuiet(bins, 0.0);
     std::size_t nQuiet = 0;
     std::vector<double> db(bins), scratch;
-    std::vector<unsigned char> mark(bins, 0);
-    for (auto f : live) {
-        const bool quiet = energy[f] <= quietCut;
-        nQuiet += quiet ? 1 : 0;
-        for (std::size_t k = 0; k < bins; ++k) db[k] = spec[f][k];
-        std::fill(mark.begin(), mark.end(), 0);
+    struct Marks { std::vector<double> db, scratch; std::vector<unsigned char> mark; };
+    par::inOrder<Marks>(live.size(), [&](std::size_t at, Marks& o) {
+        const auto& d = spec[live[at]];
+        o.db.assign(d.begin(), d.end());
+        o.mark.assign(bins, 0);
         for (std::size_t k = kMin; k <= kMax; ++k) {
-            if (db[k] < db[k - 1] || db[k] < db[k + 1]) continue;
-            if (db[k] - neighbourMedian(db, k, H, ex, scratch) < cfg.peakDb) continue;
-            mark[k - 1] = mark[k] = mark[k + 1] = 1;
+            if (o.db[k] < o.db[k - 1] || o.db[k] < o.db[k + 1]) continue;
+            if (o.db[k] - neighbourMedian(o.db, k, H, ex, o.scratch) < cfg.peakDb) continue;
+            o.mark[k - 1] = o.mark[k] = o.mark[k + 1] = 1;
         }
+    }, [&](std::size_t at, const Marks& o) {
+        const bool quiet = energy[live[at]] <= quietCut;
+        nQuiet += quiet ? 1 : 0;
         for (std::size_t k = kMin - 1; k <= kMax + 1; ++k)
-            if (mark[k]) { near[k] += 1.0; nearQuiet[k] += quiet ? 1.0 : 0.0; }
-    }
+            if (o.mark[k]) { near[k] += 1.0; nearQuiet[k] += quiet ? 1.0 : 0.0; }
+    });
     const double nl = static_cast<double>(live.size()), nq = static_cast<double>(std::max<std::size_t>(nQuiet, 1));
 
     // per-candidate statistics: frequency wander and level spread over the frames where it is a peak / all frames
@@ -1390,8 +1396,10 @@ DetectionResult HumEngine::detect(const AudioBuffer& inRaw) const {
     const auto cfg = config();
     const std::size_t loopP = exactLoopPeriod(in);
     r.diagnostics["exact_loop_period_s"] = static_cast<double>(loopP) / in.sampleRate();
+    std::vector<HumAnalysis> found(static_cast<std::size_t>(in.channels()));
+    par::forEach(found.size(), [&](std::size_t c) { found[c] = analyzeHum(in.channel(static_cast<int>(c)), in.sampleRate(), cfg); });
     for (int c = 0; c < in.channels(); ++c) {
-        const auto a = analyzeHum(in.channel(c), in.sampleRate(), cfg);
+        const auto& a = found[static_cast<std::size_t>(c)];
         const std::string ch = std::to_string(c);
         r.diagnostics["steady_tones_ch" + ch] = static_cast<double>(a.tones.size());
         r.diagnostics["hum_family_f0_hz_ch" + ch] = a.familyF0;

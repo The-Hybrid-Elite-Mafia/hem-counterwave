@@ -1,5 +1,6 @@
 #include "engines/comb/CombGuard.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/Fft.h"
 #include "core/numerics/StreamingStft.h"
 
@@ -68,10 +69,12 @@ CombEstimate estimateComb(const std::vector<double>& x, double sr, const CombCon
     if (x.size() < n * 2 || qHi <= qLo + kMedianWidth || sHi <= sLo + 2) return est;
     const std::size_t width = qHi - qLo + 1;
 
-    std::vector<float> ceps; // frames x width
-    std::vector<double> energy;
-    std::vector<std::complex<double>> buf(n);
-    stft::forEachFrame(x, n, cfg.hop, [&](std::size_t, const std::vector<std::complex<double>>& X) {
+    const stft::FrameSource source(x, n, cfg.hop);
+    std::vector<float> ceps(source.frames() * width); // frames x width
+    std::vector<double> energy(source.frames());
+    par::forEach(source.frames(), [&](std::size_t f) { // every frame on its own
+        std::vector<std::complex<double>> X, buf(n);
+        source.load(f, X);
         double e = 0.0, pmax = 0.0;
         for (std::size_t k = 0; k <= half; ++k) {
             const double p = std::norm(X[k]);
@@ -82,8 +85,8 @@ CombEstimate estimateComb(const std::vector<double>& x, double sr, const CombCon
         for (std::size_t k = 0; k <= half; ++k) buf[k] = 0.5 * std::log(std::norm(X[k]) + floor);
         for (std::size_t k = half + 1; k < n; ++k) buf[k] = buf[n - k];
         fft::inverse(buf);
-        energy.push_back(e);
-        for (std::size_t q = qLo; q <= qHi; ++q) ceps.push_back(static_cast<float>(buf[q].real()));
+        energy[f] = e;
+        for (std::size_t q = qLo; q <= qHi; ++q) ceps[f * width + q - qLo] = static_cast<float>(buf[q].real());
     });
     const std::size_t frames = energy.size();
     if (frames < 8) return est;
@@ -103,11 +106,11 @@ CombEstimate estimateComb(const std::vector<double>& x, double sr, const CombCon
     // with the median (z 16.6-17.7). No decision limit was changed.
     std::vector<double> mean(width, 0.0);
     {
-        std::vector<double> col(active.size());
-        for (std::size_t i = 0; i < width; ++i) {
+        par::forEach(width, [&](std::size_t i) {
+            std::vector<double> col(active.size());
             for (std::size_t a = 0; a < active.size(); ++a) col[a] = ceps[active[a] * width + i];
             mean[i] = median(col);
-        }
+        });
     }
     const auto base = runningMedian(mean, kMedianWidth);
     std::vector<double> excess(width);
@@ -146,9 +149,11 @@ CombEstimate estimateComb(const std::vector<double>& x, double sr, const CombCon
 
     // persistence: per loud frame, its own excess at the delay (+-1 sample, same sign) vs 3 x its MAD
     std::size_t hits = 0;
-    std::vector<double> fr(width);
     const double sgn = peak >= 0.0 ? 1.0 : -1.0;
-    for (std::size_t f : active) {
+    std::vector<unsigned char> hit(active.size(), 0);
+    par::forEach(active.size(), [&](std::size_t a) {
+        const std::size_t f = active[a];
+        std::vector<double> fr(width);
         for (std::size_t i = 0; i < width; ++i) fr[i] = ceps[f * width + i];
         const auto b = runningMedian(fr, kMedianWidth);
         std::vector<double> ex(i1 - i0 + 1);
@@ -158,8 +163,9 @@ CombEstimate estimateComb(const std::vector<double>& x, double sr, const CombCon
         const double fmad = 1.4826 * median(absEx);
         double v = -1e300;
         for (std::size_t j = best > i0 ? best - 1 : best; j <= std::min(best + 1, i1); ++j) v = std::max(v, sgn * (fr[j] - b[j]));
-        hits += v > 3.0 * fmad ? 1 : 0;
-    }
+        hit[a] = v > 3.0 * fmad ? 1 : 0;
+    });
+    for (auto h : hit) hits += h;
     est.persistence = static_cast<double>(hits) / static_cast<double>(active.size());
     est.rahmonicOk = std::fabs(est.rahmonicRatio + 0.5 * est.gain) <= cfg.maxRahmonicError;
     est.found = std::fabs(est.gain) >= cfg.minGain && est.z >= cfg.minZ && est.persistence >= cfg.minPersistence &&
@@ -245,8 +251,10 @@ DetectionResult CombEngine::detect(const AudioBuffer& inRaw) const {
     auto c2 = cfg;
     c2.minGain = params_.at("min_gain");
     const bool force = params_.at("force") >= 0.5;
+    std::vector<CombEstimate> found(static_cast<std::size_t>(in.channels()));
+    par::forEach(found.size(), [&](std::size_t c) { found[c] = estimateComb(in.channel(static_cast<int>(c)), in.sampleRate(), c2); });
     for (int c = 0; c < in.channels(); ++c) {
-        const auto e = estimateComb(in.channel(c), in.sampleRate(), c2);
+        const auto& e = found[static_cast<std::size_t>(c)];
         const std::string ch = std::to_string(c);
         r.diagnostics["comb_delay_ms_ch" + ch] = e.delayMs;
         r.diagnostics["comb_gain_ch" + ch] = e.gain;

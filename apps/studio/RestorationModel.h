@@ -23,6 +23,7 @@
 #include "apps/studio/StudioSession.h"
 #include "core/continuum/Continuum.h"
 #include "core/diagnostics/Diagnostics.h"
+#include "core/validation/Audible.h"
 #include "core/validation/RealSong.h"
 
 #include <array>
@@ -86,9 +87,32 @@ struct RestoreVersion {
     std::array<double, 27> strengthPct{};
     std::vector<surgeon::Box> boxes; // SPECTRAL SURGEON: the boxes it was made with
     double seconds = 0.0;
+    validation::AudibleChange audible; // would you hear the difference to the original?
+    std::shared_ptr<const std::string> report; // resultText(), worked out once: it measures the whole song
     std::string label; // "Restore 2: declick, decrackle at 100%"
+    std::string savedAs; // the file name it was exported to; empty while it has not been saved
 };
 inline constexpr int kMaxRestoreVersions = 3; // each version holds a full restored song and its residuals in RAM
+
+// How far the running job is: the share of the work that is really finished (core/numerics/Parallel.h counts it), and the time left worked
+// out from how long that took. secondsLeft < 0: too early to say.
+struct Progress {
+    bool running = false;
+    double share = 0.0;
+    double secondsLeft = -1.0;
+};
+std::string timeLeftText(double secondsLeft); // "about 2 minutes left", "about 40 seconds left", "almost done", "working out the time"
+
+// What came out, in plain words (the simple screen and the status bar show it).
+struct Summary {
+    bool ready = false;            // a scan or a restore is done and its outcome is known
+    bool nothingToHear = false;    // the song is as it was, or changed so little that you probably will not hear it
+    std::string headline, detail;
+    std::string file;              // the name of the new file, or that none was saved
+    bool saved = false;            // a new song file was written
+    std::string warning, reason;   // what the check found: with the times (warningText), and without (warningReason)
+    std::vector<validation::Spot> spots; // where to listen
+};
 
 struct LoudnessView {
     bool valid = false;
@@ -142,6 +166,11 @@ public:
     double outputGainDb() const noexcept { return outGainDb_; }
     void setInputGainDb(double db);
     void setOutputGainDb(double db);
+    // The simple screen: BEFORE and AFTER play at the same loudness (the louder one is turned down, never the quieter one up), so the ear
+    // judges the sound and not the level. Listening only: no file is changed, and the two gains above come back when it is switched off.
+    void setMatchedListening(bool on);
+    bool matchedListening() const noexcept { return matched_; }
+    double matchedDb(bool restored) const; // what the BEFORE / AFTER source is turned down by, 0 or less
 
     // ----- work
     std::expected<void, std::string> startAnalyze();
@@ -152,6 +181,8 @@ public:
     std::string statusText() const;                   // plain English, one line
     double jobSeconds() const;                        // running time of the current job, or of the last one
     const std::string& error() const noexcept { return error_; }
+    const Progress& progress() const noexcept { return progress_; } // of the running job; during AUTO RESTORE of all its steps together
+    Summary summary() const;
 
     const continuum::Plan* plan() const noexcept { return plan_.get(); }
     std::vector<PlanLine> planLines() const;
@@ -211,11 +242,12 @@ public:
     void stopAuto();                     // stops after the step that is running (a running job is never torn)
     AutoStep autoStep() const noexcept { return auto_; }
     bool autoRunning() const noexcept { return auto_ == AutoStep::Analyzing || auto_ == AutoStep::Restoring || auto_ == AutoStep::Validating; }
+    bool autoStopping() const noexcept { return autoRunning() && autoStopRequested_; } // stop was asked for; the running step finishes first
     std::string autoText() const;        // plain English, one line
     const std::vector<std::string>& autoFiles() const noexcept { return autoFiles_; }
 
     // ----- export (when nothing was repaired: only the reports, no _RESTORED and no _DIFFERENCE file): <song>_RESTORED.wav, _DIFFERENCE.wav (32-bit float), reports (.txt/.json), plan, validation
-    std::expected<std::vector<std::string>, std::string> exportAll(const std::string& folderUtf8 = {}) const;
+    std::expected<std::vector<std::string>, std::string> exportAll(const std::string& folderUtf8 = {});
 
     // The settings the next restore will use (exposed for tests and the report).
     continuum::Settings settings() const;
@@ -226,9 +258,16 @@ private:
     void retire(std::unique_ptr<Track> t);
     void publishRestored();
     void measureLoudness(bool restored);
+    void applyGains();
     void activateVersion(int index); // -1 = back to the original
     void advanceAuto();
     void replanBoxes(); // the plan's Spectral Surgeon step follows the boxes
+    void followProgress();
+    std::string repairedList() const; // "4 crackles, 2 clicks and harsh S sounds"
+    Progress progress_;
+    double finishAt_ = -1.0;    // when the job should be done, smoothed, in seconds since autoStarted_ (or since the job started)
+    double doneShare_ = 0.0;    // AUTO RESTORE: how much of the whole the finished steps were
+    std::chrono::steady_clock::time_point progressFrom_{}, progressAt_{};
     AutoStep auto_ = AutoStep::Off;
     std::string autoMsg_;
     std::vector<std::string> autoFiles_;
@@ -243,6 +282,7 @@ private:
     std::array<bool, kDnaGroups> dna_{};
     bool deep_ = false, generative_ = false;
     double inGainDb_ = 0.0, outGainDb_ = 0.0;
+    bool matched_ = false;
     std::vector<surgeon::Box> boxes_;
 
     WorkState state_ = WorkState::Idle;

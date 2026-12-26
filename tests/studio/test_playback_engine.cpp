@@ -297,3 +297,50 @@ TEST(playback_input_meters_read_the_original_with_input_gain) {
     (void)pull(e, 4800, 2, 480);
     CHECK(e.inputMeters().peak[0] == 0.0f);
 }
+
+TEST(playback_before_after_flip_keeps_the_place_and_the_loudness_without_a_click) {
+    // The start screen: BEFORE and AFTER play at the same loudness, each through its own level. The new song here is 3 dB louder and gets
+    // 3 dB less. Flipping while it plays must go on from the same place, sound the same and not click.
+    PlaybackEngine e;
+    auto before = sineTrack(4.0, 220.0, 0.25);
+    auto after = scaled(before, static_cast<float>(std::pow(10.0, 3.0 / 20.0)));
+    e.publish(Slot::Original, &before);
+    e.publish(Slot::Restored, &after);
+    e.setInputGainDb(0.0);
+    e.setOutputGainDb(-3.0);
+    e.selectSource(Source::Before);
+    e.play();
+    std::vector<float> all = pull(e, 24000);
+    for (int flip = 0; flip < 6; ++flip) {
+        const double at = e.positionSeconds();
+        e.selectSource(flip % 2 ? Source::Before : Source::Restored);
+        CHECK(e.positionSeconds() == at); // flipping moves nothing
+        const auto part = pull(e, 12000);
+        CHECK(std::fabs(e.positionSeconds() - at - 12000.0 / kFs) < 1e-9);
+        all.insert(all.end(), part.begin(), part.end());
+    }
+    double worst = 0.0;
+    for (std::size_t i = kFade + 256; i < all.size() / 2; ++i)
+        for (int c = 0; c < 2; ++c) worst = std::max(worst, std::fabs(static_cast<double>(all[i * 2 + static_cast<std::size_t>(c)]) - static_cast<double>(before.sample(i, c))));
+    INFO("six flips: largest difference to one unbroken song %.6f (the song's peak is 0.25)", worst);
+    CHECK(worst < 1e-3);
+}
+
+TEST(playback_level_changes_glide_while_playing) {
+    // Switching the matched loudness on or off, or turning a level, while a song plays: no jump in the wave.
+    PlaybackEngine e;
+    Track dc;
+    dc.channels = 2;
+    dc.sampleRate = kFs;
+    dc.frames = 48000;
+    dc.interleaved.assign(dc.frames * 2, 0.5f);
+    e.publish(Slot::Original, &dc);
+    e.play();
+    (void)pull(e, 9600);
+    e.setInputGainDb(-6.0);
+    const auto x = pull(e, 9600);
+    const double jump = maxStep(x, 2, 0);
+    INFO("6 dB down while playing: largest step %.6f (a hard change would be 0.249)", jump);
+    CHECK(jump < 0.002);
+    CHECK(std::fabs(static_cast<double>(x[2 * 9000]) - 0.5 * std::pow(10.0, -6.0 / 20.0)) < 1e-5);
+}

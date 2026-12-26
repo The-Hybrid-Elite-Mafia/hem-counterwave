@@ -7,8 +7,8 @@
 // Real-time rules kept by render():
 //   * no heap allocation, no locks, no system calls, no exceptions;
 //   * unity gain: the BEFORE source at 0 dB monitor volume reproduces the source samples exactly (float);
-//   * every discontinuity (source switch, seek, loop wrap, play/pause, end of song) is smoothed by a short
-//     linear crossfade or gain ramp, so switching what you hear never clicks.
+//   * every discontinuity (source switch, seek, loop wrap, play/pause, end of song, a new BEFORE / output level) is
+//     smoothed by a short linear crossfade or gain ramp, so switching what you hear never clicks.
 //
 // Track ownership contract: a Track published with publish() must stay alive and unchanged until it is
 // unpublished AND the audio callback is known not to run (device stopped), or until the engine is destroyed.
@@ -138,6 +138,7 @@ private:
     int fadingFrom_ = -1;       // source being crossfaded out, -1 = none
     int xfadePos_ = 0;          // progress of the source crossfade
     float gain_ = 0.f;          // play/pause/seek ramp gain
+    float inGainNow_ = 1.0f, outGainNow_ = 1.0f; // the BEFORE and output levels in force; they glide to a new setting while playing
     std::int64_t pendingSeek_ = -1;
     std::size_t pos_ = 0;
     std::atomic<std::size_t> posOut_{0};

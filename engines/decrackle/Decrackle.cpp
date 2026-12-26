@@ -2,10 +2,13 @@
 
 #include "core/numerics/AutoRegressive.h"
 #include "core/numerics/Linalg.h"
+#include "core/numerics/Parallel.h"
 #include "engines/declick/ArInterpolators.h"
+#include "engines/declick/SideCheck.h"
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <span>
 
 namespace cw::decrackle {
@@ -146,9 +149,10 @@ bool repairWindow(std::vector<double>& work, const std::vector<unsigned char>& m
     return true;
 }
 
-// Marks crackle in the core [b0,b1) of one window. Returns false if the block was abstained.
+// Marks crackle in the core [b0,b1) of one window. mask[0] belongs to sample 'first' (0, or the window's own start). Returns false if the
+// block was abstained.
 bool markBlock(const std::vector<double>& x, std::size_t b0, std::size_t b1, const CrackleConfig& cfg,
-               std::vector<unsigned char>& mask, std::size_t& runsOut) {
+               std::vector<unsigned char>& mask, std::size_t first, std::size_t& runsOut) {
     const std::size_t N = x.size(), p = cfg.arOrder;
     const std::size_t margin = p + cfg.localSamples / 2 + cfg.maxRun;
     const std::size_t w0 = b0 >= margin ? b0 - margin : 0;
@@ -159,7 +163,7 @@ bool markBlock(const std::vector<double>& x, std::size_t b0, std::size_t b1, con
     for (std::size_t i = w0; i < w1; ++i) energy += x[i] * x[i];
     if (!(energy > 1e-20 * static_cast<double>(len))) return true;
 
-    std::vector<unsigned char> local(mask.begin() + static_cast<std::ptrdiff_t>(w0), mask.begin() + static_cast<std::ptrdiff_t>(w1));
+    std::vector<unsigned char> local(mask.begin() + static_cast<std::ptrdiff_t>(w0 - first), mask.begin() + static_cast<std::ptrdiff_t>(w1 - first));
     std::vector<double> ef(len), eb(len), sf, sb, z(len);
     std::span<const double> win(x.data() + w0, len);
     std::size_t runs = 0, rawMarked = 0;
@@ -221,7 +225,7 @@ bool markBlock(const std::vector<double>& x, std::size_t b0, std::size_t b1, con
         while (i < len && local[i]) ++i;
         if (i - s > longest) std::fill(local.begin() + static_cast<std::ptrdiff_t>(s), local.begin() + static_cast<std::ptrdiff_t>(i), static_cast<unsigned char>(0));
     }
-    for (std::size_t k = b0; k < b1; ++k) mask[k] = local[k - w0];
+    for (std::size_t k = b0; k < b1; ++k) mask[k - first] = local[k - w0];
     runsOut += runs;
     return true;
 }
@@ -287,7 +291,7 @@ bool invertToeplitz(const std::vector<double>& ra, std::size_t w, double inv[kMa
 // difference between the samples and their two-sided LSAR interpolation, and u'R^-1 u is the whitened energy it
 // explains (chi-squared with w degrees of freedom on music alone, in units of the error variance).
 bool markBlockInterp(const std::vector<double>& x, std::size_t b0, std::size_t b1, const CrackleConfig& cfg,
-                     std::vector<unsigned char>& mask, std::size_t& runsOut) {
+                     std::vector<unsigned char>& mask, std::size_t first, std::size_t& runsOut) {
     const std::size_t N = x.size(), p = cfg.arOrder;
     const std::size_t W = std::clamp<std::size_t>(cfg.maxBurst, 1, kMaxBurstCap);
     const std::size_t margin = p + cfg.localSamples / 2 + cfg.maxRun;
@@ -299,7 +303,7 @@ bool markBlockInterp(const std::vector<double>& x, std::size_t b0, std::size_t b
     for (std::size_t i = w0; i < w1; ++i) energy += x[i] * x[i];
     if (!(energy > 1e-20 * static_cast<double>(len))) return true;
 
-    std::vector<unsigned char> local(mask.begin() + static_cast<std::ptrdiff_t>(w0), mask.begin() + static_cast<std::ptrdiff_t>(w1));
+    std::vector<unsigned char> local(mask.begin() + static_cast<std::ptrdiff_t>(w0 - first), mask.begin() + static_cast<std::ptrdiff_t>(w1 - first));
     std::span<const double> win(x.data() + w0, len);
     std::vector<double> v, ef(len), u(len), sg, pre2(len + 1);
     struct Candidate { double score; std::size_t t, w; };
@@ -380,21 +384,63 @@ bool markBlockInterp(const std::vector<double>& x, std::size_t b0, std::size_t b
         while (i < len && local[i]) ++i;
         if (i - s > longest) std::fill(local.begin() + static_cast<std::ptrdiff_t>(s), local.begin() + static_cast<std::ptrdiff_t>(i), static_cast<unsigned char>(0));
     }
-    for (std::size_t k = b0; k < b1; ++k) mask[k] = local[k - w0];
+    for (std::size_t k = b0; k < b1; ++k) mask[k - first] = local[k - w0];
     runsOut += runs;
     return true;
 }
 
 } // namespace
 
+// Every block is judged with the marks the block before it has just set (they reach into its margin), so the blocks belong in a row. To use every
+// core all the same, all blocks are first judged as if nothing were marked before them; then every block whose neighbour did mark something in its
+// margin is judged again with those marks, until each block has seen exactly what it would have seen in the row. The first block is right from the
+// start and each round makes at least one more right, so this always ends, and it ends with the same marks as one block after another.
 ChannelCrackle detectCrackle(const std::vector<double>& x, const CrackleConfig& cfg) {
     ChannelCrackle r;
-    r.mask.assign(x.size(), 0);
-    for (std::size_t b0 = 0; b0 < x.size(); b0 += cfg.blockSamples) {
-        const std::size_t b1 = std::min(x.size(), b0 + cfg.blockSamples);
-        ++r.blocks;
-        const bool kept = cfg.interpolationTest ? markBlockInterp(x, b0, b1, cfg, r.mask, r.runs) : markBlock(x, b0, b1, cfg, r.mask, r.runs);
-        if (!kept) ++r.blocksAbstained;
+    const std::size_t N = x.size();
+    r.mask.assign(N, 0);
+    const std::size_t B = N ? (N - 1) / cfg.blockSamples + 1 : 0, margin = cfg.arOrder + cfg.localSamples / 2 + cfg.maxRun;
+    if (margin >= cfg.blockSamples) { // the margin reaches over more than one block: strictly in a row
+        for (std::size_t b0 = 0; b0 < N; b0 += cfg.blockSamples) {
+            const std::size_t b1 = std::min(N, b0 + cfg.blockSamples);
+            ++r.blocks;
+            const bool kept = cfg.interpolationTest ? markBlockInterp(x, b0, b1, cfg, r.mask, 0, r.runs) : markBlock(x, b0, b1, cfg, r.mask, 0, r.runs);
+            if (!kept) ++r.blocksAbstained;
+        }
+    } else {
+        struct Block { std::vector<unsigned char> before, own; std::size_t runs = 0; bool kept = true; }; // before: the marks it was judged with
+        std::vector<Block> blocks(B);
+        std::vector<std::size_t> todo(B);
+        std::iota(todo.begin(), todo.end(), std::size_t{0});
+        for (std::size_t round = 0; !todo.empty(); ++round) {
+            const par::Share part(round == 0 ? 0.9 : 0.5);
+            par::forEach(todo.size(), [&](std::size_t t) {
+                Block& b = blocks[todo[t]];
+                const std::size_t b0 = todo[t] * cfg.blockSamples, b1 = std::min(N, b0 + cfg.blockSamples), w0 = b0 >= margin ? b0 - margin : 0, w1 = std::min(N, b1 + margin);
+                b.before.resize(b0 - w0, 0);
+                // the window only, with the block at the same distance from its ends as in the song
+                std::vector<unsigned char> mask(w1 - w0, 0);
+                std::copy(b.before.begin(), b.before.end(), mask.begin());
+                b.runs = 0;
+                b.kept = cfg.interpolationTest ? markBlockInterp(x, b0, b1, cfg, mask, w0, b.runs) : markBlock(x, b0, b1, cfg, mask, w0, b.runs);
+                b.own.assign(mask.begin() + static_cast<std::ptrdiff_t>(b0 - w0), mask.begin() + static_cast<std::ptrdiff_t>(b1 - w0));
+            });
+            todo.clear();
+            for (std::size_t k = 1; k < B; ++k) {
+                const auto& left = blocks[k - 1].own;
+                auto& seen = blocks[k].before;
+                const std::vector<unsigned char> now(left.end() - static_cast<std::ptrdiff_t>(std::min(seen.size(), left.size())), left.end());
+                if (now == seen) continue;
+                seen = now;
+                todo.push_back(k);
+            }
+        }
+        for (std::size_t k = 0; k < B; ++k) {
+            std::copy(blocks[k].own.begin(), blocks[k].own.end(), r.mask.begin() + static_cast<std::ptrdiff_t>(k * cfg.blockSamples));
+            r.runs += blocks[k].runs;
+            ++r.blocks;
+            if (!blocks[k].kept) ++r.blocksAbstained;
+        }
     }
     for (auto m : r.mask) r.samplesMarked += m;
     return r;
@@ -403,18 +449,18 @@ ChannelCrackle detectCrackle(const std::vector<double>& x, const CrackleConfig& 
 std::vector<double> fillMasked(const std::vector<double>& x, const std::vector<unsigned char>& mask, const CrackleConfig& cfg) {
     std::vector<double> out = x;
     const std::size_t N = x.size(), p = cfg.arOrder, margin = 4 * p;
-    std::vector<double> work = x;
-    for (std::size_t b0 = 0; b0 < N; b0 += cfg.blockSamples) {
-        const std::size_t b1 = std::min(N, b0 + cfg.blockSamples);
+    par::forEach(N ? (N - 1) / cfg.blockSamples + 1 : 0, [&](std::size_t k) { // each block starts from the input and fills its own samples
+        const std::size_t b0 = k * cfg.blockSamples, b1 = std::min(N, b0 + cfg.blockSamples);
         bool any = false;
         for (std::size_t i = b0; i < b1 && !any; ++i) any = mask[i] != 0;
-        if (!any) continue;
+        if (!any) return;
         const std::size_t w0 = b0 >= margin ? b0 - margin : 0, w1 = std::min(N, b1 + margin);
-        if (repairWindow(work, mask, w0, w1, p))
+        std::vector<double> work(x.begin() + static_cast<std::ptrdiff_t>(w0), x.begin() + static_cast<std::ptrdiff_t>(w1));
+        const std::vector<unsigned char> m(mask.begin() + static_cast<std::ptrdiff_t>(w0), mask.begin() + static_cast<std::ptrdiff_t>(w1));
+        if (repairWindow(work, m, 0, w1 - w0, p))
             for (std::size_t i = b0; i < b1; ++i)
-                if (mask[i]) out[i] = work[i];
-        for (std::size_t i = w0; i < w1; ++i) work[i] = x[i]; // the next block starts from the input again
-    }
+                if (mask[i]) out[i] = work[i - w0];
+    });
     return out;
 }
 
@@ -590,13 +636,35 @@ DetectionResult DecrackleEngine::detect(const AudioBuffer& inRaw) const {
     // 1.25x, -63 dB at 1.5x; 1.3.1 changed it by -52 dB.)
     auto look = cfg;
     if (!stereo) look.thresholdK *= kSingleChannelBar;
-    std::vector<std::vector<unsigned char>> masks(static_cast<std::size_t>(in.channels()));
-    for (int c = 0; c < in.channels(); ++c) {
-        auto d = detectCrackle(in.channel(c), look);
+    std::vector<std::vector<unsigned char>> masks(static_cast<std::size_t>(in.channels())), oldMasks(masks.size());
+    std::vector<ChannelCrackle> looks(masks.size());
+    std::vector<double> side(stereo ? N : 0);
+    for (std::size_t i = 0; i < side.size(); ++i) side[i] = 0.5 * (in.channel(0)[i] - in.channel(1)[i]);
+    std::vector<unsigned char> sideMask;
+    auto old = cfg; // the 1.3.1 look, used for the report only (step 2)
+    old.interpolationTest = false;
+    old.thresholdK = params_.at("sensitivity_k");
+    old.passes = 3;
+    {   // every look works on its own, so they run side by side
+        std::vector<std::function<void()>> all;
+        std::vector<double> worth;
+        for (std::size_t c = 0; c < masks.size(); ++c) {
+            all.push_back([&, c] { looks[c] = detectCrackle(in.channel(static_cast<int>(c)), look); });
+            worth.push_back(1.0);
+            if (masks.size() < 2) continue;
+            all.push_back([&, c] { oldMasks[c] = detectCrackle(in.channel(static_cast<int>(c)), old).mask; });
+            worth.push_back(0.6);
+        }
+        if (stereo) { all.push_back([&] { sideMask = detectCrackle(side, look).mask; }); worth.push_back(1.0); }
+        const par::Share part(0.97);
+        par::forEach(worth, [&](std::size_t i) { all[i](); });
+    }
+    for (std::size_t c = 0; c < masks.size(); ++c) {
+        auto& d = looks[c];
         runs += d.runs;
         abst += d.blocksAbstained;
         blocks += d.blocks;
-        masks[static_cast<std::size_t>(c)] = std::move(d.mask);
+        masks[c] = std::move(d.mask);
     }
     // Stereo: whose crackle is it? Crackle sits in one channel. A centre-panned drum hit or a voice pulse sits in
     // both, and with a single channel to look at the two cannot be told apart: 1.3.1 changed the clean QA mix by
@@ -610,12 +678,10 @@ DetectionResult DecrackleEngine::detect(const AudioBuffer& inRaw) const {
     if (stereo) {
         const auto& xl = in.channel(0);
         const auto& xr = in.channel(1);
-        std::vector<double> side(N);
-        for (std::size_t i = 0; i < N; ++i) side[i] = 0.5 * (xl[i] - xr[i]);
-        const auto ms = detectCrackle(side, look).mask;
         std::vector<unsigned char> any(N, 0);
-        for (std::size_t i = 0; i < N; ++i) any[i] = static_cast<unsigned char>(masks[0][i] | masks[1][i] | ms[i]);
-        const auto fl = fillMasked(xl, any, cfg), fr = fillMasked(xr, any, cfg);
+        for (std::size_t i = 0; i < N; ++i) any[i] = static_cast<unsigned char>(masks[0][i] | masks[1][i] | sideMask[i]);
+        std::vector<double> fl, fr;
+        par::together({[&] { fl = fillMasked(xl, any, cfg); }, [&] { fr = fillMasked(xr, any, cfg); }});
         std::vector<unsigned char> own[2] = {std::vector<unsigned char>(N, 0), std::vector<unsigned char>(N, 0)};
         std::size_t i = 0;
         while (i < N) {
@@ -640,6 +706,20 @@ DetectionResult DecrackleEngine::detect(const AudioBuffer& inRaw) const {
         }
         masks[0] = std::move(own[0]);
         masks[1] = std::move(own[1]);
+        // 1.3.3: and the side signal must hold it (SideCheck.h). The two fills above come from two models, and where the music has a corner
+        // that both channels share, one of them may happen to follow it and the other not.
+        std::vector<DetectedEvent> found;
+        for (int c = 0; c < 2; ++c) appendRuns(masks[static_cast<std::size_t>(c)], c, found);
+        AudioBuffer tried;
+        ProcessReport ignored;
+        std::vector<unsigned char> shared;
+        repair(in, found, 1.0, tried, ignored, shared);
+        for (std::size_t k = 0; k < found.size(); ++k) {
+            if (!shared[k]) continue;
+            auto& m = masks[static_cast<std::size_t>(found[k].channel)];
+            std::fill_n(m.begin() + static_cast<std::ptrdiff_t>(found[k].start), found[k].length, static_cast<unsigned char>(0));
+            ++sharedRuns;
+        }
     }
     for (int c = 0; c < in.channels(); ++c) appendRuns(masks[static_cast<std::size_t>(c)], c, r.events);
     // The 1.3.1 burst rule still applies to what is left: one-channel events that keep arriving in both channels
@@ -653,12 +733,8 @@ DetectionResult DecrackleEngine::detect(const AudioBuffer& inRaw) const {
     // as "protected-transient" exactly as in 1.3.1, and nothing it finds is repaired.
     std::size_t reportedOnly = 0;
     if (in.channels() >= 2) {
-        auto old = cfg;
-        old.interpolationTest = false;
-        old.thresholdK = params_.at("sensitivity_k");
-        old.passes = 3;
         std::vector<DetectedEvent> legacy;
-        for (int c = 0; c < in.channels(); ++c) appendRuns(detectCrackle(in.channel(c), old).mask, c, legacy);
+        for (int c = 0; c < in.channels(); ++c) appendRuns(oldMasks[static_cast<std::size_t>(c)], c, legacy);
         protectBursts(legacy, in.sampleRate());
         for (const auto& ev : legacy) {
             if (ev.kind != "protected-transient") continue;
@@ -698,39 +774,53 @@ std::expected<ProcessReport, std::string> DecrackleEngine::process(const AudioBu
     ProcessReport rep;
     const double w = params_.at("strength") / 100.0;
     if (bypassed_ || w == 0.0) { rep.notes.push_back("bypassed: output is bit-identical to input"); return rep; }
+    std::vector<unsigned char> shared;
+    repair(in, approved.events, w, out, rep, shared);
+    const auto left = std::count(shared.begin(), shared.end(), static_cast<unsigned char>(1));
+    if (left > 0) rep.notes.push_back(std::to_string(left) + " spot(s) left alone: both channels carry the same there, so it is the music");
+    return rep;
+}
+
+void DecrackleEngine::repair(const AudioBuffer& in, const std::vector<DetectedEvent>& approved, double w, AudioBuffer& out, ProcessReport& rep,
+                             std::vector<unsigned char>& shared) const {
+    out = in;
     const auto cfg = config();
     const std::size_t p = cfg.arOrder, margin = 4 * p;
     for (int c = 0; c < in.channels(); ++c) {
         const auto& x = in.channel(c);
         std::vector<unsigned char> mask(x.size(), 0);
         std::size_t evs = 0;
-        for (const auto& e : approved.events) {
+        for (const auto& e : approved) {
             if (e.channel != c || e.kind != "crackle") continue;
             for (std::size_t k = e.start; k < std::min(x.size(), e.start + e.length); ++k) mask[k] = 1;
             ++evs;
         }
         if (!evs) continue;
-        std::vector<double> work = x;
         auto& y = out.channel(c);
-        for (std::size_t b0 = 0; b0 < x.size(); b0 += cfg.blockSamples) {
-            const std::size_t b1 = std::min(x.size(), b0 + cfg.blockSamples);
+        std::vector<unsigned char> failed((x.size() - 1) / cfg.blockSamples + 1, 0);
+        par::forEach(failed.size(), [&](std::size_t block) { // each block starts from the input and repairs its own samples
+            const std::size_t b0 = block * cfg.blockSamples, b1 = std::min(x.size(), b0 + cfg.blockSamples);
             bool any = false;
             for (std::size_t i = b0; i < b1 && !any; ++i) any = mask[i] != 0;
-            if (!any) continue;
+            if (!any) return;
             const std::size_t w0 = b0 >= margin ? b0 - margin : 0, w1 = std::min(x.size(), b1 + margin);
-            if (!repairWindow(work, mask, w0, w1, p)) { ++rep.eventsSkipped; continue; }
+            std::vector<double> work(x.begin() + static_cast<std::ptrdiff_t>(w0), x.begin() + static_cast<std::ptrdiff_t>(w1));
+            const std::vector<unsigned char> m(mask.begin() + static_cast<std::ptrdiff_t>(w0), mask.begin() + static_cast<std::ptrdiff_t>(w1));
+            if (!repairWindow(work, m, 0, w1 - w0, p)) { failed[block] = 1; return; }
             for (std::size_t i = b0; i < b1; ++i)
-                if (mask[i] && work[i] != x[i]) {
-                    y[i] = x[i] + w * (work[i] - x[i]);
-                    ++rep.samplesModified;
-                    ++rep.samplesEstimated;
-                }
-            for (std::size_t i = w0; i < w1; ++i)
-                if (i < b0 || i >= b1) work[i] = x[i];
-        }
+                if (mask[i]) y[i] = x[i] + w * (work[i - w0] - x[i]);
+        });
+        for (auto f : failed) rep.eventsSkipped += f;
         rep.eventsRepaired += evs;
     }
-    return rep;
+    shared = declick::undoShared(in, out, approved, w, p);
+    for (auto s : shared) {
+        rep.eventsRepaired -= s;
+        rep.eventsSkipped += s;
+    }
+    for (int c = 0; c < in.channels(); ++c)
+        for (std::size_t i = 0; i < in.frames(); ++i) rep.samplesModified += out.channel(c)[i] != in.channel(c)[i] ? 1u : 0u;
+    rep.samplesEstimated += rep.samplesModified;
 }
 
 } // namespace cw::decrackle

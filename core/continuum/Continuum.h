@@ -136,6 +136,9 @@ struct Result {
     residual::Verification verification;
     budget::Report finalBudget;               // whole chain against the untouched original (when the budget is on)
     bool budgetOn = false;
+    budget::Report wholeBudget;               // the same with everything the repairs did on purpose counted in (information, not a limit)
+    std::string budgetNote;                   // one line about that; empty when nothing was credited
+    budget::Basis budgetBasis;                // what a later check needs to apply the same rule (validation::validateRealSong)
     std::vector<budget::OverlapFinding> overlaps; // stages that re-worked the same time-frequency information
     // Stages the guards rejected at every strength, as "<id>: <reason>". A rejected stage is skipped: the song stays
     // as it was before that stage and every later approved stage still runs and is judged on its own.

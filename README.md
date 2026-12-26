@@ -1,16 +1,17 @@
 # HEM CounterWave — Omega Continuum
-**Hybrid Elite Mafia Audio Sciences** · version 1.3.2 (phases A-Y: engines, Continuum, validation, diagnosis, studio workspace, benchmark, listening lab, installer)
+**Hybrid Elite Mafia Audio Sciences** · version 1.3.3 (phases A-Y: engines, Continuum, validation, diagnosis, studio workspace, benchmark, listening lab, installer)
 
 A standalone C++23 audio restoration lab for AI-generated music: the engine core, a command-line tool and
 **HEM CounterWave Studio**, the desktop window.
 
 ## Install (Windows)
-Run `HEM_CounterWave_1.3.2_Setup_x64.exe` (per-user, no administrator rights; installs next to older versions in its own folder; Start menu, optional desktop shortcut
-and "Open with" for WAV / FLAC / MP3), or unzip the portable `HEM_CounterWave_1.3.2_windows_x64.zip`. Full guide:
+Run `HEM_CounterWave_1.3.3_Setup_x64.exe` (per-user, no administrator rights; installs next to older versions in its own folder; Start menu, optional desktop shortcut
+and "Open with" for WAV / FLAC / MP3), or unzip the portable `HEM_CounterWave_1.3.3_windows_x64.zip`. Full guide:
 [docs/USER_MANUAL.md](docs/USER_MANUAL.md). Release notes: [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md).
 
 ## HEM CounterWave Studio (Windows: `HEM_CounterWave_Studio.exe`)
-The window opens on the **restoration workspace** (Steven's target layout). Nothing is ever processed on import.
+The window opens on a **simple screen**: OPEN SONG, FIX MY SONG, BEFORE / AFTER, OPEN FOLDER. **ADVANCED** opens the full
+**restoration workspace** (Steven's target layout), described here. Nothing is ever processed on import.
 **AUTO RESTORE** (one press): scan, approve every proposed repair, restore, validate and save next to the song.
 
 1. **IMPORT** a song (WAV, FLAC or MP3) or drop it on the window. Everything starts in the zero state: every module off at 0%.

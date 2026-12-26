@@ -144,6 +144,44 @@ jobs:
           $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(HEMCounterWave VERSION ([0-9.]+)').Matches[0].Groups[1].Value
           $new = (Get-ChildItem installer-out\*.exe | Select-Object -First 1).FullName
           ./tests/windows/side_by_side.ps1 -OldSetup $old -NewSetup $new -NewVersion $ver -Song tests/data/studio/tone_440_660.wav -Shots window_shots -OpenGl gl/opengl32sw.dll -Tag "real_"
+      - name: The same with the very installer of 1.3.2 from 2026-12-26, while GitHub still has it
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LP_NATIVE_VECTOR_WIDTH: 128
+        run: |
+          try {
+            Invoke-WebRequest -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/17890338405/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile real132.zip
+          } catch {
+            Write-Host "::notice::SKIPPED: the 1.3.2 installer of 2026-12-26 is not on GitHub any more ($_)"; exit 0
+          }
+          Expand-Archive real132.zip real132
+          $old = (Get-ChildItem real132\*.exe | Select-Object -First 1).FullName
+          if ((Get-FileHash $old).Hash -ne "604DA7E3DF079C6CA0DAFE3F492593A2E970560CCFEFE9F94E06AD39FDF30AAB") { Write-Error "not the 1.3.2 installer of 2026-12-26"; exit 1 }
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(HEMCounterWave VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          $new = (Get-ChildItem installer-out\*.exe | Select-Object -First 1).FullName
+          ./tests/windows/side_by_side.ps1 -OldSetup $old -OldVersion 1.3.2 -NewSetup $new -NewVersion $ver -Song tests/data/studio/tone_440_660.wav -Shots window_shots -OpenGl gl/opengl32sw.dll -Tag "real132_"
+      - name: Screen test (every page, 1920x1080 and 2560x1600, Windows zoom 100 to 200%; no text cut off or on top of another)
+        shell: pwsh
+        env:
+          LP_NATIVE_VECTOR_WIDTH: 128
+        run: |
+          New-Item -ItemType Directory -Force screen_test\app, screen_test\pictures | Out-Null
+          Copy-Item build\HEM_CounterWave_Studio.exe screen_test\app\
+          Copy-Item gl\opengl32sw.dll screen_test\app\opengl32.dll
+          $p = Start-Process -PassThru -NoNewWindow -FilePath screen_test\app\HEM_CounterWave_Studio.exe -ArgumentList "--check-layout", "screen_test\pictures" -RedirectStandardError screen_test\log.txt
+          $null = $p.Handle
+          if (-not $p.WaitForExit(2400000)) { $p.Kill(); Get-Content screen_test\log.txt; Write-Error "the screen test did not end in 40 minutes"; exit 1 }
+          if (-not (Test-Path screen_test\pictures\layout_report.txt)) { Get-Content screen_test\log.txt; Write-Error "the screen test wrote no report"; exit 1 }
+          Get-Content screen_test\pictures\layout_report.txt
+          Get-Content screen_test\log.txt | Select-Object -Last 5
+          if ($p.ExitCode -ne 0) { Write-Error "text or buttons are cut off or on top of each other (see above)"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows_screen_test
+          path: screen_test/pictures
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,6 +1,7 @@
 #include "engines/defizz/Defizz.h"
 #include "engines/defizz/SteadyHarmonics.h"
 
+#include "core/numerics/Parallel.h"
 #include "core/numerics/StreamingStft.h"
 
 #include <algorithm>
@@ -9,7 +10,6 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
-#include <thread>
 #include <numbers>
 #include <tuple>
 
@@ -255,12 +255,9 @@ FizzConfig DefizzEngine::config() const {
 namespace {
 constexpr double kProvenShare = 0.67; // a steadied note must shake by a third less when it is measured again
 
-// One thread for every channel; channels do not depend on each other.
+// The channels side by side; they do not depend on each other.
 template <class F> void inChannels(int channels, const F& f) {
-    std::vector<std::thread> crew;
-    for (int c = 1; c < channels; ++c) crew.emplace_back([&f, c] { f(c); });
-    if (channels > 0) f(0);
-    for (auto& t : crew) t.join();
+    par::forEach(static_cast<std::size_t>(std::max(0, channels)), [&](std::size_t c) { f(static_cast<int>(c)); });
 }
 
 // The held notes of the song (SteadyHarmonics.h). A stereo song whose sides are quieter than its middle: looked for once,

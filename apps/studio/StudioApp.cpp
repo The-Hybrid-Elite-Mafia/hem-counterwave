@@ -1,7 +1,9 @@
 // HEM CounterWave Studio - the studio window (Phase U).
 //
-// Two screens:
-//   * RESTORATION WORKSPACE (default, RestorationView): Steven's target layout. Import, ANALYZE the whole song, review
+// Three screens:
+//   * START SCREEN (default, SimpleView): OPEN SONG, FIX MY SONG (= AUTO RESTORE), BEFORE / AFTER, OPEN FOLDER.
+//     ADVANCED opens the workspace; SIMPLE SCREEN there comes back.
+//   * RESTORATION WORKSPACE (RestorationView): Steven's target layout. Import, ANALYZE the whole song, review
 //     the plan, switch modules on in the 27-module rack, RESTORE, compare A ORIGINAL / B RESTORED / DIFFERENCE, EXPORT.
 //   * QUICK CLEAN: the one-click Gentle / Deep Clean screen and stem folders. You switch instantly between
 //     BEFORE / GENTLE / DEEP / WHAT EACH ONE REMOVED while the song keeps playing; SAVE FILES writes the same files as
@@ -12,14 +14,20 @@
 //   --open <song or stem folder>  --stem <n> (stem mode: listen to stem n alone)  --select <1-5>  --seek <seconds>  --zoom <start> <end>  --loop <start> <end>
 //   --boost <dB>  --wait-renders (quick clean: render Gentle + Deep and wait)  --null-audio  --screenshot <file.ppm>  --frames <n>  --size <w> <h>  --play
 //   --ai-rebuild (stem mode: turn the AI Rebuild on when the folder opens)  --ai-pack <folder>
-//   --workspace restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --box <3.10-3.42,2300-3700,down|rebuild>  --source <a|b|c>  --spectrum <a|b|c>  --listen <abx|preference|mushra>  --auto
+//   --ui-zoom <percent> (draw as if Windows zoom were this)  --check-layout <folder> (test: no text cut off or overlapping on any screen; pictures go to the folder)
+//   --workspace simple|restore|quick  --analyze  --preset <rack preset>  --restore  --diagnose "<text>"  --tab <1-7>  --box <3.10-3.42,2300-3700,down|rebuild>  --source <a|b|c>  --spectrum <a|b|c>  --listen <abx|preference|mushra>  --auto
 #include "apps/studio/CompetitionLabModel.h"
+#include "apps/studio/Fit.h"
 #include "apps/studio/HemTheme.h"
+#include "apps/studio/LayoutCheck.h"
+#include "apps/studio/LayoutPages.h"
 #include "apps/studio/Media.h"
 #include "apps/studio/PlaybackEngine.h"
 #include "apps/studio/Platform.h"
 #include "apps/studio/RestorationModel.h"
 #include "apps/studio/RestorationView.h"
+#include "apps/studio/SimpleView.h"
+#include "apps/studio/SpotLine.h"
 #include "apps/studio/StudioSession.h"
 
 #include "imgui.h"
@@ -48,6 +56,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -94,7 +103,9 @@ struct Options {
     std::string screenshot;
     int frames = 3;
     int width = 0, height = 0;
-    std::string workspace;     // "restore" (default) or "quick"
+    std::string workspace;     // "simple" (default), "restore" or "quick"
+    double uiZoom = 0.0;       // percent; 0 = what Windows says
+    std::string checkLayout;   // folder for the pictures; empty = no layout test
     bool analyze = false, restore = false, autoRun = false;
     std::string preset, diagnose, source, spectrum;
     int tab = 0;
@@ -125,6 +136,8 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--frames" && i + 1 < argc) o.frames = std::max(1, std::atoi(argv[++i]));
         else if (a == "--size" && i + 2 < argc) { o.width = std::atoi(argv[++i]); o.height = std::atoi(argv[++i]); }
         else if (a == "--workspace" && i + 1 < argc) o.workspace = argv[++i];
+        else if (a == "--ui-zoom") next(o.uiZoom);
+        else if (a == "--check-layout" && i + 1 < argc) o.checkLayout = argv[++i];
         else if (a == "--analyze") o.analyze = true;
         else if (a == "--auto") o.autoRun = true; // one-press AUTO RESTORE, waited for (screenshots / smoke tests)
         else if (a == "--restore") o.restore = true;
@@ -153,19 +166,52 @@ bool writePpm(const std::string& path, int w, int h) {
     return static_cast<bool>(f);
 }
 
+enum class Screen { Simple, Workspace, Quick };
+
+// The full screens are laid out for this many pixels at 100% zoom; the start screen for kSimpleLayoutW x kSimpleLayoutH.
+constexpr float kFullLayoutW = 1600.0f, kFullLayoutH = 940.0f;
+constexpr int kSmallestWindowW = 1120, kSmallestWindowH = 660; // the window cannot be dragged smaller than this
+
 class StudioApp {
 public:
-    StudioApp(GLFWwindow* w, float scale, Options opt) : win_(w), s_(scale), opt_(std::move(opt)) {
+    StudioApp(GLFWwindow* w, Options opt) : win_(w), opt_(std::move(opt)) {
         if (!opt_.aiPack.empty()) session_.setAiPackDir(opt_.aiPack);
-        quick_ = opt_.workspace == "quick" || (opt_.workspace.empty() && opt_.waitRenders);
+        const bool drives = opt_.analyze || opt_.restore || opt_.autoRun || opt_.tab > 0 || !opt_.preset.empty() || !opt_.diagnose.empty() || !opt_.boxes.empty() ||
+                            !opt_.listen.empty() || !opt_.compete.empty() || !opt_.source.empty() || !opt_.spectrum.empty(); // flags that drive the workspace show it
+        if (opt_.workspace == "quick" || (opt_.workspace.empty() && opt_.waitRenders)) screen_ = Screen::Quick;
+        else if (opt_.workspace == "restore" || (opt_.workspace.empty() && drives)) screen_ = Screen::Workspace;
+        model_.setMatchedListening(screen_ == Screen::Simple);
+    }
+
+    // Before every frame: how big everything is drawn follows from the Windows zoom and from what fits in the window, for the screen that shows.
+    void fitTo(float w, float h) {
+        float zoom = 1.0f;
+        if (forcedZoom_ > 0.0f) zoom = forcedZoom_;
+        else if (opt_.uiZoom > 0.0) zoom = static_cast<float>(opt_.uiZoom / 100.0);
+        else {
+            float sx = 1.0f, sy = 1.0f;
+            glfwGetWindowContentScale(win_, &sx, &sy);
+            zoom = std::max(sx, sy);
+        }
+        const bool simple = screen_ == Screen::Simple;
+        const float want = fit::scaleFor(zoom, w, h, simple ? kSimpleLayoutW : kFullLayoutW, simple ? kSimpleLayoutH : kFullLayoutH);
+        if (body_ && want == s_) return;
+        s_ = want;
+        ImGui::GetIO().Fonts->Clear();
+        loadFonts();
+        ImGui_ImplOpenGL3_DestroyFontsTexture();
+        ImGui_ImplOpenGL3_CreateFontsTexture();
+        hem::applyTheme(s_);
     }
 
     void loadFonts() {
         ImGuiIO& io = ImGui::GetIO();
         ImFontGlyphRangesBuilder rb;
         rb.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        static const ImWchar extra[] = {0x0394, 0x0394, 0x2010, 0x2027, 0x2190, 0x2193, 0x25B6, 0x25B6, 0x25A0, 0x25A0, 0};
+        // besides our own signs: every letter the font has, so song names in most languages show as they are
+        static const ImWchar extra[] = {0x0100, 0x024F, 0x0370, 0x03FF, 0x0400, 0x04FF, 0x2010, 0x2027, 0x2190, 0x2193, 0x25B6, 0x25B6, 0x25A0, 0x25A0, 0};
         rb.AddRanges(extra);
+        ranges_.clear();
         rb.BuildRanges(&ranges_);
         ImFontConfig cfg;
         cfg.FontDataOwnedByAtlas = false;
@@ -176,6 +222,8 @@ public:
         small_ = io.Fonts->AddFontFromMemoryTTF(data, size, 13.0f * s_, &cfg, ranges_.Data);
         title_ = io.Fonts->AddFontFromMemoryTTF(data, size, 26.0f * s_, &cfg, ranges_.Data);
         big_ = io.Fonts->AddFontFromMemoryTTF(data, size, 20.0f * s_, &cfg, ranges_.Data);
+        static const ImWchar capitals[] = {0x0020, 0x005A, 0};
+        huge_ = io.Fonts->AddFontFromMemoryTTF(data, size, 42.0f * s_, &cfg, capitals); // FIX MY SONG
         io.FontDefault = body_;
     }
 
@@ -279,7 +327,7 @@ public:
             if (!r->folder.empty()) std::fprintf(stderr, "compete results: %s\n", r->folder.c_str());
             if (!r->writeError.empty()) std::fprintf(stderr, "compete results not written: %s\n", r->writeError.c_str());
         }
-        if (!quick_) view_.setTab(WorkspaceTab::Competition);
+        if (screen_ != Screen::Quick) view_.setTab(WorkspaceTab::Competition);
     }
 
     void applyAutomationView() {
@@ -291,7 +339,7 @@ public:
             view_.setView(viewStart_, viewLen_);
         }
         if (opt_.loopA >= 0.0 && opt_.loopB > opt_.loopA) {
-            if (quick_) setLoop(true, opt_.loopA, opt_.loopB);
+            if (screen_ == Screen::Quick) setLoop(true, opt_.loopA, opt_.loopB);
             else view_.setLoop(true, opt_.loopA, opt_.loopB);
         }
         if (opt_.seek >= 0.0) engine_.seekSeconds(opt_.seek);
@@ -316,8 +364,10 @@ public:
         listen_.update();
         if (compete_.update()) status("COMPETITION LAB: " + compete_.progressText(), compete_.state() == CompetitionState::Failed);
         announceRenders();
-        if (quick_) handleKeys();
-        else view_.handleKeys();
+        followJobs();
+        if (screen_ == Screen::Quick) handleKeys();
+        else if (screen_ == Screen::Workspace) view_.handleKeys();
+        else handleSimpleKeys();
 
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->Pos);
@@ -328,12 +378,18 @@ public:
                          ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::PopStyleVar();
 
-        if (!quick_) {
+        if (screen_ == Screen::Simple) {
+            drawStart(vp->Size.x, vp->Size.y);
+            ImGui::End();
+            return;
+        }
+        if (screen_ == Screen::Workspace) {
             ViewFonts vf{body_, small_, title_, big_};
             ViewActions va;
             va.importSong = [this] { openDialog(); };
             va.importStems = [this] { openFolderDialog(); };
-            va.quickClean = [this] { switchScreen(true); };
+            va.quickClean = [this] { switchScreen(Screen::Quick); };
+            va.simpleScreen = [this] { switchScreen(Screen::Simple); };
             va.status = [this](const std::string& m, bool e) { status(m, e); };
             view_.draw(vf, s_, va, status_, statusError_, audioInfo_);
             ImGui::End();
@@ -342,7 +398,7 @@ public:
 
         const float W = vp->Size.x, H = vp->Size.y;
         const float pad = 12.0f * s_;
-        const float headerH = 64.0f * s_, songH = 54.0f * s_, statusH = 28.0f * s_, reportH = 190.0f * s_, transportH = 112.0f * s_;
+        const float headerH = 64.0f * s_, songH = 54.0f * s_, statusH = 28.0f * s_, reportH = 184.0f * s_, transportH = 126.0f * s_;
         drawHeader(W, headerH);
 
         ImGui::SetCursorPos(ImVec2(pad, headerH + pad * 0.5f));
@@ -371,20 +427,21 @@ public:
         ImGui::End();
     }
 
-    void switchScreen(bool quick) {
-        if (quick == quick_) return;
-        if (model_.busy() && quick) { status("Wait for the current analysis / restore to finish first.", true); return; }
-        quick_ = quick;
-        status_.clear();
-        statusError_ = false;
-        if (quick) {
-            engine_.setLoop(loopOn_, loopA_, loopB_);
-            if (engine_.requestedSource() == Source::Restored || engine_.requestedSource() == Source::RestoredDifference || engine_.requestedSource() == Source::Solo)
-                engine_.selectSource(Source::Before);
-        } else {
-            view_.applyLoop();
-            if (engine_.requestedSource() != Source::Before) engine_.selectSource(Source::Before);
-        }
+    void switchScreen(Screen to) {
+        if (to == screen_) return;
+        if (model_.busy() && to == Screen::Quick) { status("Wait for the current analysis / restore to finish first.", true); return; }
+        if (listen_.running()) { status("Finish the blind test first, or press ABORT TEST.", true); return; }
+        screen_ = to;
+        if (!statusError_ || to != Screen::Simple) status_.clear();
+        statusError_ = statusError_ && !status_.empty();
+        const Source now = engine_.requestedSource();
+        // every screen plays only what it has a button for, with its own loop; the place in the song stays
+        const bool keep = now == Source::Before || (now == Source::Restored && to != Screen::Quick);
+        if (!keep) engine_.selectSource(Source::Before);
+        if (to == Screen::Quick) engine_.setLoop(loopOn_, loopA_, loopB_);
+        else if (to == Screen::Workspace) view_.applyLoop();
+        else engine_.setLoop(false, 0.0, 0.0);
+        model_.setMatchedListening(to == Screen::Simple); // BEFORE and AFTER at the same loudness; the workspace has its own two gains
     }
 
     void shutdown() {
@@ -393,7 +450,153 @@ public:
         session_.closeSong();
     }
 
+    // --check-layout: every screen and tab, in every state, at every Windows zoom, on both monitor sizes. Returns how many faults it found.
+    int checkLayout();
+
 private:
+    // ------------------------------------------------------------ jobs
+    // When a job ends, the status line must not go on saying that it is running; and FIX MY SONG lets you hear what it made.
+    void followJobs() {
+        const bool busy = model_.busy();
+        if (wasBusy_ && !busy && !model_.autoRunning()) {
+            if (model_.autoStep() == autoSeen_) status(model_.statusText(), !model_.error().empty()); // a job of its own: scan, restore or check
+            if (screen_ == Screen::Simple && model_.autoStep() != autoSeen_) {
+                view_.autoSeen();
+                statusError_ = false;
+                status_.clear();
+                if (model_.autoStep() == AutoStep::Done && !model_.summary().nothingToHear && engine_.sourceAvailable(Source::Restored)) engine_.selectSource(Source::Restored);
+            }
+        }
+        autoSeen_ = model_.autoStep();
+        wasBusy_ = busy;
+    }
+
+    // ------------------------------------------------------------ the start screen
+    SimpleState simpleState() {
+        SimpleState st;
+        const SongView& sv = session_.song();
+        const bool stems = session_.stemMode();
+        st.version = CW_VERSION;
+        st.loaded = sv.loaded;
+        st.song = sv.name;
+        if (sv.loaded) {
+            char b[160];
+            std::snprintf(b, sizeof b, "%s   \xC2\xB7   %s, %.4g kHz, %s", validation::clockText(sv.durationSeconds).c_str(), sv.formatLabel.c_str(), sv.sampleRate / 1000.0,
+                          sv.channels == 1 ? "mono" : sv.channels == 2 ? "stereo" : "multichannel");
+            st.info = stems ? std::to_string(session_.stems().size()) + " stems" : std::string(b) + (sv.lossless ? "" : "   \xC2\xB7   the WAV download gives a better result");
+            st.peaks = startPeaks();
+        }
+        st.seconds = sv.durationSeconds;
+        st.position = engine_.positionSeconds();
+        st.playing = engine_.isPlaying();
+        st.fixing = model_.busy() || model_.autoRunning();
+        st.canFix = sv.loaded && !st.fixing && !stems;
+        const auto p = model_.progress();
+        st.progress = p.share;
+        st.timeLeft = timeLeftText(p.secondsLeft);
+        st.stopping = model_.autoStopping() || !model_.autoRunning();
+        const AutoStep step = model_.autoStep();
+        st.step = step == AutoStep::Analyzing  ? "Step 1 of 4: finding the problems"
+                : step == AutoStep::Restoring  ? "Step 2 of 4: fixing"
+                : step == AutoStep::Validating ? "Step 3 of 4: checking the new song"
+                                               : "Working on what you started on the ADVANCED screen";
+        if (st.stopping && model_.autoRunning()) st.step = "Stopping after this step";
+
+        const Summary sum = model_.summary();
+        const bool made = engine_.sourceAvailable(Source::Restored);
+        st.canAfter = made;
+        st.hearingAfter = engine_.requestedSource() == Source::Restored;
+        if (!st.fixing && sum.ready && !sum.headline.empty()) {
+            st.done = true;
+            st.headline = sum.headline;
+            st.detail = sum.detail;
+            st.file = sum.file;
+            st.reason = sum.reason;
+            st.spots = sum.spots;
+            st.nothingToHear = sum.nothingToHear;
+        }
+        if (!st.fixing && sv.loaded && step == AutoStep::Stopped) {
+            st.done = true;
+            st.headline = "Stopped. No new file was saved.";
+            st.detail = made ? "AFTER plays what is done so far. Press FIX MY SONG to do it again." : "Press FIX MY SONG to start again.";
+            st.file = "Your song is as it was.";
+            st.reason.clear();
+            st.spots.clear();
+        } else if (!st.fixing && sv.loaded && step == AutoStep::Failed) {
+            st.done = true;
+            st.headline = "That did not work. No new file was saved.";
+            st.detail = model_.autoText();
+            st.file = "Your song is as it was.";
+            st.reason.clear();
+            st.spots.clear();
+            st.trouble = true;
+        }
+        st.canFolder = st.done;
+
+        // the bottom line: what to press next
+        if (statusError_ && !status_.empty()) { st.bottom = status_; st.trouble = true; }
+        else if (openingFrames_ > 0) st.bottom = "Opening your song...";
+        else if (!sv.loaded) st.bottom = "Press OPEN SONG to start.";
+        else if (stems) st.bottom = "These are stems. Press ADVANCED, then QUICK CLEAN: stems are cleaned there.";
+        else if (st.fixing) st.bottom = "Working on your song. Nothing to press.";
+        else if (!st.done) st.bottom = "Press FIX MY SONG.";
+        else if (st.trouble || step == AutoStep::Stopped) st.bottom = "Press FIX MY SONG to try again.";
+        else if (!st.reason.empty()) st.bottom = st.spots.empty() ? "The app's own check found something. Listen before you use this file."
+                                                                  : "The app's own check found something. Click a time or an orange mark and listen before you use this file.";
+        else if (st.nothingToHear) st.bottom = sum.saved ? "All done. You can keep using your own file, or the new one." : "All done. You can keep using your own file.";
+        else st.bottom = "All done. Press BEFORE and AFTER to hear the difference.";
+        return st;
+    }
+
+    std::vector<float> startPeaks() {
+        const Overview* ov = session_.overview(Slot::Original);
+        const Track* o = session_.track(Slot::Original);
+        if (!ov || !o) return {};
+        if (ov == peaksOf_ && !peaks_.empty()) return peaks_;
+        peaks_.assign(static_cast<std::size_t>(kSimpleColumns), 0.0f);
+        for (std::size_t i = 0; i < peaks_.size(); ++i) {
+            const std::size_t f0 = o->frames * i / peaks_.size(), f1 = std::max(f0 + 1, o->frames * (i + 1) / peaks_.size());
+            const ColumnPeak c = overviewRange(*ov, f0, f1, o, nullptr);
+            peaks_[i] = std::max(std::fabs(c.mn), std::fabs(c.mx));
+        }
+        peaksOf_ = ov;
+        return peaks_;
+    }
+
+    void drawStart(float W, float H) {
+        double to = 0.0;
+        const SimpleAction a = drawSimple(sampleStart_ ? *sampleStart_ : simpleState(), SimpleFonts{small_, body_, big_, title_, huge_}, s_, W, H, &to);
+        switch (a) {
+        case SimpleAction::None: break;
+        case SimpleAction::OpenSong: openDialog(); break;
+        case SimpleAction::Fix:
+            status_.clear();
+            statusError_ = false;
+            if (auto r = model_.startAuto(); !r) status(r.error(), true);
+            break;
+        case SimpleAction::Stop: model_.stopAuto(); break;
+        case SimpleAction::Before: selectSource(Source::Before); break;
+        case SimpleAction::After: selectSource(Source::Restored); break;
+        case SimpleAction::PlayPause: togglePlay(); break;
+        case SimpleAction::Seek: engine_.seekSeconds(to); break;
+        case SimpleAction::Listen: engine_.seekSeconds(to); engine_.play(); break;
+        case SimpleAction::OpenFolder: platform::revealInFolder(!model_.autoFiles().empty() ? model_.autoFiles().front() : session_.song().path); break;
+        case SimpleAction::Advanced: switchScreen(Screen::Workspace); break;
+        }
+    }
+
+    void handleSimpleKeys() {
+        const ImGuiIO& io = ImGui::GetIO();
+        if (ImGui::IsKeyPressed(ImGuiKey_O, false) && io.KeyCtrl && !model_.busy()) openDialog();
+        if (!session_.song().loaded) return;
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) togglePlay();
+        if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) engine_.seekSeconds(0.0);
+        if (ImGui::IsKeyPressed(ImGuiKey_1, false)) selectSource(Source::Before);
+        if (ImGui::IsKeyPressed(ImGuiKey_2, false)) selectSource(Source::Restored);
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) engine_.seekSeconds(engine_.positionSeconds() - 5.0);
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) engine_.seekSeconds(engine_.positionSeconds() + 5.0);
+    }
+
     // ------------------------------------------------------------ actions
     void handlePendingOpen() {
         if (pendingOpen_.empty()) return;
@@ -423,7 +626,9 @@ private:
         viewLen_ = session_.song().durationSeconds;
         openOutput();
         view_.onSongOpened();
-        status(quick_ ? "Loaded " + session_.song().name + ". Nothing is processed until you ask: press RENDER on Gentle or Deep Clean. SPACE plays the original."
+        levelCache_.clear();
+        peaks_.clear();
+        status(screen_ == Screen::Quick ? "Loaded " + session_.song().name + ". Nothing is processed until you ask: press RENDER on Gentle or Deep Clean. SPACE plays the original."
                       : "Loaded " + session_.song().name + ". Zero state: nothing is processed. Press ANALYZE to scan the whole song.",
                false);
     }
@@ -450,7 +655,10 @@ private:
             if (auto a = session_.setAiRebuild(true); !a) aiNote = " AI Rebuild could not start: " + a.error();
         }
         view_.onSongOpened();
-        quick_ = true; // stem folders are handled on the quick clean screen
+        levelCache_.clear();
+        peaks_.clear();
+        screen_ = Screen::Quick; // stem folders are handled on the quick clean screen
+        model_.setMatchedListening(false);
         if (!aiNote.empty()) { status("Loaded " + std::to_string(session_.stems().size()) + " stems." + aiNote, true); return; }
         if (session_.aiRebuild() && !session_.aiRebuildTargets().empty()) {
             status("Loaded " + std::to_string(session_.stems().size()) + " stems. AI REBUILD is ON: press RENDER and the AI re-renders " + std::to_string(session_.aiRebuildTargets().size()) +
@@ -625,20 +833,7 @@ private:
 
     // ------------------------------------------------------------ drawing helpers
     bool hemButton(const char* label, ImVec2 size, bool active, bool enabled = true, ImU32 accent = hem::kCyan) {
-        ImGui::PushStyleColor(ImGuiCol_Button, active ? hem::toVec(hem::rgb(0x00, 0x3C, 0x44)) : hem::toVec(hem::rgb(0x1C, 0x21, 0x29)));
-        ImGui::PushStyleColor(ImGuiCol_Border, active ? hem::toVec(accent) : hem::toVec(hem::kTitanium));
-        ImGui::PushStyleColor(ImGuiCol_Text, !enabled ? hem::toVec(hem::rgb(0x55, 0x5C, 0x68)) : active ? hem::toVec(accent) : hem::toVec(hem::kText));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, active ? 2.0f : 1.0f);
-        ImGui::BeginDisabled(!enabled);
-        const bool pressed = ImGui::Button(label, size);
-        ImGui::EndDisabled();
-        if (active) {
-            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-            ImGui::GetWindowDrawList()->AddRect(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2), accent == hem::kCyan ? hem::kCyanGlow : hem::kAmberGlow, 6.0f, 0, 4.0f);
-        }
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(3);
-        return pressed && enabled;
+        return fit::button(label, size, active, enabled, accent, s_, false);
     }
 
     void panelTitle(const char* t, ImU32 col = hem::kTextDim) {
@@ -687,46 +882,51 @@ private:
 
         const std::string out = "OUTPUT  " + (audioInfo_.empty() ? std::string("opens with the first song") : audioInfo_);
         const std::string ver = std::string("v") + CW_VERSION + "  \xC2\xB7  QUICK CLEAN";
-        const float ow = small_->CalcTextSizeA(small_->FontSize, 1e9f, 0, out.c_str()).x;
+        const float free = o.x + W - 18 * s_ - tx - title_->CalcTextSizeA(title_->FontSize, 1e9f, 0, brand).x - 24 * s_; // what the name of the program leaves
+        const float ow = std::min(free, small_->CalcTextSizeA(small_->FontSize, 1e9f, 0, out.c_str()).x);
         const float vw = small_->CalcTextSizeA(small_->FontSize, 1e9f, 0, ver.c_str()).x;
-        dl->AddText(small_, small_->FontSize, ImVec2(o.x + W - ow - 18 * s_, o.y + 14 * s_), output_.isOpen() ? hem::kCyan : hem::kAmber, out.c_str());
+        fit::name(dl, small_, small_->FontSize, ImVec2(o.x + W - ow - 18 * s_, o.y + 14 * s_), ow + 0.5f, output_.isOpen() ? hem::kCyan : hem::kAmber, out, "##outputHit");
         dl->AddText(small_, small_->FontSize, ImVec2(o.x + W - vw - 18 * s_, o.y + 36 * s_), hem::kTextDim, ver.c_str());
     }
 
     void drawSongBar(float w, float h) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0)); // everything in it is placed by hand
         ImGui::BeginChild("##song", ImVec2(w, h), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
-        ImGui::SetCursorPos(ImVec2(10 * s_, (h - 34 * s_) * 0.5f));
-        if (hemButton("OPEN SONG", ImVec2(130 * s_, 34 * s_), false)) openDialog();
+        ImGui::PopStyleVar();
+        const float bh = 34 * s_, by = (h - bh) * 0.5f, back = 160 * s_;
+        ImGui::SetCursorPos(ImVec2(10 * s_, by));
+        if (hemButton("OPEN SONG", ImVec2(130 * s_, bh), false)) openDialog();
         ImGui::SameLine(0, 8 * s_);
-        if (hemButton("OPEN STEMS", ImVec2(130 * s_, 34 * s_), session_.stemMode())) openFolderDialog();
-        ImGui::SameLine(0, 18 * s_);
+        if (hemButton("OPEN STEMS", ImVec2(130 * s_, bh), session_.stemMode())) openFolderDialog();
+        ImGui::SetCursorPos(ImVec2(w - back - 10 * s_, by));
+        if (hemButton("SIMPLE SCREEN", ImVec2(back, bh), false)) switchScreen(Screen::Simple);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to the start screen: OPEN SONG, FIX MY SONG, BEFORE / AFTER, OPEN FOLDER.");
+        // the song: the facts keep their width, its name gets the rest
         const SongView& sv = session_.song();
-        ImGui::SetCursorPosY((h - big_->FontSize) * 0.5f - 2 * s_);
+        const ImVec2 o = ImGui::GetWindowPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float x0 = o.x + 296 * s_, x1 = o.x + w - back - 30 * s_, big = big_->FontSize, line = small_->FontSize, yb = o.y + (h - big) * 0.5f, ys = o.y + (h - line) * 0.5f;
         if (!sv.loaded) {
-            ImGui::PushFont(big_);
-            ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", openingFrames_ > 0 ? "Opening..." : "Drop a song (WAV, FLAC, MP3) or a folder of stems here");
-            ImGui::PopFont();
+            fit::left(dl, big_, big, ImVec2(x0, yb), x1 - x0, hem::kTextDim, openingFrames_ > 0 ? "Opening..." : "Drop a song (WAV, FLAC, MP3) or a folder of stems here");
         } else {
-            ImGui::PushFont(big_);
-            ImGui::TextUnformatted(sv.name.c_str());
+            char b[200];
+            std::snprintf(b, sizeof b, "%s  \xC2\xB7  %.1f kHz  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  peak %s", sv.formatLabel.c_str(), sv.sampleRate / 1000.0,
+                          sv.channels == 1 ? "mono" : sv.channels == 2 ? "stereo" : "multichannel", fmtTime(sv.durationSeconds).c_str(), fmtDb(sv.peakDbfs).c_str());
+            const std::string facts = b, mp3 = sv.lossless ? "" : "MP3 SOURCE: use the WAV download for best results";
+            const float fw = fit::width(small_, line, facts), mw = mp3.empty() ? 0.0f : fit::width(small_, line, mp3) + 16 * s_;
+            std::string stem;
             if (session_.stemMode() && session_.focusedStem() >= 0) {
-                ImGui::SameLine(0, 12 * s_);
-                std::string st = session_.stems()[static_cast<std::size_t>(session_.focusedStem())].label;
-                for (char& c : st) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-                ImGui::TextColored(hem::toVec(hem::kAmber), "\xC2\xB7  %s STEM ONLY", st.c_str());
+                stem = "\xC2\xB7  " + session_.stems()[static_cast<std::size_t>(session_.focusedStem())].label + " stem only";
+                for (char& c : stem) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             }
-            ImGui::PopFont();
-            ImGui::SameLine(0, 20 * s_);
-            ImGui::SetCursorPosY((h - small_->FontSize) * 0.5f);
-            ImGui::PushFont(small_);
-            ImGui::TextColored(hem::toVec(hem::kTextDim), "%s  \xC2\xB7  %.1f kHz  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  peak %s", sv.formatLabel.c_str(),
-                               sv.sampleRate / 1000.0, sv.channels == 1 ? "mono" : sv.channels == 2 ? "stereo" : "multichannel",
-                               fmtTime(sv.durationSeconds).c_str(), fmtDb(sv.peakDbfs).c_str());
-            if (!sv.lossless) {
-                ImGui::SameLine(0, 16 * s_);
-                ImGui::TextColored(hem::toVec(hem::kAmber), "MP3 SOURCE: use the WAV download for best results");
-            }
-            ImGui::PopFont();
+            const float sw = stem.empty() ? 0.0f : fit::width(big_, big, stem) + 12 * s_;
+            const float nw = std::min(fit::width(big_, big, sv.name), std::max(40 * s_, x1 - x0 - fw - mw - sw - 20 * s_));
+            fit::name(dl, big_, big, ImVec2(x0, yb), nw + 0.5f, hem::kText, sv.name, "##nameHit");
+            float x = x0 + nw;
+            if (!stem.empty()) dl->AddText(big_, big, ImVec2(x + 12 * s_, yb), hem::kAmber, stem.c_str());
+            x += sw + 20 * s_;
+            dl->AddText(small_, line, ImVec2(x, ys), hem::kTextDim, facts.c_str());
+            if (!mp3.empty()) dl->AddText(small_, line, ImVec2(x + fw + 16 * s_, ys), hem::kAmber, mp3.c_str());
         }
         ImGui::EndChild();
     }
@@ -781,13 +981,17 @@ private:
             dl->AddRectFilled(ImVec2(std::max(a.x, x0), a.y), ImVec2(std::min(a.x + bw, x0 + bw * 0.3f), a.y + bh), hem::kCyan, 3.0f);
             ImGui::Dummy(ImVec2(bw, bh));
             ImGui::PushFont(small_);
+            ImGui::PushTextWrapPos(0);
             ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", session_.stemMode() ? "About a minute per stem, several at once on a big machine. Keep listening meanwhile."
                                                                                   : "About a minute for a 4-minute song. Keep listening meanwhile.");
+            ImGui::PopTextWrapPos();
             ImGui::PopFont();
             break;
         }
         case RenderState::Queued:
+            ImGui::PushTextWrapPos(0);
             ImGui::TextColored(hem::toVec(hem::kTextDim), "Queued: starts when Gentle Clean is done.");
+            ImGui::PopTextWrapPos();
             break;
         case RenderState::Failed:
             ImGui::PushTextWrapPos(0);
@@ -824,11 +1028,13 @@ private:
 
     void drawCleanPanel(float w, float h) {
         ImGui::BeginChild("##clean", ImVec2(w, h), ImGuiChildFlags_Borders);
-        if (hemButton("RESTORATION WORKSPACE", ImVec2(-1, 30 * s_), false, !session_.rendering())) switchScreen(false);
+        // With stems there is a third card and the panel can need its scroll bar. The cards keep clear of the bar's place whether it is there or
+        // not: if they got narrower with the bar, their words would need one line more, and the bar would come and go for ever.
+        const float inner = session_.stemMode() ? w - 2.0f * ImGui::GetStyle().WindowPadding.x - ImGui::GetStyle().ScrollbarSize : ImGui::GetContentRegionAvail().x;
+        if (hemButton("RESTORATION WORKSPACE", ImVec2(inner, 30 * s_), false, !session_.rendering())) switchScreen(Screen::Workspace);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The full restoration screen: 27-module rack, plan, Continuum, A/B/Difference.");
         panelTitle("ONE-CLICK CLEANING  \xC2\xB7  MASTERING BYPASSED");
         ImGui::Spacing();
-        const float inner = ImGui::GetContentRegionAvail().x;
         presetCard(Preset::GentleClean, inner);
         ImGui::Spacing();
         presetCard(Preset::DeepClean, inner);
@@ -843,7 +1049,7 @@ private:
             ImGui::TextColored(hem::toVec(hem::kTextDim), "Last saved: %s", pathToUtf8(pathFromUtf8(lastSaved_).filename()).c_str());
             ImGui::PopTextWrapPos();
             ImGui::PopFont();
-            if (hemButton("SHOW IN FOLDER", ImVec2(-1, 28 * s_), false)) platform::revealInFolder(lastSaved_);
+            if (hemButton("SHOW IN FOLDER", ImVec2(inner, 28 * s_), false)) platform::revealInFolder(lastSaved_);
         }
         ImGui::EndChild();
     }
@@ -939,7 +1145,7 @@ private:
             if (step < 0.1) std::snprintf(lab, sizeof(lab), "%d:%05.2f", static_cast<int>(t) / 60, std::fmod(t, 60.0));
             else if (step < 1.0) std::snprintf(lab, sizeof(lab), "%s", fmtTime(t).c_str());
             else std::snprintf(lab, sizeof(lab), "%d:%02d", static_cast<int>(t) / 60, static_cast<int>(t) % 60);
-            dl->AddText(small_, small_->FontSize, ImVec2(x + 3, ra.y), hem::kTextDim, lab);
+            if (x + 3 + fit::width(small_, small_->FontSize, lab) <= rb.x) dl->AddText(small_, small_->FontSize, ImVec2(x + 3, ra.y), hem::kTextDim, lab);
         }
 
         // loop region
@@ -963,7 +1169,12 @@ private:
         drawLane(dl, ma, mb, session_.overview(mainSlot), session_.track(mainSlot), nullptr, removedListening ? hem::kCyanDim : hem::kCyan,
                  hem::kCyanGlow, 1.0f, sr, total);
         dl->PopClipRect();
-        dl->AddText(small_, small_->FontSize, ImVec2(ma.x + 6, ma.y + 4), hem::kCyan, sourceLabel(mainSlot == Slot::Original ? Source::Before : audible));
+        const auto plate = [&](float x, float y, const char* words) { // dark behind the words, so the waveform does not run through them
+            dl->AddRectFilled(ImVec2(x - 4, y - 2), ImVec2(x + fit::width(small_, small_->FontSize, words) + 6 * s_, y + small_->FontSize + 2), hem::rgb(0x0C, 0x0E, 0x12, 0xD8), 3.0f);
+        };
+        const std::string shows = sourceLabel(mainSlot == Slot::Original ? Source::Before : audible);
+        plate(ma.x + 6, ma.y + 4, shows.c_str());
+        dl->AddText(small_, small_->FontSize, ImVec2(ma.x + 6, ma.y + 4), hem::kCyan, shows.c_str());
 
         // removed lanes, scaled up so the removed material is visible; label says how much
         for (int k = 0; k < 2; ++k) {
@@ -985,6 +1196,7 @@ private:
                 std::snprintf(lab, sizeof(lab), "WHAT %s REMOVED  \xC2\xB7  %s", k == 0 ? "GENTLE" : "DEEP",
                               v.state == RenderState::Running ? "rendering..." : v.state == RenderState::Queued ? "queued" : v.state == RenderState::Failed ? "render failed" : "not rendered");
             }
+            plate(a.x + 6, a.y + 3, lab);
             dl->AddText(small_, small_->FontSize, ImVec2(a.x + 6, a.y + 3), hot ? hem::kAmber : hem::kTextDim, lab);
             if (hot) dl->AddRect(a, b, hem::kAmber, 4.0f, 0, 1.5f);
         }
@@ -1145,6 +1357,8 @@ private:
         ImGui::PushFont(small_);
         const auto& rows = session_.stems();
         const int focus = session_.focusedStem();
+        // the clickable part of a row reaches exactly to the next row
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f * ImGui::GetStyle().CellPadding.y));
         if (ImGui::BeginTable("##stemtable", 4, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableSetupColumn("STEM", ImGuiTableColumnFlags_WidthStretch, 2.2f);
@@ -1177,6 +1391,7 @@ private:
             }
             ImGui::EndTable();
         }
+        ImGui::PopStyleVar();
         ImGui::PopFont();
         ImGui::EndChild();
     }
@@ -1189,21 +1404,24 @@ private:
             w -= sw + 8 * s_;
         }
         ImGui::BeginChild("##report", ImVec2(w, h), ImGuiChildFlags_Borders);
+        const auto pick = [this](int i) -> ImGuiTabItemFlags { return reportPick_ == i ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None; };
         if (ImGui::BeginTabBar("##tabs")) {
             for (auto p : {Preset::GentleClean, Preset::DeepClean}) {
-                if (ImGui::BeginTabItem(p == Preset::GentleClean ? "GENTLE CLEAN REPORT" : "DEEP CLEAN REPORT")) {
+                if (ImGui::BeginTabItem(p == Preset::GentleClean ? "GENTLE CLEAN REPORT" : "DEEP CLEAN REPORT", nullptr, pick(p == Preset::GentleClean ? 0 : 1))) {
                     const RenderView v = session_.render(p);
                     ImGui::BeginChild("##rtext", ImVec2(0, 0), ImGuiChildFlags_None);
                     ImGui::PushFont(small_);
+                    ImGui::PushTextWrapPos(0.0f); // a line longer than the page goes on in the next one
                     if (v.state == RenderState::Ready) ImGui::TextUnformatted(v.reportText.c_str());
                     else ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", v.state == RenderState::Running ? "Rendering... the report appears here when it is done."
                                                                        : v.state == RenderState::Failed ? v.error.c_str() : "No render yet.");
+                    ImGui::PopTextWrapPos();
                     ImGui::PopFont();
                     ImGui::EndChild();
                     ImGui::EndTabItem();
                 }
             }
-            if (ImGui::BeginTabItem("HOW TO USE")) {
+            if (ImGui::BeginTabItem("HOW TO USE", nullptr, pick(2))) {
                 ImGui::BeginChild("##help", ImVec2(0, 0), ImGuiChildFlags_None);
                 ImGui::PushFont(small_);
                 ImGui::TextUnformatted(
@@ -1218,6 +1436,7 @@ private:
                     "AI REBUILD (stems only, off unless you turn it on): the AI re-renders every stem it has a model for instead of the normal cleaning.\n"
                     "   It needs the AI_PACK folder next to the program. Each AI stem and a DIFFERENCE file (everything the AI changed) go into HEM_AI_REBUILD.\n"
                     "Arrows jump 5 seconds. Home / Enter goes back to the start (or the loop start). Ctrl+O opens a song.");
+                ImGui::Dummy(ImVec2(1, 2 * s_));
                 ImGui::PopFont();
                 ImGui::EndChild();
                 ImGui::EndTabItem();
@@ -1235,17 +1454,18 @@ private:
         dl->AddLine(a, ImVec2(b.x, a.y), hem::kTitanium);
         dl->AddCircleFilled(ImVec2(a.x + 14 * s_, a.y + h * 0.5f), 4 * s_, statusError_ ? hem::kAmber : hem::kCyan);
         const std::string msg = status_.empty() ? std::string("Ready. Drop a song or a folder of stems to begin.") : status_;
-        dl->AddText(small_, small_->FontSize, ImVec2(a.x + 26 * s_, a.y + (h - small_->FontSize) * 0.5f), statusError_ ? hem::kAmber : hem::kText, msg.c_str());
         const char* keys = "SPACE play  \xC2\xB7  1-5 listen  \xC2\xB7  SHIFT-DRAG loop  \xC2\xB7  WHEEL zoom";
         const float kw = small_->CalcTextSizeA(small_->FontSize, 1e9f, 0, keys).x;
         dl->AddText(small_, small_->FontSize, ImVec2(b.x - kw - 14 * s_, a.y + (h - small_->FontSize) * 0.5f), hem::kTextDim, keys);
+        fit::name(dl, small_, small_->FontSize, ImVec2(a.x + 26 * s_, a.y + (h - small_->FontSize) * 0.5f), b.x - kw - 38 * s_ - a.x - 26 * s_, statusError_ ? hem::kAmber : hem::kText, msg, "##statusHit");
     }
 
     GLFWwindow* win_;
-    float s_;
+    float s_ = 1.0f;
+    float forcedZoom_ = 0.0f; // the layout test's Windows zoom
     Options opt_;
     ImVector<ImWchar> ranges_;
-    ImFont *body_ = nullptr, *small_ = nullptr, *title_ = nullptr, *big_ = nullptr;
+    ImFont *body_ = nullptr, *small_ = nullptr, *title_ = nullptr, *big_ = nullptr, *huge_ = nullptr;
 
     PlaybackEngine engine_;
     StudioSession session_{engine_};
@@ -1254,7 +1474,13 @@ private:
     ListeningLabModel listen_{session_, engine_, model_};
     CompetitionLabModel compete_;
     RestorationView view_{session_, engine_, model_, listen_, compete_};
-    bool quick_ = false;
+    Screen screen_ = Screen::Simple;
+    bool wasBusy_ = false;
+    AutoStep autoSeen_ = AutoStep::Off;
+    std::vector<float> peaks_;             // the start screen's waveform
+    const Overview* peaksOf_ = nullptr;
+    const SimpleState* sampleStart_ = nullptr; // the layout test only: show this instead
+    int reportPick_ = -1;                      // the layout test only: the report tab to open on the quick clean screen
 
     std::string pendingOpen_;
     static constexpr int kNoFocus = -1000;
@@ -1279,10 +1505,283 @@ private:
     float peakDisp_[2] = {0, 0}, rmsDisp_[2] = {0, 0}, peakHold_[2] = {0, 0}, holdAge_[2] = {0, 0};
 };
 
+int StudioApp::checkLayout() {
+    namespace fs = std::filesystem;
+    const auto started = std::chrono::steady_clock::now();
+    const fs::path out = pathFromUtf8(opt_.checkLayout), work = out / "work";
+    std::error_code ec;
+    fs::create_directories(work / "stems", ec);
+    opt_.nullAudio = true;
+    layout::Report report;
+    const auto wins = layout::windows(kSmallestWindowW, kSmallestWindowH);
+    int pages = 0;
+    bool broken = false;
+    layout::listen(true);
+
+    const auto look = [&](const std::string& page, bool everyPicture = false) {
+        ++pages;
+        bool shown = false;
+        double quickest = 1e9; // seconds the page took to put together, the best of all its frames
+        for (const auto& w : wins) {
+            forcedZoom_ = w.zoom;
+            std::vector<layout::Panel> before;
+            std::vector<layout::Fault> restless;
+            for (int k = 0; k < 10; ++k) { // Dear ImGui needs a few frames until every panel has its size; after that nothing may move any more
+                fitTo(w.w, w.h);
+                ImGui_ImplOpenGL3_NewFrame();
+                ImGuiIO& io = ImGui::GetIO();
+                io.DisplaySize = ImVec2(w.w, w.h);
+                io.DisplayFramebufferScale = ImVec2(1, 1);
+                io.DeltaTime = 1.0f / 60.0f;
+                layout::newFrame();
+                ImGui::NewFrame();
+                const auto t0 = std::chrono::steady_clock::now();
+                frame();
+                quickest = std::min(quickest, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                ImGui::Render();
+                auto now = layout::panels();
+                if (k > 6 && restless.empty()) restless = layout::moved(before, now);
+                before = std::move(now);
+            }
+            layout::Count seen;
+            auto faults = layout::judge(&seen);
+            faults.insert(faults.end(), restless.begin(), restless.end());
+            report.add(page, w, faults, seen);
+            const bool sample = w.picture && (everyPicture || (w.w == 1920.0f && w.zoom == 1.5f));
+            if (!sample && (faults.empty() || shown)) continue;
+            shown = shown || !faults.empty();
+            std::string name = (pages < 10 ? "0" : "") + std::to_string(pages) + "_" + page + "_" + w.name + (faults.empty() ? "" : "_FAULT") + ".png";
+            for (char& c : name) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_' && c != '-') c = '_';
+            if (!layout::writePicture(pathToUtf8(out / pathFromUtf8(name)), static_cast<int>(w.w), static_cast<int>(w.h))) { std::fprintf(stderr, "picture %s: FAILED\n", name.c_str()); broken = true; }
+        }
+        std::fprintf(stderr, "%02d %s", pages, report.page(page).c_str());
+        if (quickest > 0.1) { std::fprintf(stderr, "LAYOUT TEST the page is slow: %.2f s for every picture of it: FAIL\n", quickest); broken = true; }
+    };
+    const auto need = [&](const char* what, bool ok, const std::string& why = {}) { // a page that cannot be reached is a failed test, not a skipped one
+        if (ok) return;
+        std::fprintf(stderr, "LAYOUT TEST could not reach: %s %s\n", what, why.c_str());
+        broken = true;
+    };
+    const auto why = [](const std::expected<void, std::string>& r) { return r ? std::string() : r.error(); };
+    const auto run = [&](const char* what, const std::expected<void, std::string>& r) {
+        need(what, r.has_value(), why(r));
+        need(what, model_.waitIdle(1800.0) && model_.error().empty(), model_.error());
+    };
+    static const char* tabs[kWorkspaceTabs] = {"ANALYSIS", "SPECTRAL SURGERY", "WAVEFORM", "STEM VIEW", "COMPETITION LAB", "LISTENING LAB", "REPORTS"};
+    const auto everyTab = [&](const std::string& state, bool everyPicture = false) {
+        for (int i = 0; i < kWorkspaceTabs; ++i) {
+            view_.setTab(static_cast<WorkspaceTab>(i));
+            look("advanced, " + state + ", " + tabs[i], everyPicture && i == 0);
+            need("the tab the page is named after", view_.tab() == static_cast<WorkspaceTab>(i), state + ", " + tabs[i]);
+        }
+    };
+
+    // ---- nothing open
+    screen_ = Screen::Simple;
+    look("start, nothing open");
+    switchScreen(Screen::Workspace);
+    everyTab("nothing open");
+    switchScreen(Screen::Quick);
+    for (reportPick_ = 0; reportPick_ < 3; ++reportPick_) look("quick clean, nothing open, report " + std::to_string(reportPick_ + 1));
+    reportPick_ = -1;
+    switchScreen(Screen::Simple);
+
+    // ---- a song with a long name
+    const std::string song = pathToUtf8(work / pathFromUtf8("The Longest Song Name Anybody Ever Gave a File (Final Master v7, Radio Edit, Louder, With the New Vocals) \xC3\x9C\xC3\xB1\xC3\xAE - Copy (3).wav"));
+    need("the test song", layout::writeSong(song, 32.0, 1));
+    openSong(song);
+    need("the open song", session_.song().loaded, status_);
+    look("start, song open", true);
+    const SimpleState base = simpleState();
+    std::vector<validation::Spot> two{{8.4, "click", 0}, {22.0, "click", 1}}, many;
+    for (int i = 0; i < 40; ++i) many.push_back({0.5 + 0.78 * i, "crackle", i % 2});
+    const std::string longReason = "The app's own check hears 12 new crackles and 3 new clicks there. One change is longer than usual: an S sound turned down 4.2 dB at 0:55 for 0.169 s. "
+                                   "The check counts more than before (pulses 2 to 5), but the repair did not make them: they were in the song and stand out more now.";
+    const std::string list = "125 crackles, 12 clicks, 8 pulses, 3 clipped peaks, a low hum, hiss, ringing, shimmer and harsh S sounds";
+    const auto sample = [&](const char* name, const std::function<void(SimpleState&)>& change, bool everyPicture = false) {
+        SimpleState st = base;
+        change(st);
+        sampleStart_ = &st;
+        look(std::string("start, ") + name, everyPicture);
+        sampleStart_ = nullptr;
+    };
+    const auto finished = [&](SimpleState& st) {
+        st.done = st.canAfter = st.canFolder = true;
+        st.headline = "Done. Fixed: 4 crackles, 2 clicks and harsh S sounds";
+        st.detail = "Press BEFORE and AFTER to compare. Both play at the same loudness.";
+        st.file = "New file: " + base.song + "_RESTORED.wav";
+        st.bottom = "All done. Press BEFORE and AFTER to hear the difference.";
+    };
+    sample("fixing, just begun", [](SimpleState& st) { st.fixing = true; st.canFix = false; st.step = "Step 1 of 4: finding the problems"; st.timeLeft = timeLeftText(-1.0); st.progress = 0.004; st.bottom = "Working on your song. Nothing to press."; });
+    sample("fixing, half way", [](SimpleState& st) { st.fixing = true; st.canFix = false; st.step = "Step 2 of 4: fixing"; st.timeLeft = timeLeftText(740.0); st.progress = 0.47; st.position = 12.0; st.playing = true; }, true);
+    sample("fixing, a job from the advanced screen", [](SimpleState& st) { st.fixing = st.stopping = true; st.canFix = false; st.step = "Working on what you started on the ADVANCED screen"; st.timeLeft = timeLeftText(3500.0); st.progress = 1.0; });
+    sample("done", [&](SimpleState& st) { finished(st); st.hearingAfter = true; });
+    sample("done, long list", [&](SimpleState& st) { finished(st); st.headline = "Done. Fixed: " + list; });
+    sample("done, listen at two spots", [&](SimpleState& st) { finished(st); st.hearingAfter = true; st.position = 14.0; st.spots = two; st.reason = "The app's own check hears 2 new clicks there."; st.bottom = "The app's own check found something. Click a time or an orange mark and listen before you use this file."; }, true);
+    sample("done, listen at forty spots", [&](SimpleState& st) { finished(st); st.spots = many; st.reason = longReason; });
+    sample("already clean, new file saved", [&](SimpleState& st) { finished(st); st.nothingToHear = true; st.headline = "This song was already clean."; st.detail = "You probably won't hear a difference. Only tiny things were touched: " + list + "."; st.file = "A new file was saved anyway: " + base.song + "_RESTORED.wav"; });
+    sample("already clean, no new file", [&](SimpleState& st) { finished(st); st.canAfter = false; st.nothingToHear = true; st.headline = "This song was already clean."; st.detail = "You probably won't hear a difference. The scan found nothing to fix."; st.file = "No new file was saved. Your song is as it was."; });
+    sample("did not work", [&](SimpleState& st) { finished(st); st.canAfter = false; st.trouble = true; st.headline = "That did not work. No new file was saved."; st.detail = "AUTO stopped: export failed: cannot write C:/Users/A Person With a Long Name/Music/A Folder With a Long Name/" + base.song; st.file = "Your song is as it was."; st.bottom = "Audio output problem: no device could be opened (the loudspeakers are in use by another program). You can still render and save files."; });
+
+    // ---- the full screen before, during and after the work
+    switchScreen(Screen::Workspace);
+    everyTab("song open");
+    const Progress half{true, 0.47, 740.0}, early{true, 0.01, -1.0};
+    view_.setTab(WorkspaceTab::Analysis);
+    status("Analyzing the whole song...", false);
+    view_.setLayoutSample(nullptr, &early);
+    look("advanced, working, just begun");
+    status("AUTO 2/4: repairing what the scan found (every stage checked against the Musical DNA)...", false);
+    view_.setLayoutSample(nullptr, &half);
+    look("advanced, working, half way");
+    view_.setLayoutSample(nullptr, nullptr);
+    run("ANALYZE", model_.startAnalyze());
+    look("advanced, planned, ANALYSIS");
+    need("the assistant", model_.diagnose("I hear clicks and the voice is harsh on every S").has_value());
+    view_.setTab(WorkspaceTab::Reports);
+    for (int i = 0; i < 5; ++i) { view_.setReport(i); look("advanced, planned, REPORTS " + std::to_string(i + 1)); }
+    {
+        const auto box = surgeon::parseBox("3.10-3.42,2300-3700,down");
+        need("a box", box && model_.addBox(*box));
+        view_.setTab(WorkspaceTab::Spectral);
+        look("advanced, boxes drawn, SPECTRAL SURGERY");
+        view_.selectBox(0);
+        look("advanced, box selected, SPECTRAL SURGERY");
+        view_.selectBox(-1);
+        need("no boxes", model_.clearBoxes().has_value());
+    }
+    run("AUTO RESTORE", model_.startAuto());
+    need("AUTO RESTORE", model_.autoStep() == AutoStep::Done || model_.autoStep() == AutoStep::NothingToDo, model_.autoText());
+    for (int i = 0; i < 2000 && model_.spectrumPending(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); model_.update(); }
+    look("advanced, just finished"); // the screen goes to the result by itself, once
+    everyTab("restored", true);
+    for (const double len : {0.25, 3.0}) { // zoomed in: longer times on the ruler, and one that ends right at the edge
+        view_.setView(14.0, len);
+        for (const auto t : {WorkspaceTab::Analysis, WorkspaceTab::Spectral, WorkspaceTab::Waveform}) {
+            view_.setTab(t);
+            look("advanced, zoomed in to " + std::to_string(static_cast<int>(len * 1000.0)) + " ms, " + tabs[static_cast<int>(t)]);
+        }
+    }
+    view_.setView(0.0, session_.song().durationSeconds);
+    view_.setTab(WorkspaceTab::Reports);
+    for (int i = 0; i < 5; ++i) { view_.setReport(i); look("advanced, restored, REPORTS " + std::to_string(i + 1)); }
+    {
+        Summary warn = model_.summary();
+        warn.reason = longReason;
+        warn.spots = many;
+        view_.setLayoutSample(&warn, nullptr);
+        everyTab("listen at forty spots", true);
+        view_.setLayoutSample(nullptr, nullptr);
+    }
+    switchScreen(Screen::Simple);
+    look("start, after a real AUTO RESTORE");
+
+    // ---- the blind tests
+    switchScreen(Screen::Workspace);
+    static const char* kinds[3] = {"ABX", "preference", "MUSHRA"};
+    for (int k = 0; k < 3; ++k) {
+        view_.setTab(WorkspaceTab::Listening);
+        view_.setListeningKind(k);
+        look(std::string("advanced, blind test, choosing, ") + kinds[k]);
+        ListeningSetup st;
+        st.kind = k == 0 ? listening::Kind::Abx : k == 1 ? listening::Kind::Preference : listening::Kind::Mushra;
+        st.stimuli = {"original", model_.result() ? "restored" : "anchor_3k5"};
+        st.repeats = 1;
+        st.seed = 1;
+        const auto r = listen_.start(st);
+        need("the blind test", r.has_value(), why(r));
+        look(std::string("advanced, blind test, running, ") + kinds[k]);
+        for (int i = 0; i < 100 && listen_.running(); ++i) {
+            if (k == 0) (void)listen_.answerAbx(0);
+            else if (k == 1) (void)listen_.answerPreference(2);
+            else (void)listen_.answerMushra(std::vector<double>(listen_.session()->config().stimuli.size(), 80.0));
+        }
+        need("the end of the blind test", listen_.finished());
+        look(std::string("advanced, blind test, finished, ") + kinds[k]);
+        listen_.abort();
+    }
+
+    // ---- the competition lab
+    view_.setTab(WorkspaceTab::Competition);
+    need("the competition lab", compete_.start(true, pathToUtf8(work)).has_value());
+    look("advanced, COMPETITION LAB, running");
+    compete_.waitIdle(1800.0);
+    need("the competition lab's result", compete_.result() != nullptr, compete_.progressText());
+    look("advanced, COMPETITION LAB, results");
+
+    // ---- quick clean, with a song and with stems
+    switchScreen(Screen::Quick);
+    look("quick clean, song open");
+    for (const double len : {0.25, 3.0}) {
+        viewStart_ = 14.0;
+        viewLen_ = len;
+        look("quick clean, zoomed in to " + std::to_string(static_cast<int>(len * 1000.0)) + " ms");
+    }
+    viewStart_ = 0.0;
+    viewLen_ = session_.song().durationSeconds;
+    session_.startRender(Preset::GentleClean);
+    session_.startRender(Preset::DeepClean);
+    look("quick clean, rendering");
+    session_.waitForRenders(1800.0);
+    for (reportPick_ = 0; reportPick_ < 3; ++reportPick_) look("quick clean, rendered, report " + std::to_string(reportPick_ + 1), reportPick_ == 0);
+    reportPick_ = -1;
+    selectSource(Source::DeepRemoved);
+    look("quick clean, listening to what was removed");
+    unsigned seed = 2;
+    for (const char* s : {"Vocals", "Backing Vocals and Harmonies", "Drums", "Bass", "Synth", "Other"})
+        need("a stem", layout::writeSong(pathToUtf8(work / "stems" / pathFromUtf8("The Longest Song Name Anybody Ever Gave a File (" + std::string(s) + ").wav")), 6.0, seed++));
+    openStems(pathToUtf8(work / "stems"));
+    need("the stems", session_.stemMode(), status_);
+    look("quick clean, stems open");
+    focusStem(1);
+    look("quick clean, one stem alone");
+    focusStem(-1);
+    session_.startRender(Preset::GentleClean);
+    session_.startRender(Preset::DeepClean);
+    session_.waitForRenders(1800.0);
+    look("quick clean, stems rendered");
+    switchScreen(Screen::Simple);
+    look("start, stems open");
+    switchScreen(Screen::Workspace);
+    everyTab("stems open");
+
+    layout::listen(false);
+    session_.closeSong();
+    fs::remove_all(work, ec);
+    const std::string missing = broken ? "LAYOUT TEST: some pages could not be reached or drawn (see above): FAIL\n" : "";
+    std::ofstream(out / "layout_report.txt", std::ios::binary) << report.text() << missing;
+    std::fprintf(stderr, "%s%s", report.total().c_str(), missing.c_str()); // the pages were printed as they were looked at
+    std::fprintf(stderr, "layout test took %.0f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+    return report.faults() + (broken ? 1 : 0);
+}
+
 StudioApp* g_app = nullptr;
 void dropCallback(GLFWwindow*, int count, const char** paths) {
     if (g_app && count > 0) g_app->onDrop(paths[0]);
 }
+// The first window: 1600 x 940 at the Windows zoom, in the middle of the screen. When that does not fit it opens maximized, and going back
+// from that gives a window of 85% of the screen.
+void placeWindow(GLFWwindow* win) {
+    glfwSetWindowSizeLimits(win, kSmallestWindowW, kSmallestWindowH, GLFW_DONT_CARE, GLFW_DONT_CARE);
+    GLFWmonitor* mon = glfwGetPrimaryMonitor();
+    if (!mon) return;
+    int ax = 0, ay = 0, aw = 0, ah = 0, l = 0, t = 0, r = 0, b = 0;
+    glfwGetMonitorWorkarea(mon, &ax, &ay, &aw, &ah);
+    glfwGetWindowFrameSize(win, &l, &t, &r, &b);
+    if (aw <= 0 || ah <= 0) return;
+    float sx = 1.0f, sy = 1.0f;
+    glfwGetWindowContentScale(win, &sx, &sy);
+    const float zoom = std::clamp(std::max(sx, sy), 1.0f, 4.0f);
+    int w = static_cast<int>(kFullLayoutW * zoom), h = static_cast<int>(kFullLayoutH * zoom);
+    const bool fits = w + l + r <= aw && h + t + b <= ah;
+    if (!fits) { w = std::min(w, aw * 85 / 100); h = std::min(h, ah * 85 / 100); }
+    w = std::max(w, kSmallestWindowW);
+    h = std::max(h, kSmallestWindowH);
+    glfwSetWindowSize(win, w, h);
+    glfwSetWindowPos(win, ax + std::max(l, (aw - w) / 2), ay + std::max(t, (ah - h) / 2));
+    if (!fits) glfwMaximizeWindow(win);
+}
+
 void errorCallback(int code, const char* desc) { std::fprintf(stderr, "GLFW error %d: %s\n", code, desc); }
 
 } // namespace
@@ -1317,15 +1816,9 @@ int main(int argc, char** argv) {
     }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
-    glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
-    float scale = 1.0f;
-    if (GLFWmonitor* mon = glfwGetPrimaryMonitor()) {
-        float sx = 1.0f, sy = 1.0f;
-        glfwGetMonitorContentScale(mon, &sx, &sy);
-        scale = std::clamp(std::max(sx, sy), 1.0f, 3.0f);
-    }
+    glfwWindowHint(GLFW_SCALE_TO_MONITOR, opt.width > 0 ? GLFW_FALSE : GLFW_TRUE); // a window dragged to a monitor with another zoom changes its size with it
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE); // shown when its size and place are right
     const int w = opt.width > 0 ? opt.width : 1600, h = opt.height > 0 ? opt.height : 940;
-    if (opt.width > 0) glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);
     GLFWwindow* win = glfwCreateWindow(w, h, "HEM CounterWave Studio " CW_VERSION " \xE2\x80\x94 Hybrid Elite Mafia", nullptr, nullptr);
     if (!win) {
 #ifdef _WIN32
@@ -1334,6 +1827,7 @@ int main(int argc, char** argv) {
         glfwTerminate();
         return 1;
     }
+    if (opt.width <= 0) placeWindow(win);
     glfwMakeContextCurrent(win);
     glfwSwapInterval(1);
 
@@ -1344,35 +1838,50 @@ int main(int argc, char** argv) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     ImGui_ImplGlfw_InitForOpenGL(win, true);
     ImGui_ImplOpenGL3_Init("#version 130");
-    hem::applyTheme(scale);
 
-    auto* app = new StudioApp(win, scale, opt);
+    auto* app = new StudioApp(win, opt);
     g_app = app;
-    app->loadFonts();
-    glfwSetDropCallback(win, dropCallback);
-
-    int frameNo = 0;
-    bool quit = false;
-    while (!glfwWindowShouldClose(win) && !quit) {
-        // near-zero CPU when idle; full frame rate while playing or rendering
-        if (app->busy() || !opt.screenshot.empty()) glfwPollEvents();
-        else glfwWaitEventsTimeout(0.25);
-        if (glfwGetWindowAttrib(win, GLFW_ICONIFIED)) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplGlfw_NewFrame();
-        ImGui::NewFrame();
-        app->frame();
-        ImGui::Render();
-        int fw = 0, fh = 0;
-        glfwGetFramebufferSize(win, &fw, &fh);
-        glViewport(0, 0, fw, fh);
-        const ImVec4 bg = hem::toVec(hem::kObsidian);
-        glClearColor(bg.x, bg.y, bg.z, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        quit = app->automation(frameNo, fw, fh);
-        glfwSwapBuffers(win);
-        ++frameNo;
+    int failed = 0;
+    if (!opt.checkLayout.empty()) {
+        failed = app->checkLayout();
+    } else {
+        glfwSetDropCallback(win, dropCallback);
+        glfwShowWindow(win);
+        int frameNo = 0;
+        bool quit = false, drawing = false;
+        const std::function<void()> drawFrame = [&] {
+            int fw = 0, fh = 0, ww = 0, wh = 0;
+            glfwGetFramebufferSize(win, &fw, &fh);
+            glfwGetWindowSize(win, &ww, &wh);
+            if (drawing || fw <= 0 || fh <= 0 || ww <= 0 || wh <= 0) return;
+            drawing = true;
+            app->fitTo(static_cast<float>(ww), static_cast<float>(wh)); // the zoom or the window size may have changed since the last frame
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplGlfw_NewFrame();
+            ImGui::NewFrame();
+            app->frame();
+            ImGui::Render();
+            glViewport(0, 0, fw, fh);
+            const ImVec4 bg = hem::toVec(hem::kObsidian);
+            glClearColor(bg.x, bg.y, bg.z, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            quit = quit || app->automation(frameNo, fw, fh);
+            glfwSwapBuffers(win);
+            ++frameNo;
+            drawing = false;
+        };
+        // Windows does not come back from glfwPollEvents while the window edge is being dragged: draw from here, so the page follows the edge.
+        glfwSetWindowUserPointer(win, const_cast<std::function<void()>*>(&drawFrame));
+        glfwSetWindowRefreshCallback(win, [](GLFWwindow* w0) { (*static_cast<std::function<void()>*>(glfwGetWindowUserPointer(w0)))(); });
+        while (!glfwWindowShouldClose(win) && !quit) {
+            // near-zero CPU when idle; full frame rate while playing or rendering
+            if (app->busy() || !opt.screenshot.empty()) glfwPollEvents();
+            else glfwWaitEventsTimeout(0.25);
+            if (glfwGetWindowAttrib(win, GLFW_ICONIFIED)) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
+            drawFrame();
+        }
+        glfwSetWindowRefreshCallback(win, nullptr);
     }
     app->shutdown();
     g_app = nullptr;
@@ -1382,5 +1891,5 @@ int main(int argc, char** argv) {
     ImGui::DestroyContext();
     glfwDestroyWindow(win);
     glfwTerminate();
-    return 0;
+    return failed > 0 ? 1 : 0;
 }

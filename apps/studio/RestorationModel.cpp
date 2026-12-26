@@ -4,12 +4,14 @@
 
 #include "core/audio/WavFile.h"
 #include "core/budget/CorrectionBudget.h"
+#include "core/numerics/Parallel.h"
 #include "core/residual/CounterWave.h"
 #include "core/validation/Validation.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -107,6 +109,11 @@ const char* toString(WorkState s) noexcept {
     return "";
 }
 
+// The RESULT page. Slow: which repairs overlap is measured over the whole song.
+static std::string reportOf(const continuum::Result& r) {
+    return continuum::toPlainText(r) + (r.ledger ? residual::toPlainText(*r.ledger) : std::string());
+}
+
 struct RestorationModel::Job {
     enum class Kind { Analyze, Restore, Validate } kind = Kind::Analyze;
     std::shared_ptr<const AudioBuffer> x;
@@ -115,8 +122,11 @@ struct RestorationModel::Job {
     std::unique_ptr<continuum::Result> result; // output (restore)
     std::shared_ptr<const SpectrumImage> specRestored, specDiff; // output (restore)
     std::array<ModuleState, kRackSize> mods{};                  // the rack as it was when RESTORE was pressed (settings.boxes: the boxes)
-    std::shared_ptr<const AudioBuffer> restored; // input (validate)
+    std::shared_ptr<const continuum::Result> check; // input (validate)
     std::unique_ptr<validation::RealSongReport> report;
+    validation::AudibleChange audible; // output (restore)
+    std::shared_ptr<const std::string> resultText; // output (restore)
+    par::Meter meter;                  // how much of the work is done
     std::string error;
     std::atomic<bool> done{false};
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
@@ -224,6 +234,24 @@ void RestorationModel::measureLoudness(bool restored) {
     (restored ? loudRestored_ : loudOriginal_) = v;
 }
 
+double RestorationModel::matchedDb(bool restored) const {
+    if (!result_ || !loudOriginal_.valid || !loudRestored_.valid || loudOriginal_.lufs < -60.0 || loudRestored_.lufs < -60.0) return 0.0;
+    const double louder = loudRestored_.lufs - loudOriginal_.lufs; // of AFTER
+    if (std::fabs(louder) < 0.05) return 0.0;                       // the same already: both play untouched
+    return restored ? std::min(0.0, -louder) : std::min(0.0, louder);
+}
+
+void RestorationModel::applyGains() {
+    engine_.setInputGainDb(matched_ ? matchedDb(false) : inGainDb_);
+    engine_.setOutputGainDb(matched_ ? matchedDb(true) : outGainDb_);
+}
+
+void RestorationModel::setMatchedListening(bool on) {
+    if (matched_ == on) return;
+    matched_ = on;
+    applyGains();
+}
+
 bool RestorationModel::update() {
     bool changed = false;
     if (session_.songSerial() != serial_) {
@@ -272,6 +300,8 @@ bool RestorationModel::update() {
             for (const auto& a : v.plan->actions)
                 if (a.approved) slots += (slots.empty() ? "" : ", ") + a.id;
             v.seconds = j->seconds;
+            v.audible = j->audible;
+            v.report = j->resultText;
             v.label = "Restore " + std::to_string(++restoreCounter_) + ": " + slots + " (master " + fmt1(j->mods.back().power ? j->mods.back().strengthPct : 0.0) + "%)";
             // a new restore drops anything that was undone (no redo past a new version), and keeps the newest few
             if (current_ + 1 < static_cast<int>(versions_.size())) versions_.erase(versions_.begin() + (current_ + 1), versions_.end());
@@ -285,7 +315,121 @@ bool RestorationModel::update() {
         }
         if (autoRunning()) advanceAuto();
     }
+    followProgress();
     return changed;
+}
+
+namespace {
+// What the steps of AUTO RESTORE take, measured on 102 s pieces of 15 real songs (1.3.3): scan 27%, repair 36%, check 37%. Only the start
+// of the count depends on it: the time left follows how fast this song really goes.
+constexpr double kAutoPart[3] = {0.27, 0.36, 0.37};
+} // namespace
+
+void RestorationModel::followProgress() {
+    if (!job_) { progress_ = {}; finishAt_ = -1.0; return; }
+    const auto now = std::chrono::steady_clock::now();
+    const bool autoRun = autoRunning();
+    if (!progress_.running) {
+        progress_ = {};
+        progress_.running = true;
+        progressFrom_ = progressAt_ = now;
+        finishAt_ = -1.0;
+    }
+    const int step = auto_ == AutoStep::Restoring ? 1 : auto_ == AutoStep::Validating ? 2 : 0;
+    const double before = !autoRun ? 0.0 : step == 0 ? 0.0 : step == 1 ? kAutoPart[0] : kAutoPart[0] + kAutoPart[1];
+    const double share = std::clamp(before + (autoRun ? kAutoPart[step] : 1.0) * std::clamp(job_->meter.share(), 0.0, 1.0), 0.0, 1.0);
+    progress_.share = std::max(progress_.share, share); // never goes back
+    const double elapsed = std::chrono::duration<double>(now - progressFrom_).count(), dt = std::chrono::duration<double>(now - progressAt_).count();
+    progressAt_ = now;
+    if (elapsed < 2.0 || share < 0.02) return; // too early to say
+    const double finish = elapsed / share;
+    finishAt_ = finishAt_ < 0.0 ? finish : finishAt_ + (finish - finishAt_) * std::min(1.0, dt / 5.0); // follows within about 5 s, so the number does not jump about
+    progress_.secondsLeft = std::max(0.0, finishAt_ - elapsed);
+}
+
+std::string timeLeftText(double s) {
+    if (s < 0.0) return "working out the time";
+    if (s < 5.0) return "almost done";
+    if (s < 55.0) return "about " + std::to_string(5 * static_cast<int>(s / 5.0 + 0.999)) + " seconds left";
+    if (s < 90.0) return "about 1 minute left";
+    return "about " + std::to_string(static_cast<int>(s / 60.0 + 0.5)) + " minutes left";
+}
+
+std::string RestorationModel::repairedList() const {
+    if (!result_) return {};
+    std::vector<std::string> items;
+    for (const auto& st : result_->stages) {
+        if (st.status.rfind("kept", 0) != 0 && st.status.rfind("backed off", 0) != 0) continue;
+        const auto n = st.eventsAtRun;
+        const auto count = [&](const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); };
+        std::string t;
+        if (st.id == "declip") t = "clipped peaks";
+        else if (st.id == "declick") t = count("click", "clicks");
+        else if (st.id == "decrackle") t = count("crackle", "crackles");
+        else if (st.id == "dethump") t = count("thump", "thumps");
+        else if (st.id == "dropout") t = count("dropout", "dropouts");
+        else if (st.id == "hum") t = "hum";
+        else if (st.id == "alias") t = "mirror tones";
+        else if (st.id == "comb") t = "comb ringing";
+        else if (st.id == "surgeon") t = count("box you drew", "boxes you drew");
+        else if (st.id == "denoise") t = "hiss";
+        else if (st.id == "spectral") { // the S sounds are counted; the rest of that step is not
+            const std::size_t ss = result_->budgetBasis.sSounds.size();
+            if (!ss) items.emplace_back("haze");
+            t = ss ? std::to_string(ss) + (ss == 1 ? " harsh S sound" : " harsh S sounds") : "ringing";
+        }
+        else if (st.id == "warble") t = "warble";
+        else if (st.id == "stereo") t = "stereo faults";
+        else t = st.name;
+        items.push_back(t);
+    }
+    std::string out;
+    for (std::size_t i = 0; i < items.size(); ++i) out += (i == 0 ? "" : i + 1 == items.size() ? " and " : ", ") + items[i];
+    return out;
+}
+
+Summary RestorationModel::summary() const {
+    Summary s;
+    if (job_ || !source_) return s;
+    static const char* clean = "This song was already clean.";
+    static const char* same = "You probably won't hear a difference.";
+    if (result_) {
+        s.ready = true;
+        const auto* v = version(current_);
+        const bool heard = !v || v->audible.probablyHeard;
+        if (!repaired_) {
+            s.nothingToHear = true;
+            s.headline = "Nothing was changed. Your song is exactly as it was.";
+            s.detail = "The repairs it tried did not pass the safety checks, so none was used.";
+            s.file = autoFiles_.empty() ? "No new file was saved." : "No new song was saved, only the reports.";
+        } else {
+            const std::string list = repairedList();
+            s.nothingToHear = !heard;
+            s.headline = heard ? "Done. Fixed: " + list : clean;
+            s.detail = heard ? "Press BEFORE and AFTER to compare. Both play at the same loudness." : std::string(same) + " Only tiny things were touched: " + list + ".";
+            s.saved = v && !v->savedAs.empty();
+            s.file = !s.saved ? "Not saved yet: press EXPORT on the ADVANCED screen."
+                   : heard    ? "New file: " + v->savedAs
+                              : "A new file was saved anyway: " + v->savedAs;
+        }
+        if (validation_) {
+            s.warning = validation::warningText(*validation_);
+            s.reason = validation::warningReason(*validation_);
+            s.spots = validation_->spots;
+        }
+        return s;
+    }
+    if (!plan_) return s;
+    s.ready = true;
+    bool any = false;
+    for (const auto& a : plan_->actions) any = any || (a.proposed && (!a.generative || generative_));
+    if (!any) {
+        s.nothingToHear = true;
+        s.headline = clean;
+        s.detail = std::string(same) + " The scan found nothing to fix.";
+        s.file = "No new file was saved. Your song is as it was.";
+    }
+    return s;
 }
 
 std::expected<void, std::string> RestorationModel::startAuto() {
@@ -329,7 +473,7 @@ void RestorationModel::advanceAuto() {
         }
         if (approved == 0) {
             auto_ = AutoStep::NothingToDo;
-            autoMsg_ = "The scan found nothing to repair. The song is left exactly as it was; nothing was written.";
+            autoMsg_ = "This song was already clean. You probably won't hear a difference. The scan found nothing to repair; nothing was written.";
             return;
         }
         auto& master = mods_[static_cast<std::size_t>(kRackSize - 1)];
@@ -356,9 +500,12 @@ void RestorationModel::advanceAuto() {
         if (!repaired_)
             autoMsg_ = "Done, but nothing was repaired: no repair passed the safety checks, so the song is as it was. Only the reports were saved next to the song (" +
                        std::to_string(autoFiles_.size()) + " files).";
-        else
-            autoMsg_ = "Done. " + std::to_string(kept) + " of " + std::to_string(total) + " repairs kept (removed " + fmt1(removedDb_) +
-                       " dB re song). Restored song, DIFFERENCE and reports saved next to the song (" + std::to_string(autoFiles_.size()) + " files).";
+        else {
+            const auto r = summary();
+            autoMsg_ = std::string(r.nothingToHear ? "Done. This song was already clean. You probably won't hear a difference. " : "Done. ") + (r.warning.empty() ? "" : r.warning + " ") +
+                       std::to_string(kept) + " of " + std::to_string(total) + " repairs kept (removed " + fmt1(removedDb_) +
+                       " dB re song). Next: compare A and B. The files are next to your song (" + std::to_string(autoFiles_.size()) + ").";
+        }
         return;
     }
     default:
@@ -424,6 +571,7 @@ void RestorationModel::activateVersion(int index) {
         measureLoudness(true);
         state_ = resultState();
     }
+    applyGains();
     ++specSerial_;
 }
 
@@ -641,12 +789,12 @@ std::expected<void, std::string> RestorationModel::applyPreset(const std::string
 
 void RestorationModel::setInputGainDb(double db) {
     inGainDb_ = std::clamp(db, -24.0, 24.0);
-    engine_.setInputGainDb(inGainDb_);
+    applyGains();
 }
 
 void RestorationModel::setOutputGainDb(double db) {
     outGainDb_ = std::clamp(db, -24.0, 24.0);
-    engine_.setOutputGainDb(outGainDb_);
+    applyGains();
 }
 
 continuum::Settings RestorationModel::settings() const {
@@ -689,10 +837,15 @@ std::string RestorationModel::statusText() const {
     switch (state_) {
     case WorkState::Idle: return "Song loaded. Zero state: every module is bypassed. ANALYZE to scan the whole song.";
     case WorkState::Analyzing: return "Analyzing...";
-    case WorkState::Analyzed: return "Analysis done. Review the plan, switch on the modules you approve, then RESTORE.";
+    case WorkState::Analyzed:
+        if (const auto r = summary(); !r.headline.empty()) return "Scan done. " + r.headline + " " + r.detail;
+        return "Scan done. Next: tick what you want fixed in the RESTORATION PLAN, then press RESTORE.";
     case WorkState::Restoring: return "Restoring...";
     case WorkState::Restored:
-        return "Restored. Compare A ORIGINAL / B RESTORED / DIFFERENCE, then EXPORT. Removed: " + fmt1(removedDb_) + " dB re the song.";
+        return std::string(summary().nothingToHear ? "Restored. This song was already clean. You probably won't hear a difference. "
+                           : summary().saved       ? "Restored and saved. Next: compare A ORIGINAL and B RESTORED. "
+                                                   : "Restored. Next: compare A ORIGINAL and B RESTORED, then press EXPORT. ") +
+               "Removed: " + fmt1(removedDb_) + " dB re the song.";
     case WorkState::NothingRepaired:
         return "Nothing was repaired: no repair passed the safety checks, so the song is as it was (B is the same as A). EXPORT saves only the reports.";
     case WorkState::Failed: return "Failed: " + error_;
@@ -711,6 +864,7 @@ std::expected<void, std::string> RestorationModel::startAnalyze() {
     j->settings.strength = 1.0;
     j->settings.slotStrength.clear();
     job_ = j;
+    if (!autoRunning()) auto_ = AutoStep::Off; // a job of its own: what an earlier AUTO RESTORE said is over
     state_ = WorkState::Analyzing;
     error_.clear();
     plan_.reset();
@@ -731,6 +885,7 @@ std::expected<void, std::string> RestorationModel::startAnalyze() {
     loudRestored_ = {};
     solo_ = 0;
     std::thread([j] {
+        const par::Watch watch(&j->meter);
         auto p = continuum::analyze(*j->x, j->settings);
         if (p) j->plan = std::make_unique<continuum::Plan>(std::move(*p));
         else j->error = p.error();
@@ -778,14 +933,21 @@ std::expected<void, std::string> RestorationModel::startRestore() {
     j->settings = s;
     j->plan = std::move(plan);
     job_ = j;
+    if (!autoRunning()) auto_ = AutoStep::Off;
     state_ = WorkState::Restoring;
     error_.clear();
     std::thread([j] {
-        auto r = continuum::execute(*j->x, *j->plan, j->settings);
+        const par::Watch watch(&j->meter);
+        std::expected<continuum::Result, std::string> r = [&] {
+            const par::Share part(0.97);
+            return continuum::execute(*j->x, *j->plan, j->settings);
+        }();
         if (r) {
             j->result = std::make_unique<continuum::Result>(std::move(*r));
-            j->specRestored = std::make_shared<const SpectrumImage>(computeSpectrum(j->result->restored));
-            j->specDiff = std::make_shared<const SpectrumImage>(computeSpectrum(*j->x, &j->result->restored));
+            par::together({[&] { j->specRestored = std::make_shared<const SpectrumImage>(computeSpectrum(j->result->restored)); },
+                           [&] { j->specDiff = std::make_shared<const SpectrumImage>(computeSpectrum(*j->x, &j->result->restored)); },
+                           [&] { j->audible = validation::audibleChange(*j->x, j->result->restored); },
+                           [&] { j->resultText = std::make_shared<const std::string>(reportOf(*j->result)); }});
         } else {
             j->error = r.error();
         }
@@ -801,10 +963,11 @@ std::expected<void, std::string> RestorationModel::startValidate() {
     auto j = std::make_shared<Job>();
     j->kind = Job::Kind::Validate;
     j->x = source_;
-    j->restored = std::make_shared<const AudioBuffer>(result_->restored);
+    j->check = result_;
     job_ = j;
     std::thread([j] {
-        auto r = validation::validateRealSong(*j->x, *j->restored);
+        const par::Watch watch(&j->meter);
+        auto r = validation::validateRealSong(*j->x, j->check->restored, &j->check->budgetBasis);
         if (r) j->report = std::make_unique<validation::RealSongReport>(std::move(*r));
         else j->error = r.error();
         j->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - j->started).count();
@@ -864,7 +1027,8 @@ bool RestorationModel::planLineApproved(const std::string& slot) const {
 
 std::string RestorationModel::resultText() const {
     if (!result_) return {};
-    return continuum::toPlainText(*result_) + (result_->ledger ? residual::toPlainText(*result_->ledger) : std::string());
+    const auto* v = version(current_);
+    return v && v->report ? *v->report : reportOf(*result_); // never worked out again: the page is drawn many times a second
 }
 
 // ------------------------------------------------------------------ solo
@@ -921,7 +1085,7 @@ std::expected<void, std::string> RestorationModel::applyDiagnosis() {
 
 // ------------------------------------------------------------------ export
 
-std::expected<std::vector<std::string>, std::string> RestorationModel::exportAll(const std::string& folderUtf8) const {
+std::expected<std::vector<std::string>, std::string> RestorationModel::exportAll(const std::string& folderUtf8) {
     if (!result_ || !source_ || !plan_) return std::unexpected("RESTORE first: there is nothing to export yet");
     namespace fs = std::filesystem;
     const auto& song = session_.song();
@@ -939,6 +1103,7 @@ std::expected<std::vector<std::string>, std::string> RestorationModel::exportAll
     if (repaired_) { // nothing repaired: no file may be called restored
         if (auto r = writeWavUtf8(restoredPath, result_->restored, eo); !r) return std::unexpected(r.error());
         written.push_back(restoredPath);
+        if (current_ >= 0) versions_[static_cast<std::size_t>(current_)].savedAs = pathToUtf8(pathFromUtf8(restoredPath).filename());
     }
     if (repaired_ && result_->ledger) {
         if (auto r = writeWavUtf8(base + "_DIFFERENCE.wav", result_->ledger->removedDifference(), eo); !r) return std::unexpected(r.error());

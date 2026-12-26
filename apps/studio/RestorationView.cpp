@@ -1,5 +1,7 @@
 #include "apps/studio/RestorationView.h"
 
+#include "apps/studio/Fit.h"
+#include "apps/studio/SpotLine.h"
 #include "apps/studio/HemTheme.h"
 #include "apps/studio/Media.h"
 
@@ -172,22 +174,14 @@ double RestorationView::xToTime(float x, float x0, float w) const {
 // ------------------------------------------------------------------ widgets
 
 bool RestorationView::button(const char* label, ImVec2 size, bool active, bool enabled, ImU32 accent) {
-    if (accent == 0) accent = hem::kCyan;
-    ImGui::PushStyleColor(ImGuiCol_Button, active ? hem::toVec(hem::rgb(0x00, 0x3C, 0x44)) : hem::toVec(hem::rgb(0x1C, 0x21, 0x29)));
-    ImGui::PushStyleColor(ImGuiCol_Border, active ? hem::toVec(accent) : hem::toVec(hem::kTitanium));
-    ImGui::PushStyleColor(ImGuiCol_Text, !enabled ? hem::toVec(hem::rgb(0x55, 0x5C, 0x68)) : active ? hem::toVec(accent) : hem::toVec(hem::kText));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, active ? 2.0f : 1.0f);
-    ImGui::BeginDisabled(!enabled);
-    const bool pressed = ImGui::Button(label, size);
-    ImGui::EndDisabled();
-    // brushed-metal sheen on the top half
-    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    ImGui::GetWindowDrawList()->AddRectFilledMultiColor(ImVec2(a.x + 1, a.y + 1), ImVec2(b.x - 1, (a.y + b.y) * 0.5f), hem::rgb(255, 255, 255, 14),
-                                                         hem::rgb(255, 255, 255, 14), hem::rgb(255, 255, 255, 0), hem::rgb(255, 255, 255, 0));
-    if (active) ImGui::GetWindowDrawList()->AddRect(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2), accent == hem::kCyan ? hem::kCyanGlow : hem::kAmberGlow, 6.0f, 0, 4.0f);
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(3);
-    return pressed && enabled;
+    return fit::button(label, size, active, enabled, accent == 0 ? hem::kCyan : accent, s_, true);
+}
+
+bool RestorationView::rowButton(const char* label, float gap, bool active, bool enabled, ImU32 accent, float height) {
+    const std::string words = label;
+    const float bw = fit::width(ImGui::GetFont(), ImGui::GetFontSize(), words.substr(0, words.find("##"))) + 22 * s_;
+    if (gap >= 0.0f && ImGui::GetItemRectMax().x + gap + bw <= ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - ImGui::GetStyle().WindowPadding.x + 0.5f) ImGui::SameLine(0, gap);
+    return button(label, ImVec2(bw, height * s_), active, enabled, accent);
 }
 
 bool RestorationView::switchToggle(const char* id, bool on, bool enabled) {
@@ -284,40 +278,57 @@ void RestorationView::draw(const ViewFonts& fonts, float scale, const ViewAction
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float W = vp->Size.x, H = vp->Size.y;
     const float pad = 8.0f * s_;
-    const float headerH = 86.0f * s_, toolH = 44.0f * s_, bottomH = 104.0f * s_, statusH = 24.0f * s_;
+    const float headerH = 74.0f * s_, toolH = 44.0f * s_, bottomH = 118.0f * s_, statusH = 28.0f * s_;
     drawHeader(W, headerH);
     ImGui::SetCursorPos(ImVec2(pad, headerH + pad * 0.5f));
     drawToolbar(W - 2 * pad, toolH);
     const float top = headerH + toolH + pad;
     const float mainH = std::max(300.0f * s_, H - top - bottomH - statusH - 2 * pad);
-    const float rackW = std::clamp(W * 0.22f, 300.0f * s_, 380.0f * s_), rightW = std::clamp(W * 0.235f, 320.0f * s_, 420.0f * s_);
+    const float rackW = std::clamp(W * 0.22f, 340.0f * s_, 420.0f * s_), rightW = std::clamp(W * 0.235f, 370.0f * s_, 460.0f * s_);
     const float centreW = W - rackW - rightW - 4 * pad;
     ImGui::SetCursorPos(ImVec2(pad, top));
     drawRack(rackW, mainH + pad + bottomH);
     ImGui::SetCursorPos(ImVec2(2 * pad + rackW, top));
     drawCentre(centreW, mainH);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(11 * s_, 8 * s_)); // the side and bottom panels hold a lot: less air around it
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * s_, 5 * s_));
     ImGui::SetCursorPos(ImVec2(3 * pad + rackW + centreW, top));
     drawRight(rightW, mainH);
     ImGui::SetCursorPos(ImVec2(2 * pad + rackW, top + mainH + pad));
     drawBottom(centreW + pad + rightW, bottomH);
+    ImGui::PopStyleVar(2);
+    drawStatusBar(W, H, statusH, statusMsg, statusError);
+}
 
-    // status bar
+void RestorationView::drawStatusBar(float W, float H, float h, const std::string& statusMsg, bool statusError) {
     const ImVec2 o = ImGui::GetWindowPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 a(o.x, o.y + H - statusH), b(o.x + W, o.y + H);
+    const ImVec2 a(o.x, o.y + H - h), b(o.x + W, o.y + H);
     dl->AddRectFilled(a, b, hem::kGunmetal);
     dl->AddLine(a, ImVec2(b.x, a.y), hem::kTitanium);
-    const std::string msg = !statusMsg.empty() ? statusMsg : model_.statusText();
-    const bool err = !statusMsg.empty() ? statusError : !model_.error().empty();
-    dl->AddCircleFilled(ImVec2(a.x + 12 * s_, a.y + statusH * 0.5f), 4 * s_, err ? hem::kAmber : model_.busy() ? hem::kCyan : hem::rgb(0x3A, 0x42, 0x52));
-    dl->AddText(f_.small, f_.small->FontSize, ImVec2(a.x + 24 * s_, a.y + (statusH - f_.small->FontSize) * 0.5f), err ? hem::kAmber : hem::kText, msg.c_str());
+    const float ts = f_.small->FontSize, ty = a.y + (h - ts) * 0.5f;
     const double now = ImGui::GetTime();
     if (now - usageAt_ > 1.0) { usage_ = sampler_.sample(); usageAt_ = now; }
-    std::string res = "CPU: " + (usage_.valid ? fmtv("%.0f%%", usage_.cpuPercent) : std::string("n/a")) + "   RAM: " +
-                      (usage_.valid ? fmtv("%.1f GB", usage_.ramGb) + " / " + fmtv("%.0f GB", usage_.totalRamGb) : std::string("n/a")) + "   MODE: " + modeText();
-    const float rw = f_.small->CalcTextSizeA(f_.small->FontSize, 1e9f, 0, res.c_str()).x;
-    dl->AddRectFilled(ImVec2(b.x - rw - 24 * s_, a.y + 1), b, hem::kGunmetal);
-    dl->AddText(f_.small, f_.small->FontSize, ImVec2(b.x - rw - 12 * s_, a.y + (statusH - f_.small->FontSize) * 0.5f), hem::kTextDim, res.c_str());
+    const std::string res = "CPU: " + (usage_.valid ? fmtv("%.0f%%", usage_.cpuPercent) : std::string("n/a")) + "   RAM: " +
+                            (usage_.valid ? fmtv("%.1f GB", usage_.ramGb) + " / " + fmtv("%.0f GB", usage_.totalRamGb) : std::string("n/a")) + "   MODE: " + modeText();
+    const float rw = fit::width(f_.small, ts, res), rx = b.x - rw - 12 * s_;
+    dl->AddText(f_.small, ts, ImVec2(rx, ty), hem::kTextDim, res.c_str());
+
+    // a job is running: how far it is (counted steps) and how long it still takes (measured speed)
+    const float mx = a.x + 24 * s_;
+    float end = rx - 24 * s_;
+    if (const auto p = shownProgress(); p.running) {
+        const std::string left = timeLeftText(p.secondsLeft);
+        const float lw = std::max(fit::width(f_.small, ts, "working out the time"), fit::width(f_.small, ts, "about 59 minutes left")), bw = 220 * s_;
+        const float bx = end - lw - 10 * s_ - bw;
+        dl->AddText(f_.small, ts, ImVec2(end - lw, ty), hem::kAmber, left.c_str());
+        fit::progressBar(dl, ImVec2(bx, a.y + 6 * s_), ImVec2(bx + bw, b.y - 6 * s_), static_cast<float>(p.share), f_.small, ts, s_);
+        end = bx - 18 * s_;
+    }
+    const std::string msg = !statusMsg.empty() ? statusMsg : model_.statusText();
+    const bool err = !statusMsg.empty() ? statusError : !model_.error().empty();
+    dl->AddCircleFilled(ImVec2(a.x + 12 * s_, a.y + h * 0.5f), 4 * s_, err ? hem::kAmber : hem::kCyan);
+    fit::name(dl, f_.small, ts, ImVec2(mx, ty), end - mx, err ? hem::kAmber : hem::kText, msg, "##statusHit");
 }
 
 void RestorationView::drawHeader(float W, float h) {
@@ -343,59 +354,58 @@ void RestorationView::drawHeader(float W, float h) {
 
     // HEM crown + wordmark (left)
     const float lx = o.x + 80 * s_;
-    crown(dl, ImVec2(lx + 26 * s_, o.y + 4 * s_), 34 * s_, 16 * s_);
-    dl->AddText(f_.title, f_.title->FontSize * 1.15f, ImVec2(lx + 4 * s_, o.y + 18 * s_), hem::kText, "HEM");
-    dl->AddText(f_.small, f_.small->FontSize * 0.85f, ImVec2(lx - 4 * s_, o.y + 50 * s_), hem::kTextDim, "HYBRID ELITE MAFIA AUDIO SCIENCES");
+    crown(dl, ImVec2(lx + 22 * s_, o.y + 4 * s_), 30 * s_, 14 * s_);
+    dl->AddText(f_.title, f_.title->FontSize, ImVec2(lx + 8 * s_, o.y + 18 * s_), hem::kText, "HEM");
+    dl->AddText(f_.small, fit::note(f_.small, 0.85f), ImVec2(lx - 4 * s_, o.y + h - 18 * s_), hem::kTextDim, "HYBRID ELITE MAFIA AUDIO SCIENCES");
 
     // title (centre)
     const char* t1 = "COUNTERWAVE";
     const char* t2 = "OMEGA CONTINUUM";
-    const float s1 = f_.title->FontSize * 1.35f, s2 = f_.big->FontSize;
-    const float w1 = f_.title->CalcTextSizeA(s1, 1e9f, 0, t1).x, w2 = f_.big->CalcTextSizeA(s2, 1e9f, 0, t2).x;
-    dl->AddText(f_.title, s1, ImVec2(o.x + (W - w1) * 0.5f + 2, o.y + 4 * s_ + 2), hem::rgb(0, 0, 0, 170), t1);
-    dl->AddText(f_.title, s1, ImVec2(o.x + (W - w1) * 0.5f, o.y + 4 * s_), hem::rgb(0xE6, 0xEA, 0xF0), t1);
-    dl->AddText(f_.big, s2, ImVec2(o.x + (W - w2) * 0.5f, o.y + 6 * s_ + s1), hem::kAmber, t2);
     const char* t3 = "AI MUSIC RESTORATION \xC2\xB7 AUDIO FORENSICS \xC2\xB7 SIGNAL RECONSTRUCTION \xC2\xB7 MUSICAL PRESERVATION \xC2\xB7 100% OFFLINE";
-    const float w3 = f_.small->CalcTextSizeA(f_.small->FontSize * 0.85f, 1e9f, 0, t3).x;
-    dl->AddText(f_.small, f_.small->FontSize * 0.85f, ImVec2(o.x + (W - w3) * 0.5f, o.y + h - f_.small->FontSize - 2 * s_), hem::kTextDim, t3);
+    const float s1 = f_.title->FontSize * 1.1f, s2 = f_.body->FontSize, s3 = fit::note(f_.small, 0.85f);
+    const float w1 = fit::width(f_.title, s1, t1), w2 = fit::width(f_.body, s2, t2), w3 = fit::width(f_.small, s3, t3);
+    dl->AddText(f_.title, s1, ImVec2(o.x + (W - w1) * 0.5f + 2, o.y + 2 * s_ + 2), hem::rgb(0, 0, 0, 170), t1);
+    dl->AddText(f_.title, s1, ImVec2(o.x + (W - w1) * 0.5f, o.y + 2 * s_), hem::rgb(0xE6, 0xEA, 0xF0), t1);
+    dl->AddText(f_.body, s2, ImVec2(o.x + (W - w2) * 0.5f, o.y + 33 * s_), hem::kAmber, t2);
+    dl->AddText(f_.small, s3, ImVec2(o.x + (W - w3) * 0.5f, o.y + h - s3 - 4 * s_), hem::kTextDim, t3);
 
     // right plate
-    const char* r1 = "PROFESSIONAL AUDIO";
-    const char* r2 = "RESTORATION LABORATORY";
-    const std::string r3 = std::string("v") + CW_VERSION;
-    const float rx = o.x + W - 250 * s_;
-    dl->AddRect(ImVec2(rx - 10 * s_, o.y + 8 * s_), ImVec2(o.x + W - 70 * s_, o.y + h - 10 * s_), hem::kTitanium, 4.0f);
-    dl->AddText(f_.small, f_.small->FontSize, ImVec2(rx, o.y + 13 * s_), hem::kText, r1);
-    dl->AddText(f_.small, f_.small->FontSize, ImVec2(rx, o.y + 29 * s_), hem::kText, r2);
-    dl->AddText(f_.small, f_.small->FontSize, ImVec2(rx, o.y + 45 * s_), hem::kCyan, r3.c_str());
+    const float ps = f_.small->FontSize, rx = o.x + W - 250 * s_;
+    dl->AddRect(ImVec2(rx - 10 * s_, o.y + 6 * s_), ImVec2(o.x + W - 70 * s_, o.y + h - 6 * s_), hem::kTitanium, 4.0f);
+    dl->AddText(f_.small, ps, ImVec2(rx, o.y + 10 * s_), hem::kText, "PROFESSIONAL AUDIO");
+    dl->AddText(f_.small, ps, ImVec2(rx, o.y + 26 * s_), hem::kText, "RESTORATION LABORATORY");
+    dl->AddText(f_.small, ps, ImVec2(rx, o.y + 42 * s_), hem::kCyan, "v" CW_VERSION);
 }
 
 void RestorationView::drawToolbar(float w, float h) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::BeginChild("##toolbar", ImVec2(w, h), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
-    const float bh = h - 12 * s_;
-    ImGui::SetCursorPos(ImVec2(8 * s_, 6 * s_));
+    ImGui::PopStyleVar();
+    const float bh = h - 12 * s_, gap = 6 * s_, y = 6 * s_, pad = 13 * s_;
     const bool loaded = session_.song().loaded;
     const bool busy = model_.busy();
-    ImGui::PushFont(f_.big);
-    const float bw = std::min(150.0f * s_, (w - 660 * s_) / 7.4f);
-    if (button("IMPORT", ImVec2(bw, bh), false, !busy)) actions_.importSong();
+    ImGui::PushFont(f_.body);
+    // every button is as wide as its own words; the project name gets what is left between them
+    const auto wide = [&](const char* t) { return fit::width(f_.body, f_.body->FontSize, t) + 2 * pad; };
+    float x = 8 * s_;
+    const auto left = [&](const char* t, bool on, bool enabled, ImU32 accent = 0) {
+        ImGui::SetCursorPos(ImVec2(x, y));
+        const float bw = wide(t);
+        x += bw + gap;
+        return button(t, ImVec2(bw, bh), on, enabled, accent);
+    };
+    if (left("IMPORT", false, !busy)) actions_.importSong();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open a song (WAV, FLAC, MP3). Nothing is processed until you ask.");
-    ImGui::SameLine();
-    if (button("ANALYZE", ImVec2(bw, bh), model_.state() == WorkState::Analyzing, loaded && !busy)) act(model_.startAnalyze(), "Analyzing the whole song...");
-    ImGui::SameLine();
-    if (button("REVIEW PLAN", ImVec2(bw, bh), tab_ == WorkspaceTab::Reports && reportTab_ == 0, model_.plan() != nullptr)) {
+    if (left("ANALYZE", model_.state() == WorkState::Analyzing, loaded && !busy)) act(model_.startAnalyze(), "Analyzing the whole song...");
+    if (left("REVIEW PLAN", tab_ == WorkspaceTab::Reports && reportTab_ == 0, model_.plan() != nullptr)) {
         setTab(WorkspaceTab::Reports);
         reportTab_ = 0;
     }
-    ImGui::SameLine();
-    if (button("RESTORE", ImVec2(bw, bh), model_.state() == WorkState::Restoring, model_.plan() && !busy, hem::kAmber)) act(model_.startRestore(), "Restoring...");
-    ImGui::SameLine();
+    if (left("RESTORE", model_.state() == WorkState::Restoring, model_.plan() && !busy, hem::kAmber)) act(model_.startRestore(), "Restoring...");
     const Source cur = engine_.requestedSource();
-    if (button("COMPARE", ImVec2(bw, bh), cur == Source::Restored, engine_.sourceAvailable(Source::Restored)))
-        selectSource(cur == Source::Restored ? Source::Before : Source::Restored);
+    if (left("COMPARE", cur == Source::Restored, engine_.sourceAvailable(Source::Restored))) selectSource(cur == Source::Restored ? Source::Before : Source::Restored);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch between A ORIGINAL and B RESTORED at the same spot.");
-    ImGui::SameLine();
-    if (button("EXPORT", ImVec2(bw, bh), false, model_.result() != nullptr && !busy)) {
+    if (left("EXPORT", false, model_.result() != nullptr && !busy)) {
         auto r = model_.exportAll();
         if (!r) actions_.status("Export failed: " + r.error(), true);
         else {
@@ -405,43 +415,46 @@ void RestorationView::drawToolbar(float w, float h) {
             platform::revealInFolder(r->front());
         }
     }
-    ImGui::SameLine(0, 18 * s_);
-    if (button("UNDO", ImVec2(bw * 0.7f, bh), false, model_.canUndo())) act(model_.undo(), "Undone: " + std::string(model_.currentVersion() < 0 ? "back to the original" : model_.version(model_.currentVersion())->label));
-    ImGui::SameLine();
-    if (button("REDO", ImVec2(bw * 0.7f, bh), false, model_.canRedo())) act(model_.redo(), "Redone.");
-    ImGui::PopFont();
-    ImGui::SameLine(0, 18 * s_);
-    ImGui::SetCursorPosY((h - f_.small->FontSize) * 0.5f - 6 * s_);
-    ImGui::BeginGroup();
-    ImGui::PushFont(f_.small);
-    ImGui::TextColored(hem::toVec(hem::kTextDim), "PROJECT:");
-    ImGui::SameLine();
-    ImGui::TextColored(hem::toVec(hem::kText), "%s", loaded ? session_.song().name.c_str() : "Untitled (no song)");
-    ImGui::PopFont();
-    ImGui::EndGroup();
-    ImGui::SameLine();
-    ImGui::SetCursorPos(ImVec2(w - 350 * s_, 6 * s_));
-    ImGui::PushFont(f_.big);
+    x += 8 * s_;
+    if (left("UNDO", false, model_.canUndo())) act(model_.undo(), "Undone: " + std::string(model_.currentVersion() < 0 ? "back to the original" : model_.version(model_.currentVersion())->label));
+    if (left("REDO", false, model_.canRedo())) act(model_.redo(), "Redone.");
+
+    // from the right edge
+    float r = w - 8 * s_;
+    const auto right = [&](const char* t, float bw, bool on, bool enabled, ImU32 accent = 0) {
+        r -= bw;
+        ImGui::SetCursorPos(ImVec2(r, y));
+        r -= gap;
+        return button(t, ImVec2(bw, bh), on, enabled, accent);
+    };
+    if (right("SIMPLE SCREEN", wide("SIMPLE SCREEN"), false, true)) actions_.simpleScreen();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to the start screen: OPEN SONG, FIX MY SONG, BEFORE / AFTER, OPEN FOLDER.");
+    if (right("QUICK CLEAN", wide("QUICK CLEAN"), false, !busy)) actions_.quickClean();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The one-click Gentle / Deep Clean screen and stem folders.");
+    const float autoW = std::max(wide("AUTO RESTORE"), wide("AUTO 3/4  STOP")) + 10 * s_;
     if (model_.autoRunning()) {
-        if (button(model_.autoStep() == AutoStep::Analyzing ? "AUTO 1/4  STOP" : model_.autoStep() == AutoStep::Restoring ? "AUTO 2/4  STOP" : "AUTO 3/4  STOP",
-                   ImVec2(190 * s_, bh), true, true, hem::kAmber)) {
+        if (right(model_.autoStep() == AutoStep::Analyzing ? "AUTO 1/4  STOP" : model_.autoStep() == AutoStep::Restoring ? "AUTO 2/4  STOP" : "AUTO 3/4  STOP", autoW, true, true, hem::kAmber)) {
             model_.stopAuto();
             actions_.status("AUTO will stop after the step that is running.", false);
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop the automatic run after the current step (nothing is exported).");
     } else {
-        if (button("AUTO RESTORE", ImVec2(190 * s_, bh), false, loaded && !busy && !session_.stemMode(), hem::kAmber)) {
+        if (right("AUTO RESTORE", autoW, false, loaded && !busy && !session_.stemMode(), hem::kAmber))
             act(model_.startAuto(), "AUTO RESTORE started: scan, repair, check, save. You can walk away.");
-        }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("One press does everything: ANALYZE, approve every proposed repair, RESTORE (every stage checked against\n"
                               "the Musical DNA), VALIDATE, and save the restored song, DIFFERENCE and reports next to the song.");
     }
     ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::SetCursorPos(ImVec2(w - 150 * s_, 6 * s_));
-    if (button("QUICK CLEAN", ImVec2(140 * s_, bh), false, !busy)) actions_.quickClean();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The one-click Gentle / Deep Clean screen and stem folders.");
+
+    // the song's name: what fits between the two rows of buttons, the whole name on hover
+    x += 8 * s_;
+    r -= 8 * s_;
+    const ImVec2 o = ImGui::GetWindowPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float ty = o.y + (h - f_.small->FontSize) * 0.5f, lw = fit::width(f_.small, f_.small->FontSize, "PROJECT:  ");
+    dl->AddText(f_.small, f_.small->FontSize, ImVec2(o.x + x, ty), hem::kTextDim, "PROJECT:");
+    fit::name(dl, f_.small, f_.small->FontSize, ImVec2(o.x + x + lw, ty), r - x - lw, hem::kText, loaded ? session_.song().name : "Untitled (no song)", "##projectHit");
     ImGui::EndChild();
 }
 
@@ -455,6 +468,8 @@ void RestorationView::drawRack(float w, float h) {
     const float rowH = std::max(18.0f * s_, rowsH / static_cast<float>(kRackSize));
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const bool busy = model_.busy();
+    float longest = 0.0f;
+    for (const auto& r : rack()) longest = std::max(longest, fit::width(f_.small, f_.small->FontSize, r.name));
     ImGui::PushFont(f_.small);
     for (const auto& r : rack()) {
         ImGui::PushID(r.number);
@@ -483,18 +498,19 @@ void RestorationView::drawRack(float w, float h) {
         dl->AddText(f_.small, f_.small->FontSize, ImVec2(p.x + rowH + 6 * s_, ty), lit ? hem::kCyan : hem::kTextDim, num);
         const float nameX = p.x + rowH + 28 * s_;
         dl->AddText(f_.small, f_.small->FontSize, ImVec2(nameX, ty), !built ? hem::rgb(0x55, 0x5C, 0x68) : lit ? hem::kText : hem::rgb(0xB8, 0xC0, 0xCC), r.name);
-        const float ctrlX = p.x + rw * 0.56f;
-        const float sW = 30 * s_;
+        const float ctrlX = nameX + longest + 10 * s_; // the sliders start behind the longest name
+        const float sW = 28 * s_;
         if (!built) {
-            dl->AddText(f_.small, f_.small->FontSize * 0.9f, ImVec2(ctrlX, ty + 1), hem::rgb(0x55, 0x5C, 0x68), r.kind == ModuleKind::Off ? "OFF IN THIS VERSION" : r.number == 16 ? "PART OF 01" : "NOT BUILT"); // 16: runs inside IMPULSE ZERO
+            fit::left(dl, f_.small, fit::note(f_.small, 0.9f), ImVec2(ctrlX, ty + 1), p.x + rw - ctrlX, hem::rgb(0x55, 0x5C, 0x68),
+                      r.kind == ModuleKind::Off ? "OFF IN THIS VERSION" : r.number == 16 ? "PART OF 01" : "NOT BUILT"); // 16: runs inside IMPULSE ZERO
             ImGui::SetCursorScreenPos(ImVec2(nameX, p.y));
-            ImGui::InvisibleButton("nb", ImVec2(p.x + rw - nameX, rowH));
+            ImGui::InvisibleButton("##roleHit", ImVec2(p.x + rw - nameX, rowH));
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.role);
         } else if (r.kind == ModuleKind::Service) {
-            dl->AddText(f_.small, f_.small->FontSize * 0.9f, ImVec2(ctrlX, ty + 1), hem::kCyan, "ALWAYS ON (LEDGER)");
+            fit::left(dl, f_.small, fit::note(f_.small, 0.9f), ImVec2(ctrlX, ty + 1), p.x + rw - ctrlX, hem::kCyan, "ALWAYS ON (LEDGER)");
         } else {
             // strength slider + %
-            const float sliderW = p.x + rw - ctrlX - sW - 44 * s_;
+            const float sliderW = p.x + rw - ctrlX - sW - 46 * s_;
             ImGui::SetCursorScreenPos(ImVec2(ctrlX, p.y + (rowH - 14 * s_) * 0.5f));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2 * s_, 0));
             ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, 10 * s_);
@@ -562,25 +578,27 @@ void RestorationView::drawCentre(float w, float h) {
     const SongView& sv = session_.song();
     title("FULL-SONG ANALYSIS & RESTORATION");
     if (sv.loaded) {
-        ImGui::SameLine();
-        ImGui::PushFont(f_.small);
-        const std::string info = sv.name + "  |  " + fmtv("%.1f kHz", sv.sampleRate / 1000.0) + "  |  " + sv.formatLabel + "  |  " +
-                                 (sv.channels == 1 ? "Mono" : sv.channels == 2 ? "Stereo" : "Multichannel") + "  |  " + clock3(sv.durationSeconds);
-        const float iw = ImGui::CalcTextSize(info.c_str()).x;
-        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), w - iw - 16 * s_));
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 3 * s_);
-        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", info.c_str());
-        ImGui::PopFont();
+        const ImVec2 q0 = ImGui::GetItemRectMin(), q1 = ImGui::GetItemRectMax();
+        const std::string facts = "  |  " + fmtv("%.1f kHz", sv.sampleRate / 1000.0) + "  |  " + sv.formatLabel + "  |  " +
+                                  (sv.channels == 1 ? "Mono" : sv.channels == 2 ? "Stereo" : "Multichannel") + "  |  " + clock3(sv.durationSeconds);
+        const float ts = f_.small->FontSize, xEnd = ImGui::GetWindowPos().x + w - 16 * s_, fw = fit::width(f_.small, ts, facts);
+        const float room = xEnd - fw - q1.x - 24 * s_, nw = std::min(room, fit::width(f_.small, ts, sv.name)), ty = q0.y + (q1.y - q0.y - ts) * 0.5f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        fit::name(dl, f_.small, ts, ImVec2(xEnd - fw - nw, ty), nw + 0.5f, hem::kTextDim, sv.name, "##songHit");
+        dl->AddText(f_.small, ts, ImVec2(xEnd - fw, ty), hem::kTextDim, facts.c_str());
     }
     const float transportH = 46.0f * s_, tabsH = 30.0f * s_;
-    const float bodyH = ImGui::GetContentRegionAvail().y - transportH - tabsH - 8 * s_;
+    float bodyH = ImGui::GetContentRegionAvail().y - transportH - tabsH - 2 * ImGui::GetStyle().ItemSpacing.y;
     const float bodyW = ImGui::GetContentRegionAvail().x;
     if (sv.loaded && viewLen_ <= 0.0) viewLen_ = sv.durationSeconds;
     if (sv.loaded) {
         viewLen_ = std::clamp(viewLen_, std::min(sv.durationSeconds, 0.02), sv.durationSeconds);
         viewStart_ = std::clamp(viewStart_, 0.0, sv.durationSeconds - viewLen_);
     }
-    ImGui::BeginChild("##body", ImVec2(bodyW, bodyH), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    drawWarning(bodyW, bodyH);
+    // the pages with words get a scroll bar when they are longer than the space; on the pictures the wheel zooms
+    const bool words = tab_ == WorkspaceTab::Competition || tab_ == WorkspaceTab::Listening || tab_ == WorkspaceTab::StemView;
+    ImGui::BeginChild("##body", ImVec2(bodyW, bodyH), ImGuiChildFlags_None, words ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     switch (tab_) {
     case WorkspaceTab::Analysis: tabAnalysis(bodyW, bodyH); break;
     case WorkspaceTab::Spectral: tabSpectral(bodyW, bodyH); break;
@@ -593,18 +611,39 @@ void RestorationView::drawCentre(float w, float h) {
     ImGui::EndChild();
     // workspace tabs (bottom, as on the mockup)
     static const char* names[kWorkspaceTabs] = {"ANALYSIS", "SPECTRAL SURGERY", "WAVEFORM", "STEM VIEW", "COMPETITION LAB", "LISTENING LAB", "REPORTS"};
-    const float tw = (bodyW - 6 * ImGui::GetStyle().ItemSpacing.x) / static_cast<float>(kWorkspaceTabs);
     ImGui::PushFont(f_.small);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2 * s_, 4 * s_));
+    const float tgap = 6 * s_;
+    float letters = 0.0f; // every tab gets the width of its own words, and the rest is shared out evenly
+    for (const char* n : names) letters += fit::width(f_.small, f_.small->FontSize, n);
+    const float extra = (bodyW - 6 * tgap - letters) / static_cast<float>(kWorkspaceTabs);
     for (int i = 0; i < kWorkspaceTabs; ++i) {
-        if (i) ImGui::SameLine();
-        if (button(names[i], ImVec2(tw, tabsH), static_cast<int>(tab_) == i)) setTab(static_cast<WorkspaceTab>(i));
+        if (i) ImGui::SameLine(0, tgap);
+        if (button(names[i], ImVec2(fit::width(f_.small, f_.small->FontSize, names[i]) + extra, tabsH), static_cast<int>(tab_) == i)) setTab(static_cast<WorkspaceTab>(i));
     }
-    ImGui::PopStyleVar();
     ImGui::PopFont();
     drawTransport(bodyW, transportH);
     ImGui::EndChild();
     tabRequest_ = false;
+}
+
+// What the app's own check found after a restore: in words, with the times to listen at, on every tab.
+void RestorationView::drawWarning(float w, float& bodyH) {
+    const Summary sum = shownSummary();
+    if (sum.reason.empty()) return;
+    const float size = f_.small->FontSize, h = 2 * (size + 6 * s_) + 14 * s_;
+    const ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, b, hem::rgb(0xFF, 0x8C, 0x00, 18), 4 * s_);
+    dl->AddRect(a, b, hem::kAmber, 4 * s_, 0, 1.0f * s_);
+    const double t = spotLine(dl, "##listenAt", f_.small, size, ImVec2(a.x + 10 * s_, a.y + 9 * s_), w - 20 * s_, 2, sum.spots, sum.reason, "Compare A and B.", s_);
+    if (t >= 0.0) {
+        engine_.seekSeconds(std::max(0.0, t - kLeadInSeconds));
+        engine_.play();
+        if (t < viewStart_ || t > viewStart_ + viewLen_) viewStart_ = std::clamp(t - viewLen_ * 0.1, 0.0, std::max(0.0, session_.song().durationSeconds - viewLen_));
+    }
+    const float gap = 6 * s_;
+    ImGui::SetCursorScreenPos(ImVec2(a.x, b.y + gap));
+    bodyH -= h + gap;
 }
 
 void RestorationView::ruler(ImDrawList* dl, ImVec2 a, ImVec2 b) {
@@ -620,7 +659,7 @@ void RestorationView::ruler(ImDrawList* dl, ImVec2 a, ImVec2 b) {
         char lab[32];
         if (step < 1.0) std::snprintf(lab, sizeof lab, "%d:%05.2f", static_cast<int>(t) / 60, std::fmod(t, 60.0));
         else std::snprintf(lab, sizeof lab, "%d:%02d", static_cast<int>(t) / 60, static_cast<int>(t) % 60);
-        dl->AddText(f_.small, f_.small->FontSize, ImVec2(x + 3, a.y), hem::kTextDim, lab);
+        if (x + 3 + fit::width(f_.small, f_.small->FontSize, lab) <= b.x) dl->AddText(f_.small, f_.small->FontSize, ImVec2(x + 3, a.y), hem::kTextDim, lab);
     }
 }
 
@@ -672,11 +711,22 @@ void RestorationView::lane(ImDrawList* dl, ImVec2 a, ImVec2 b, const char* tag, 
         dl->PopClipRect();
     } else if (sv.loaded) {
         const char* why = which == 0 ? "" : model_.busy() && model_.state() == WorkState::Restoring ? "restoring..." : "appears after RESTORE";
-        const float tx = a.x + 24 * s_ + f_.body->CalcTextSizeA(f_.small->FontSize, 1e9f, 0, name).x + f_.small->CalcTextSizeA(f_.small->FontSize, 1e9f, 0, sub).x + 16 * s_;
+        const float tx = a.x + 16 + std::min(18.0f * s_, b.y - a.y - 6) + fit::width(f_.body, f_.small->FontSize, name) + fit::width(f_.small, f_.small->FontSize, sub) + 14 * s_; // behind the title below
         dl->AddText(f_.small, f_.small->FontSize, ImVec2(tx, a.y + 5), hem::rgb(0x55, 0x5C, 0x68), why);
     }
+    if (which == 1 && sv.loaded) // a small orange mark on every spot the check asks you to listen to
+        for (const auto& p : shownSummary().spots) {
+            if (p.sec < viewStart_ || p.sec > viewStart_ + viewLen_) continue;
+            const float x = static_cast<float>(timeToX(p.sec, a.x, b.x - a.x));
+            dl->AddTriangleFilled(ImVec2(x - 5 * s_, b.y - 1), ImVec2(x + 5 * s_, b.y - 1), ImVec2(x, b.y - 9 * s_), hem::kAmber);
+        }
     // tag box + title
     const float bs = std::min(18.0f * s_, b.y - a.y - 6);
+    const ImU32 plate = hem::rgb(0x0C, 0x0E, 0x12, 0xD8); // dark behind the words, so the waveform does not run through them
+    if (ov) {
+        const float tw = 16 + bs + fit::width(f_.body, f_.small->FontSize, name) + fit::width(f_.small, f_.small->FontSize, sub);
+        dl->AddRectFilled(ImVec2(a.x + 2, a.y + 2), ImVec2(a.x + tw + 6 * s_, a.y + 6 + std::max(bs, f_.small->FontSize)), plate, 3.0f);
+    }
     dl->AddRect(ImVec2(a.x + 6, a.y + 4), ImVec2(a.x + 6 + bs, a.y + 4 + bs), hot ? hem::kCyan : hem::kTitanium, 3.0f);
     dl->AddText(f_.small, f_.small->FontSize, ImVec2(a.x + 6 + bs * 0.5f - 4 * s_, a.y + 4 + (bs - f_.small->FontSize) * 0.5f), hot ? hem::kCyan : hem::kText, tag);
     dl->AddText(f_.body, f_.small->FontSize, ImVec2(a.x + 12 + bs, a.y + 5), hem::kText, name);
@@ -684,6 +734,7 @@ void RestorationView::lane(ImDrawList* dl, ImVec2 a, ImVec2 b, const char* tag, 
     dl->AddText(f_.small, f_.small->FontSize, ImVec2(a.x + 16 + bs + nw, a.y + 5), hem::kTextDim, sub);
     if (!note.empty()) {
         const float w = f_.small->CalcTextSizeA(f_.small->FontSize, 1e9f, 0, note.c_str()).x;
+        dl->AddRectFilled(ImVec2(b.x - w - 8 - 6 * s_, a.y + 2), ImVec2(b.x - 2, a.y + 7 + f_.small->FontSize), plate, 3.0f);
         dl->AddText(f_.small, f_.small->FontSize, ImVec2(b.x - w - 8, a.y + 5), hem::kAmber, note.c_str());
     }
 }
@@ -747,14 +798,14 @@ void RestorationView::spectrogram(ImDrawList* dl, ImVec2 a, ImVec2 b, SpectrumKi
                 lastY = y;
                 dl->AddLine(ImVec2(ia.x - 4 * s_, y), ImVec2(ib.x, y), kGrid, 1.0f);
                 const std::string l = hz >= 1000.0 ? fmtv("%.0fk", hz / 1000.0) : fmtv("%.0f", hz);
-                dl->AddText(f_.small, f_.small->FontSize * 0.85f, ImVec2(a.x, y - f_.small->FontSize * 0.45f), hem::kTextDim, l.c_str());
+                dl->AddText(f_.small, fit::note(f_.small, 0.85f), ImVec2(a.x + 6 * s_, y - f_.small->FontSize * 0.45f), hem::kTextDim, l.c_str());
             }
         }
     } else {
         const char* msg = !session_.song().loaded ? "Spectrogram appears when a song is open"
                         : k == SpectrumKind::Original ? (model_.spectrumPending() ? "Measuring the spectrogram..." : "No spectrogram")
                                                       : "Appears after RESTORE";
-        dl->AddText(f_.small, f_.small->FontSize, ImVec2(ia.x + 10 * s_, ia.y + 8 * s_), hem::kTextDim, msg);
+        dl->AddText(f_.small, f_.small->FontSize, ImVec2(ia.x + 6 * s_, ia.y + 11 * s_ + f_.small->FontSize), hem::kTextDim, msg); // under the title
     }
     if (scales) {
         // dB colour bar (the colours the image really uses)
@@ -769,7 +820,7 @@ void RestorationView::spectrogram(ImDrawList* dl, ImVec2 a, ImVec2 b, SpectrumKi
         for (int db = 0; db >= -100; db -= 20) {
             const float y = ib.y - (static_cast<float>(db) + 110.0f) / 110.0f * (ib.y - ia.y);
             const std::string l = fmtv("%.0f", db);
-            dl->AddText(f_.small, f_.small->FontSize * 0.85f, ImVec2(bx + bw + 3 * s_, y - f_.small->FontSize * 0.45f), hem::kTextDim, l.c_str());
+            dl->AddText(f_.small, fit::note(f_.small, 0.85f), ImVec2(bx + bw + 3 * s_, y - f_.small->FontSize * 0.45f), hem::kTextDim, l.c_str());
         }
     }
     const char* kn = k == SpectrumKind::Original ? "SPECTROGRAM \xC2\xB7 A ORIGINAL" : k == SpectrumKind::Restored ? "SPECTROGRAM \xC2\xB7 B RESTORED" : "SPECTROGRAM \xC2\xB7 C DIFFERENCE";
@@ -931,17 +982,15 @@ void RestorationView::tabAnalysis(float w, float h) {
 void RestorationView::tabSpectral(float w, float h) {
     ImGui::PushFont(f_.small);
     const char* labels[3] = {"A  ORIGINAL", "B  RESTORED", "C  DIFFERENCE (what changed)"};
-    for (int i = 0; i < 3; ++i) {
-        if (i) ImGui::SameLine();
-        if (button(labels[i], ImVec2(190 * s_, 24 * s_), static_cast<int>(specKind_) == i, model_.spectrum(static_cast<SpectrumKind>(i)) != nullptr))
+    for (int i = 0; i < 3; ++i)
+        if (rowButton(labels[i], i ? 6 * s_ : -1.0f, static_cast<int>(specKind_) == i, model_.spectrum(static_cast<SpectrumKind>(i)) != nullptr))
             specKind_ = static_cast<SpectrumKind>(i);
-    }
     // ---- SPECTRAL SURGEON: the boxes
     const auto& boxes = model_.boxes();
     if (boxSel_ >= static_cast<int>(boxes.size())) boxSel_ = -1;
     const bool loaded = session_.song().loaded, can = loaded && !model_.busy();
     if (boxSel_ >= 0) boxTool_ = boxes[static_cast<std::size_t>(boxSel_)].tool;
-    if (button("DRAW BOXES", ImVec2(104 * s_, 24 * s_), drawBoxes_, can, hem::kAmber)) {
+    if (rowButton("DRAW BOXES", -1.0f, drawBoxes_, can, hem::kAmber)) {
         drawBoxes_ = !drawBoxes_;
         boxGrab_ = kGrabNone;
     }
@@ -951,8 +1000,7 @@ void RestorationView::tabSpectral(float w, float h) {
         {"TURN DOWN", surgeon::Tool::TurnDown, "The box is turned down to the level of the sound around it. Nothing is made louder.\nFor a noise that lies on top of music you want to keep.\nUnder a singing voice it only helps when the noise is about as loud as the voice; in the pauses it works well."},
         {"REBUILD", surgeon::Tool::Rebuild, "What stands out in the box is thrown away and made again from the sound on both sides of it (boxes up to 4 s).\nFor a noise that has to go completely. What was under it is estimated, not recovered."}};
     for (const auto& t : tools) {
-        ImGui::SameLine(0, 6 * s_);
-        if (button(t.label, ImVec2(88 * s_, 24 * s_), boxTool_ == t.tool, can)) {
+        if (rowButton(t.label, 6 * s_, boxTool_ == t.tool, can)) {
             boxTool_ = t.tool;
             if (boxSel_ >= 0) {
                 auto b = boxes[static_cast<std::size_t>(boxSel_)];
@@ -962,32 +1010,36 @@ void RestorationView::tabSpectral(float w, float h) {
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", t.tip);
     }
-    ImGui::SameLine(0, 16 * s_);
-    if (button("LOOP BOX", ImVec2(80 * s_, 24 * s_), false, loaded && boxSel_ >= 0)) {
+    if (rowButton("LOOP BOX", 16 * s_, false, loaded && boxSel_ >= 0)) {
         const auto& b = boxes[static_cast<std::size_t>(boxSel_)];
         setLoop(true, std::max(0.0, b.startSec - 0.5), std::min(session_.song().durationSeconds, b.endSec + 0.5));
         engine_.seekSeconds(loopA_);
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Loops the selected box with half a second on each side.");
-    ImGui::SameLine(0, 6 * s_);
-    if (button("DELETE", ImVec2(66 * s_, 24 * s_), false, can && boxSel_ >= 0)) deleteSelectedBox();
-    ImGui::SameLine(0, 6 * s_);
-    if (button("DELETE ALL", ImVec2(88 * s_, 24 * s_), false, can && !boxes.empty())) {
+    if (rowButton("DELETE", 6 * s_, false, can && boxSel_ >= 0)) deleteSelectedBox();
+    if (rowButton("DELETE ALL", 6 * s_, false, can && !boxes.empty())) {
         boxSel_ = -1;
         act(model_.clearBoxes(), "All boxes deleted. The restored song keeps its repairs until you RESTORE again.");
     }
     // one line: the box in hand, or what is missing for the boxes to do anything
     const surgeon::Box* shown = boxGrab_ != kGrabNone ? &boxDraft_ : boxSel_ >= 0 ? &boxes[static_cast<std::size_t>(boxSel_)] : nullptr;
-    if (shown)
-        ImGui::TextColored(hem::toVec(hem::kText), "%s", (clock3(shown->startSec) + " - " + clock3(shown->endSec) + "   " + fmtv("%.0f", shown->loHz) + " - " +
-                                                           fmtv("%.0f Hz", shown->hiHz) + "   " + surgeon::toString(shown->tool)).c_str());
-    else if (!boxes.empty() && (!model_.planLineApproved("surgeon") || model_.masterPct() <= 0.0))
-        ImGui::TextColored(hem::toVec(hem::kAmber), "%s", "The boxes do nothing yet: SPECTRAL SURGEON (13) or the MASTER (27) is off in the rack.");
-    else if (!boxes.empty())
-        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", (std::to_string(boxes.size()) + (boxes.size() == 1 ? " box. " : " boxes. ") +
-                                                             (model_.plan() ? "RESTORE repairs them." : "ANALYZE the song, then RESTORE repairs them.")).c_str());
-    else
-        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", "SPECTRAL SURGEON (13): zoom in on a noise, switch DRAW BOXES on and drag a box around it. Nothing outside a box is changed.");
+    ImU32 col = hem::kTextDim;
+    std::string say = "SPECTRAL SURGEON (13): zoom in on a noise, switch DRAW BOXES on and drag a box around it. Nothing outside a box is changed.";
+    if (shown) {
+        col = hem::kText;
+        say = clock3(shown->startSec) + " - " + clock3(shown->endSec) + "   " + fmtv("%.0f", shown->loHz) + " - " + fmtv("%.0f Hz", shown->hiHz) + "   " + surgeon::toString(shown->tool);
+    } else if (!boxes.empty() && (!model_.planLineApproved("surgeon") || model_.masterPct() <= 0.0)) {
+        col = hem::kAmber;
+        say = "The boxes do nothing yet: SPECTRAL SURGEON (13) or the MASTER (27) is off in the rack.";
+    } else if (!boxes.empty()) {
+        say = std::to_string(boxes.size()) + (boxes.size() == 1 ? " box. " : " boxes. ") + (model_.plan() ? "RESTORE repairs them." : "ANALYZE the song, then RESTORE repairs them.");
+    }
+    {
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float size = f_.small->FontSize;
+        fit::name(ImGui::GetWindowDrawList(), f_.small, size, at, w - 4 * s_, col, say, "##boxLine");
+        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + size + ImGui::GetStyle().ItemSpacing.y));
+    }
     ImGui::PopFont();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 o = ImGui::GetCursorScreenPos();
@@ -1140,6 +1192,7 @@ void RestorationView::tabWaveform(float w, float h) {
 
 void RestorationView::tabStemView(float w, float h) {
     (void)h;
+    w = ImGui::GetContentRegionAvail().x; // less when there is a scroll bar
     ImGui::PushTextWrapPos(w - 10 * s_);
     title("STEM VIEW", hem::kCyan);
     ImGui::PushFont(f_.small);
@@ -1163,6 +1216,7 @@ void RestorationView::tabStemView(float w, float h) {
 
 void RestorationView::tabCompetition(float w, float h) {
     (void)h;
+    w = ImGui::GetContentRegionAvail().x; // less when there is a scroll bar
     ImGui::PushTextWrapPos(w - 10 * s_);
     title("ALGORITHM COMPETITION LAB", hem::kCyan);
     ImGui::PushFont(f_.small);
@@ -1222,7 +1276,9 @@ void RestorationView::tabCompetition(float w, float h) {
             for (const auto& c : r->gap.contenders) {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
+                ImGui::PushTextWrapPos(0.0f); // a long name goes on in a second line, inside its column
                 ImGui::TextUnformatted(c.name.c_str());
+                ImGui::PopTextWrapPos();
                 if (ImGui::IsItemHovered() && !c.failedObjectives.empty()) {
                     std::string t = "Missed:";
                     for (const auto& f : c.failedObjectives) t += "\n- " + f;
@@ -1264,7 +1320,9 @@ void RestorationView::tabCompetition(float w, float h) {
             for (const auto& c : r->detect.contenders) {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
+                ImGui::PushTextWrapPos(0.0f); // a long name goes on in a second line, inside its column
                 ImGui::TextUnformatted(c.name.c_str());
+                ImGui::PopTextWrapPos();
                 if (ImGui::IsItemHovered() && !c.failedObjectives.empty()) {
                     std::string t = "Missed:";
                     for (const auto& f : c.failedObjectives) t += "\n- " + f;
@@ -1314,6 +1372,7 @@ void RestorationView::tabCompetition(float w, float h) {
 void RestorationView::tabListening(float w, float h) {
     (void)h;
     using listening::Kind;
+    w = ImGui::GetContentRegionAvail().x; // less when there is a scroll bar
     ImGui::PushTextWrapPos(w - 10 * s_);
     title("LISTENING LAB  \xC2\xB7  BLIND, LEVEL-MATCHED", hem::kCyan);
     ImGui::PushFont(f_.small);
@@ -1450,6 +1509,7 @@ void RestorationView::tabListening(float w, float h) {
         ImGui::SameLine();
         if (button("NEW TEST", ImVec2(140 * s_, 30 * s_), false)) lab_.abort();
     }
+    ImGui::Spacing();
     ImGui::PopFont();
     ImGui::PopTextWrapPos();
 }
@@ -1484,7 +1544,9 @@ void RestorationView::tabReports(float w, float h) {
     }
     default: break;
     }
+    ImGui::PushTextWrapPos(0.0f); // a line longer than the page goes on in the next one
     ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
     ImGui::EndChild();
     ImGui::PopFont();
 }
@@ -1516,9 +1578,12 @@ void RestorationView::nextDefect(int dir) {
 void RestorationView::drawTransport(float w, float h) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const bool loaded = session_.song().loaded;
-    const float bh = h - 10 * s_, bw = 46 * s_;
+    const float bh = h - 10 * s_, small = 4 * s_, wide = 12 * s_;
+    // six icons, the clock and A/B share the width; the clock is as wide as its longest reading
+    const std::string longest = clock3(0.0) + "  /  " + clock3(session_.song().durationSeconds);
+    const float tw = fit::width(f_.big, f_.big->FontSize, longest) + 24 * s_, abW = fit::width(f_.big, f_.big->FontSize, "A/B") + 26 * s_;
+    const float bw = std::min(46 * s_, (w - tw - abW - 4 * small - 3 * wide) / 6.0f);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4 * s_);
-    const ImVec2 start = ImGui::GetCursorScreenPos();
     auto icon = [&](const char* id, int kind, bool active, bool enabled) {
         const bool pressed = button(id, ImVec2(bw, bh), active, enabled);
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -1559,39 +1624,36 @@ void RestorationView::drawTransport(float w, float h) {
     ImGui::PushID("transport");
     if (icon("##prev", 0, false, loaded)) nextDefect(-1);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Previous detected defect (or 5 s back)");
-    ImGui::SameLine(0, 4 * s_);
+    ImGui::SameLine(0, small);
     if (icon("##stop", 1, false, loaded)) engine_.stop();
-    ImGui::SameLine(0, 4 * s_);
+    ImGui::SameLine(0, small);
     if (icon("##play", 2, engine_.isPlaying(), loaded)) { if (engine_.isPlaying()) engine_.pause(); else engine_.play(); }
-    ImGui::SameLine(0, 4 * s_);
+    ImGui::SameLine(0, small);
     if (icon("##next", 3, false, loaded)) nextDefect(1);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Next detected defect (or 5 s ahead)");
-    ImGui::SameLine(0, 12 * s_);
+    ImGui::SameLine(0, wide);
     if (icon("##loop", 4, loopOn_, loaded && loopB_ > loopA_)) setLoop(!loopOn_, loopA_, loopB_);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Loop the shift-dragged passage (key L)");
-    ImGui::SameLine(0, 12 * s_);
+    ImGui::SameLine(0, wide);
     // time display
     const ImVec2 tp = ImGui::GetCursorScreenPos();
-    const float tw = 250 * s_;
     dl->AddRectFilled(tp, ImVec2(tp.x + tw, tp.y + bh), hem::rgb(0x08, 0x0A, 0x0D), 4.0f);
     dl->AddRect(tp, ImVec2(tp.x + tw, tp.y + bh), hem::kTitanium, 4.0f);
     const std::string t = clock3(engine_.positionSeconds()) + "  /  " + clock3(session_.song().durationSeconds);
     const ImVec2 ts = f_.big->CalcTextSizeA(f_.big->FontSize, 1e9f, 0, t.c_str());
     dl->AddText(f_.big, f_.big->FontSize, ImVec2(tp.x + (tw - ts.x) * 0.5f, tp.y + (bh - ts.y) * 0.5f), hem::kCyan, t.c_str());
     ImGui::Dummy(ImVec2(tw, bh));
-    ImGui::SameLine(0, 12 * s_);
+    ImGui::SameLine(0, wide);
     if (icon("##follow", 5, follow_, loaded)) follow_ = !follow_;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Follow the playhead when zoomed in");
-    ImGui::SameLine(0, 4 * s_);
+    ImGui::SameLine(0, small);
     const Source cur = engine_.requestedSource();
     ImGui::PushFont(f_.big);
-    if (button("A/B", ImVec2(70 * s_, bh), cur == Source::Restored, engine_.sourceAvailable(Source::Restored)))
+    if (button("A/B", ImVec2(abW, bh), cur == Source::Restored, engine_.sourceAvailable(Source::Restored)))
         selectSource(cur == Source::Restored ? Source::Before : Source::Restored);
     ImGui::PopFont();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Toggle A ORIGINAL / B RESTORED (same spot, no click)");
     ImGui::PopID();
-    (void)start;
-    (void)w;
 }
 
 // ------------------------------------------------------------------ right
@@ -1600,126 +1662,171 @@ void RestorationView::drawRight(float w, float h) {
     ImGui::BeginChild("##right", ImVec2(w, h), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
     const bool loaded = session_.song().loaded;
     const bool busy = model_.busy();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float line = f_.small->FontSize, titleH = f_.body->FontSize;
 
     // ---- HEM CONTINUUM
-    ImGui::BeginChild("##cont", ImVec2(w, 196 * s_), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+    const float btnH = 38 * s_, btnGap = 6 * s_, r = 40 * s_; // two rows of buttons beside the master knob
+    const float contH = 2 * st.WindowPadding.y + titleH + 2 * s_ + line + 8 * s_ + 2 * r + 4 * s_ + line + 6 * s_ + 20 * s_;
+    ImGui::BeginChild("##cont", ImVec2(w, contH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float avail = ImGui::GetContentRegionAvail().x;
         // infinity emblem
-        const float ex = p.x + 18 * s_, ey = p.y + 12 * s_;
+        const float ex = p.x + 12 * s_, ey = p.y + 15 * s_;
         dl->AddCircle(ImVec2(ex, ey), 8 * s_, hem::kCyan, 20, 2.5f * s_);
         dl->AddCircle(ImVec2(ex + 16 * s_, ey), 8 * s_, hem::kCyan, 20, 2.5f * s_);
-        ImGui::SetCursorScreenPos(ImVec2(p.x + 42 * s_, p.y));
-        ImGui::BeginGroup();
-        title("HEM CONTINUUM");
-        ImGui::PushFont(f_.small);
-        ImGui::TextColored(hem::toVec(hem::kTextDim), "FULL-SONG RESTORATION ENGINE");
-        ImGui::PopFont();
-        ImGui::EndGroup();
-        const float avail = ImGui::GetContentRegionAvail().x;
-        const float r = 46 * s_;
-        const float colW = (avail - 2 * r - 16 * s_) * 0.5f;
-        const ImVec2 row = ImGui::GetCursorScreenPos();
+        dl->AddText(f_.body, titleH, ImVec2(p.x + 48 * s_, p.y), hem::kText, "HEM CONTINUUM");
+        dl->AddText(f_.small, line, ImVec2(p.x + 48 * s_, p.y + titleH + 2 * s_), hem::kTextDim, "FULL-SONG RESTORATION ENGINE");
+        const float colW = (avail - 2 * r - 20 * s_) * 0.5f, xr = p.x + avail - colW;
+        const ImVec2 row(p.x, p.y + titleH + 2 * s_ + line + 8 * s_);
         ImGui::PushFont(f_.small);
         ImGui::SetCursorScreenPos(row);
-        if (button("ANALYZE\n(Full Song)", ImVec2(colW, 44 * s_), model_.state() == WorkState::Analyzing, loaded && !busy)) act(model_.startAnalyze(), "Analyzing the whole song...");
-        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + 52 * s_));
-        if (button("PLAN\n(Review)", ImVec2(colW, 44 * s_), tab_ == WorkspaceTab::Reports && reportTab_ == 0, model_.plan() != nullptr)) {
+        if (button("ANALYZE\n(Full Song)", ImVec2(colW, btnH), model_.state() == WorkState::Analyzing, loaded && !busy)) act(model_.startAnalyze(), "Analyzing the whole song...");
+        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + btnH + btnGap));
+        if (button("PLAN\n(Review)", ImVec2(colW, btnH), tab_ == WorkspaceTab::Reports && reportTab_ == 0, model_.plan() != nullptr)) {
             setTab(WorkspaceTab::Reports);
             reportTab_ = 0;
         }
-        ImGui::SetCursorScreenPos(ImVec2(row.x + colW + 2 * r + 16 * s_, row.y));
-        if (button("RESTORE\n(Execute)", ImVec2(colW, 44 * s_), model_.state() == WorkState::Restoring, model_.plan() && !busy, hem::kAmber)) act(model_.startRestore(), "Restoring...");
-        ImGui::SetCursorScreenPos(ImVec2(row.x + colW + 2 * r + 16 * s_, row.y + 52 * s_));
-        if (button("VALIDATE\n(Results)", ImVec2(colW, 44 * s_), model_.validationReport() != nullptr, model_.result() && !busy)) act(model_.startValidate(), "Validating...");
-        ImGui::SetCursorScreenPos(ImVec2(row.x + colW + 8 * s_, row.y - 2 * s_));
-        dl->AddCircle(ImVec2(row.x + colW + 8 * s_ + r, row.y - 2 * s_ + r), r + 5 * s_, master_ > 0.0f ? hem::kCyanDim : hem::kTitanium, 48, 3.0f * s_);
+        ImGui::SetCursorScreenPos(ImVec2(xr, row.y));
+        if (button("RESTORE\n(Execute)", ImVec2(colW, btnH), model_.state() == WorkState::Restoring, model_.plan() && !busy, hem::kAmber)) act(model_.startRestore(), "Restoring...");
+        ImGui::SetCursorScreenPos(ImVec2(xr, row.y + btnH + btnGap));
+        if (button("VALIDATE\n(Results)", ImVec2(colW, btnH), model_.validationReport() != nullptr, model_.result() && !busy)) act(model_.startValidate(), "Validating...");
+        const ImVec2 kc(row.x + colW + 10 * s_, row.y);
+        dl->AddCircle(ImVec2(kc.x + r, kc.y + r), r + 4 * s_, master_ > 0.0f ? hem::kCyanDim : hem::kTitanium, 48, 3.0f * s_);
+        ImGui::SetCursorScreenPos(kc);
         float m = master_;
         if (knob("##master", &m, 0.0f, 100.0f, r, "MASTER %.0f%%", hem::kCyan, !busy)) {
             (void)model_.setStrength(kRackSize, std::round(m));
             (void)model_.setPower(kRackSize, m > 0.5f);
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Continuum master strength (module 27). Drag up/down, wheel, double-click = 0%%.\nIt multiplies every module; 0%% = nothing is processed.");
-        ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + 104 * s_));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3 * s_, 3 * s_));
+        const float cy = row.y + 2 * r + 4 * s_ + line + 6 * s_;
+        ImGui::SetCursorScreenPos(ImVec2(row.x, cy));
         bool deep = model_.deepSpectral();
         if (ImGui::Checkbox("Deep spectral settings", &deep)) model_.setDeepSpectral(deep);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Modules 05 / 08 / 23 use the Deep Clean settings instead of Gentle.");
-        ImGui::SameLine();
+        ImGui::SetCursorScreenPos(ImVec2(p.x + avail - ImGui::GetFrameHeight() - st.ItemInnerSpacing.x - fit::width(f_.small, line, "Allow generative"), cy));
         bool gen = model_.allowGenerative();
         if (ImGui::Checkbox("Allow generative", &gen)) {
             model_.setAllowGenerative(gen);
             if (!gen) (void)model_.setPower(6, false);
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lets ATMOS AIR REBUILD (06) synthesise a missing top band. New content, labelled as such. Off by default.");
+        ImGui::PopStyleVar();
         ImGui::PopFont();
     }
     ImGui::EndChild();
 
+    // ---- the DNA switches keep their height; the plan and the assistant share what is left
+    const float dnaRow = 21 * s_, dnaGap = 3 * s_;
+    const float dnaH = 2 * st.WindowPadding.y + titleH + st.ItemSpacing.y + 3 * dnaRow + 2 * dnaGap;
+    const float rest = h - contH - dnaH - 3 * st.ItemSpacing.y;
+    const float planH = std::floor(rest * 0.56f), diagH = rest - planH;
+
     // ---- RESTORATION PLAN
-    const float planH = std::max(150.0f * s_, (h - 196 * s_) * 0.42f);
-    ImGui::BeginChild("##plan", ImVec2(w, planH), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##plan", ImVec2(w, planH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     title("RESTORATION PLAN (AI-ASSISTED)");
     ImGui::PushFont(f_.small);
     const auto lines = model_.planLines();
     std::size_t events = 0;
     if (const auto* p = model_.plan())
         for (const auto& a : p->actions) events += a.actionable;
-    ImGui::TextColored(hem::toVec(hem::kTextDim), "Detected artifacts:");
-    ImGui::SameLine();
-    if (!model_.plan()) ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", busy && model_.state() == WorkState::Analyzing ? "scanning..." : "0 events (idle)");
-    else ImGui::TextColored(hem::toVec(hem::kCyan), "%zu events", events);
-    if (model_.plan()) {
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 90 * s_);
-        if (button("APPROVE ALL", ImVec2(96 * s_, 20 * s_), false, !busy)) {
-            for (const auto& l : lines)
-                if (l.proposed && (!l.generative || model_.allowGenerative())) (void)model_.setPlanLineApproved(l.slot, true);
-            actions_.status("Every proposed repair approved at 100%. Press RESTORE to run it.", false);
+    {
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float rowH = 20 * s_, ty = at.y + (rowH - line) * 0.5f, lw = fit::width(f_.small, line, "Detected artifacts:  ");
+        dl->AddText(f_.small, line, ImVec2(at.x, ty), hem::kTextDim, "Detected artifacts:");
+        const std::string n = model_.plan() ? std::to_string(events) + " events" : busy && model_.state() == WorkState::Analyzing ? std::string("scanning...") : std::string("0 events (idle)");
+        dl->AddText(f_.small, line, ImVec2(at.x + lw, ty), model_.plan() ? hem::kCyan : hem::kTextDim, n.c_str());
+        if (model_.plan()) {
+            const float bw = fit::width(f_.small, line, "APPROVE ALL") + 18 * s_;
+            ImGui::SetCursorScreenPos(ImVec2(at.x + ImGui::GetContentRegionAvail().x - bw, at.y));
+            if (button("APPROVE ALL", ImVec2(bw, rowH), false, !busy)) {
+                for (const auto& l : lines)
+                    if (l.proposed && (!l.generative || model_.allowGenerative())) (void)model_.setPlanLineApproved(l.slot, true);
+                actions_.status("Every proposed repair approved at 100%. Press RESTORE to run it.", false);
+            }
         }
+        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + rowH + st.ItemSpacing.y));
     }
-    if (ImGui::BeginTable("##planrows", 3, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("a", ImGuiTableColumnFlags_WidthStretch, 2.4f);
-        ImGui::TableSetupColumn("b", ImGuiTableColumnFlags_WidthStretch, 1.1f);
-        ImGui::TableSetupColumn("c", ImGuiTableColumnFlags_WidthStretch, 0.9f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::BeginChild("##planlist", ImVec2(0, 0));
+    ImGui::PopStyleVar();
+    if (model_.plan()) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3 * s_, 3 * s_));
+        const auto uses = [](const PlanLine& l) {
+            std::string u = "(Use: ";
+            for (std::size_t i = 0; i < l.modules.size(); ++i) u += (i ? ", " : "") + fmtv("%02.0f", l.modules[i]);
+            return u + ")";
+        };
+        const auto found = [](const PlanLine& l) { return l.proposed ? l.amount : std::string("nothing to do"); };
+        // three columns, each as wide as its longest entry. Too narrow a panel: smaller letters, down to what can be read, and then shorter names
+        float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f;
         for (const auto& l : lines) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
+            c0 = std::max(c0, fit::width(f_.small, line, l.label));
+            c1 = std::max(c1, fit::width(f_.small, line, found(l)));
+            c2 = std::max(c2, fit::width(f_.small, line, uses(l)));
+        }
+        const float gap = 10 * s_, box = ImGui::GetFrameHeight() + st.ItemInnerSpacing.x, room = ImGui::GetContentRegionAvail().x - st.ScrollbarSize - box - 2 * gap;
+        const float k = std::min(1.0f, std::max(room / (c0 + c1 + c2), fit::kReadable / line));
+        c0 = std::min(c0, room / k - c1 - c2);
+        const float spare = std::max(0.0f, room - (c0 + c1 + c2)) * 0.5f;
+        ImGui::SetWindowFontScale(k);
+        for (const auto& l : lines) {
+            const ImVec2 at = ImGui::GetCursorScreenPos();
             bool on = model_.planLineApproved(l.slot);
             const bool can = l.proposed && !busy && (!l.generative || model_.allowGenerative());
             ImGui::BeginDisabled(!can && !on);
-            if (ImGui::Checkbox((l.label + "##" + l.slot).c_str(), &on)) act(model_.setPlanLineApproved(l.slot, on), "");
+            const std::string shownName = fit::shorten(f_.small, line, l.label, c0 + 0.5f);
+            if (ImGui::Checkbox((shownName + "###" + l.slot).c_str(), &on)) act(model_.setPlanLineApproved(l.slot, on), "");
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("%s", l.proposed ? (l.generative ? "Generative: synthesises new content." : "Proposed by the scan. Tick to approve (powers its modules).")
-                                                   : ("Nothing to repair: " + l.abstain).c_str());
-            ImGui::TableSetColumnIndex(1);
-            ImGui::TextColored(hem::toVec(l.proposed ? hem::kText : hem::kTextDim), "%s", l.proposed ? l.amount.c_str() : "nothing to do");
-            ImGui::TableSetColumnIndex(2);
-            std::string use = "(Use: ";
-            for (std::size_t i = 0; i < l.modules.size(); ++i) use += (i ? ", " : "") + fmtv("%02.0f", l.modules[i]);
-            use += ")";
-            ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", use.c_str());
+                ImGui::SetTooltip("%s%s", shownName == l.label ? "" : (l.label + "\n").c_str(),
+                                  l.proposed ? (l.generative ? "Generative: synthesises new content." : "Proposed by the scan. Tick to approve (powers its modules).")
+                                             : ("Nothing to repair: " + l.abstain).c_str());
+            const ImVec2 next = ImGui::GetCursorScreenPos();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const float ts = line * k, ty = at.y + (ImGui::GetFrameHeight() - ts) * 0.5f, x1 = at.x + box + c0 * k + gap + spare, x2 = x1 + c1 * k + gap + spare;
+            dl->AddText(f_.small, ts, ImVec2(x1, ty), l.proposed ? hem::kText : hem::kTextDim, found(l).c_str());
+            dl->AddText(f_.small, ts, ImVec2(x2, ty), hem::kTextDim, uses(l).c_str());
+            ImGui::SetCursorScreenPos(next);
         }
-        ImGui::EndTable();
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::PopStyleVar();
+    } else {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", loaded ? "Press ANALYZE: the whole song is scanned by every engine; nothing is changed." : "IMPORT a song first.");
+        ImGui::PopTextWrapPos();
     }
-    if (!model_.plan()) ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", loaded ? "Press ANALYZE: the whole song is scanned by every engine; nothing is changed." : "IMPORT a song first.");
+    ImGui::EndChild();
     ImGui::PopFont();
     ImGui::EndChild();
 
     // ---- DIAGNOSTIC ASSISTANT
-    const float dnaH = 118 * s_;
-    const float diagH = ImGui::GetContentRegionAvail().y - dnaH - ImGui::GetStyle().ItemSpacing.y;
-    ImGui::BeginChild("##diag", ImVec2(w, diagH), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##diag", ImVec2(w, diagH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     title("DIAGNOSTIC ASSISTANT");
     ImGui::SameLine();
     ImGui::PushFont(f_.small);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (titleH - line) * 0.5f);
     ImGui::TextColored(hem::toVec(hem::kTextDim), "(Plain English)");
+    ImGui::SetCursorPosY(st.WindowPadding.y + titleH + st.ItemSpacing.y);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7 * s_, 4 * s_));
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##say", "Describe what you're hearing (e.g. \"the singer sounds underwater\")", describe_, sizeof describe_);
-    const float hb = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    {   // the longest hint that fits in the box
+        const float room = ImGui::GetContentRegionAvail().x - 16 * s_;
+        const char* hint = "What do you hear?";
+        for (const char* t : {"Describe what you're hearing (e.g. \"the singer sounds underwater\")", "What do you hear? (e.g. \"the singer sounds underwater\")"})
+            if (fit::width(f_.small, line, t) <= room) { hint = t; break; }
+        ImGui::InputTextWithHint("##say", hint, describe_, sizeof describe_);
+    }
+    ImGui::PopStyleVar();
+    const float hb = (ImGui::GetContentRegionAvail().x - st.ItemSpacing.x) * 0.5f;
     if (button("ASK", ImVec2(hb, 24 * s_), false, model_.plan() != nullptr && describe_[0] != 0)) {
-        auto r = model_.diagnose(describe_);
-        if (!r) actions_.status(r.error(), true);
+        auto a = model_.diagnose(describe_);
+        if (!a) actions_.status(a.error(), true);
         else actions_.status("The assistant answered from the measurements (full answer: REPORTS > ASSISTANT).", false);
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !model_.plan()) ImGui::SetTooltip("ANALYZE first: the assistant measures before it answers.");
@@ -1727,47 +1834,52 @@ void RestorationView::drawRight(float w, float h) {
     const auto* d = model_.diagnosis();
     if (button("APPLY SUGGESTION", ImVec2(hb, 24 * s_), false, d && !d->proposedSlots.empty() && !busy, hem::kAmber))
         act(model_.applyDiagnosis(), "The suggested modules are switched on at 100%. Press RESTORE to run them.");
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::BeginChild("##dtext", ImVec2(0, 0));
+    ImGui::PopStyleVar();
+    ImGui::PushTextWrapPos(0);
     if (d) {
-        ImGui::BeginChild("##dtext", ImVec2(0, 0));
-        ImGui::PushTextWrapPos(0);
         if (d->doNothing) ImGui::TextColored(hem::toVec(kGreen), "%s", "Nothing measured supports a repair: leaving the song alone is the right call.");
-        for (const auto& s : d->detected) ImGui::TextColored(hem::toVec(hem::kText), "- %s", s.c_str());
-        for (const auto& s : d->proposed) ImGui::TextColored(hem::toVec(hem::kCyan), "> %s", s.c_str());
+        for (const auto& t : d->detected) ImGui::TextColored(hem::toVec(hem::kText), "- %s", t.c_str());
+        for (const auto& t : d->proposed) ImGui::TextColored(hem::toVec(hem::kCyan), "> %s", t.c_str());
         if (!d->confidence.empty()) ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", d->confidence.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::EndChild();
+    } else {
+        ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", model_.plan() ? "Type what you hear, then press ASK. The answer comes from what the scan measured." : "ANALYZE the song first: the assistant measures before it answers.");
     }
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
     ImGui::PopFont();
     ImGui::EndChild();
 
     // ---- MUSICAL DNA PROTECTION
     ImGui::BeginChild("##dna", ImVec2(w, dnaH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     title("MUSICAL DNA PROTECTION");
-    ImGui::PushFont(f_.small);
-    const float colW = (ImGui::GetContentRegionAvail().x - 10 * s_) * 0.5f;
-    const ImVec2 g0 = ImGui::GetCursorScreenPos();
-    const DnaGroup order[kDnaGroups] = {DnaGroup::Vocals, DnaGroup::Drums, DnaGroup::Instruments, DnaGroup::Dynamics, DnaGroup::Stereo, DnaGroup::Effects};
-    for (int i = 0; i < kDnaGroups; ++i) {
-        const int col = i / 3, rowi = i % 3;
-        const ImVec2 cp(g0.x + static_cast<float>(col) * (colW + 10 * s_), g0.y + static_cast<float>(rowi) * 24 * s_);
-        dl->AddRect(ImVec2(cp.x, cp.y), ImVec2(cp.x + colW, cp.y + 21 * s_), hem::kTitanium, 3.0f);
-        dl->AddText(f_.small, f_.small->FontSize, ImVec2(cp.x + 6 * s_, cp.y + (21 * s_ - f_.small->FontSize) * 0.5f), hem::kText, dnaGroupName(order[i]));
-        ImGui::SetCursorScreenPos(ImVec2(cp.x + colW - 36 * s_, cp.y + 2.5f * s_));
-        ImGui::PushID(i);
-        const bool on = model_.dnaGroup(order[i]);
-        if (switchToggle("##dnaSw", on, !busy)) {
-            model_.setDnaGroup(order[i], !on);
-            actions_.status(std::string(dnaGroupName(order[i])) + (on ? ": guard OFF. Its checks no longer stop a stage." : ": guard ON."), false);
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float colW = (ImGui::GetContentRegionAvail().x - 8 * s_) * 0.5f;
+        const ImVec2 g0 = ImGui::GetCursorScreenPos();
+        const DnaGroup order[kDnaGroups] = {DnaGroup::Vocals, DnaGroup::Drums, DnaGroup::Instruments, DnaGroup::Dynamics, DnaGroup::Stereo, DnaGroup::Effects};
+        for (int i = 0; i < kDnaGroups; ++i) {
+            const int col = i / 3, rowi = i % 3;
+            const ImVec2 cp(g0.x + static_cast<float>(col) * (colW + 8 * s_), g0.y + static_cast<float>(rowi) * (dnaRow + dnaGap));
+            dl->AddRect(ImVec2(cp.x, cp.y), ImVec2(cp.x + colW, cp.y + dnaRow), hem::kTitanium, 3.0f);
+            fit::left(dl, f_.small, line, ImVec2(cp.x + 6 * s_, cp.y + (dnaRow - line) * 0.5f), colW - 48 * s_, hem::kText, dnaGroupName(order[i]));
+            ImGui::SetCursorScreenPos(ImVec2(cp.x + colW - 35 * s_, cp.y + 2.5f * s_));
+            ImGui::PushID(i);
+            const bool on = model_.dnaGroup(order[i]);
+            if (switchToggle("##dnaSw", on, !busy)) {
+                model_.setDnaGroup(order[i], !on);
+                actions_.status(std::string(dnaGroupName(order[i])) + (on ? ": guard OFF. Its checks no longer stop a stage." : ": guard ON."), false);
+            }
+            if (ImGui::IsItemHovered()) {
+                std::string tip = "Guards: ";
+                const auto crit = dnaGroupCriteria(order[i]);
+                for (std::size_t q = 0; q < crit.size(); ++q) tip += (q ? ", " : "") + crit[q];
+                ImGui::SetTooltip("%s", tip.c_str());
+            }
+            ImGui::PopID();
         }
-        if (ImGui::IsItemHovered()) {
-            std::string tip = "Guards: ";
-            const auto crit = dnaGroupCriteria(order[i]);
-            for (std::size_t k = 0; k < crit.size(); ++k) tip += (k ? ", " : "") + crit[k];
-            ImGui::SetTooltip("%s", tip.c_str());
-        }
-        ImGui::PopID();
     }
-    ImGui::PopFont();
     ImGui::EndChild();
     ImGui::EndChild();
 }
@@ -1777,9 +1889,10 @@ void RestorationView::drawRight(float w, float h) {
 void RestorationView::meterBar(ImDrawList* dl, ImVec2 a, ImVec2 b, const MeterSnapshot& m, float* peakDisp, float* holdDisp, float* holdAge) {
     const float dt = ImGui::GetIO().DeltaTime;
     const bool live = engine_.isPlaying();
-    const float rowH = (b.y - a.y - 12 * s_) * 0.5f;
+    const float scale = fit::note(f_.small, 0.85f); // the numbers under the bars
+    const float rowH = (b.y - a.y - scale - 6 * s_) * 0.5f;
     constexpr float kFloor = -60.0f;
-    auto xOf = [&](float db) { return a.x + 14 * s_ + (std::clamp(db, kFloor, 0.0f) - kFloor) / -kFloor * (b.x - a.x - 14 * s_); };
+    auto xOf = [&](float db) { return a.x + 14 * s_ + (std::clamp(db, kFloor, 0.0f) - kFloor) / -kFloor * (b.x - a.x - 22 * s_); };
     for (int c = 0; c < 2; ++c) {
         const float pk = live ? m.peak[c] : 0.0f;
         peakDisp[c] = std::max(pk, peakDisp[c] * std::pow(10.0f, -20.0f * dt / 20.0f));
@@ -1787,7 +1900,7 @@ void RestorationView::meterBar(ImDrawList* dl, ImVec2 a, ImVec2 b, const MeterSn
         holdAge[c] += dt;
         if (holdAge[c] > 2.0f) holdDisp[c] = std::max(peakDisp[c], holdDisp[c] * std::pow(10.0f, -10.0f * dt / 20.0f));
         const float y0 = a.y + static_cast<float>(c) * (rowH + 2 * s_);
-        dl->AddText(f_.small, f_.small->FontSize * 0.85f, ImVec2(a.x, y0), hem::kTextDim, c == 0 ? "L" : "R");
+        dl->AddText(f_.small, scale, ImVec2(a.x, y0 + (rowH - scale) * 0.5f), hem::kTextDim, c == 0 ? "L" : "R");
         // segmented LED bar
         const int segs = 30;
         const float x0 = xOf(kFloor), x1 = xOf(0.0f);
@@ -1803,32 +1916,39 @@ void RestorationView::meterBar(ImDrawList* dl, ImVec2 a, ImVec2 b, const MeterSn
         const float hdb = static_cast<float>(linDb(holdDisp[c]));
         if (hdb > kFloor) dl->AddLine(ImVec2(xOf(hdb), y0), ImVec2(xOf(hdb), y0 + rowH), hdb > 0.0f ? hem::kOver : hem::kText, 2.0f);
     }
-    const float sy = a.y + 2 * rowH + 3 * s_;
+    const float sy = a.y + 2 * rowH + 4 * s_;
     for (int db = -60; db <= 0; db += 12) {
         const std::string l = fmtv("%.0f", db);
-        dl->AddText(f_.small, f_.small->FontSize * 0.78f, ImVec2(xOf(static_cast<float>(db)) - 6 * s_, sy), hem::kTextDim, l.c_str());
+        dl->AddText(f_.small, scale, ImVec2(xOf(static_cast<float>(db)) - fit::width(f_.small, scale, l) * 0.5f, sy), hem::kTextDim, l.c_str());
     }
 }
 
 void RestorationView::drawBottom(float w, float h) {
-    const float sp = ImGui::GetStyle().ItemSpacing.x;
-    const float loudW = std::min(330.0f * s_, w * 0.27f), monW = std::min(260.0f * s_, w * 0.2f);
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float sp = st.ItemSpacing.x, line = f_.small->FontSize, titleH = f_.body->FontSize;
+    // MONITOR and LOUDNESS are as wide as their words need, the two meters share the rest
+    const float monBtn = fit::width(f_.small, line, "DIFFERENCE") + 14 * s_;
+    const float monW = 3 * monBtn + 2 * 6 * s_ + 2 * st.WindowPadding.x + 2 * s_;
+    const float c0 = fit::width(f_.small, line, "A ORIG") + 14 * s_, c1 = fit::width(f_.small, line, "INT. LUFS") + 14 * s_, c2 = fit::width(f_.small, line, "-10.0") + 14 * s_,
+                c3 = std::max(fit::width(f_.small, line, "TRUE PEAK"), fit::width(f_.small, line, "-10.0 dBTP")) + 2 * s_;
+    const char* foot = "Whole file, BS.1770 \xC2\xB7 4x true peak";
+    const float loudW = std::max(c0 + c1 + c2 + c3, fit::width(f_.small, line, foot)) + 2 * st.WindowPadding.x + 2 * s_;
     const float meterW = (w - loudW - monW - 3 * sp) * 0.5f;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
     auto ioBlock = [&](const char* id, const char* name, bool input) {
         ImGui::BeginChild(id, ImVec2(meterW, h), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 top = ImGui::GetCursorScreenPos();
+        const float inside = ImGui::GetContentRegionAvail().x;
         title(name);
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        const float kr = 24 * s_;
-        const float mw = ImGui::GetContentRegionAvail().x - 2 * kr - 14 * s_;
-        if (input) meterBar(dl, p, ImVec2(p.x + mw, p.y + h - 44 * s_), engine_.inputMeters(), inPeak_, inHold_, inAge_);
-        else meterBar(dl, p, ImVec2(p.x + mw, p.y + h - 44 * s_), engine_.meters(), outPeak_, outHold_, outAge_);
-        {
-            const char* gl = input ? "IN GAIN" : "OUT GAIN";
-            const float gw = f_.small->CalcTextSizeA(f_.small->FontSize, 1e9f, 0, gl).x;
-            dl->AddText(f_.small, f_.small->FontSize, ImVec2(p.x + mw + 14 * s_ + kr - gw * 0.5f, p.y - 20 * s_), hem::kTextDim, gl);
-        }
-        ImGui::SetCursorScreenPos(ImVec2(p.x + mw + 14 * s_, p.y - 4 * s_));
+        const ImVec2 p(top.x, top.y + titleH + 6 * s_);
+        const char* gl = input ? "IN GAIN" : "OUT GAIN";
+        const float kr = 26 * s_, gw = fit::width(f_.small, line, "OUT GAIN"), knobW = std::max(2 * kr, gw), mw = inside - knobW - 14 * s_;
+        const float bottom = top.y + h - 2 * st.WindowPadding.y;
+        if (input) meterBar(dl, p, ImVec2(p.x + mw, bottom), engine_.inputMeters(), inPeak_, inHold_, inAge_);
+        else meterBar(dl, p, ImVec2(p.x + mw, bottom), engine_.meters(), outPeak_, outHold_, outAge_);
+        const float cx = top.x + inside - knobW * 0.5f;
+        dl->AddText(f_.small, line, ImVec2(cx - fit::width(f_.small, line, gl) * 0.5f, top.y + (titleH - line) * 0.5f), hem::kTextDim, gl);
+        ImGui::SetCursorScreenPos(ImVec2(cx - kr, top.y + titleH + 6 * s_));
         float g = input ? inGain_ : outGain_;
         if (knob(input ? "##ing" : "##outg", &g, -24.0f, 24.0f, kr, "%+.1f dB", hem::kCyan)) {
             const double v = std::round(static_cast<double>(g) * 10.0) / 10.0;
@@ -1845,15 +1965,14 @@ void RestorationView::drawBottom(float w, float h) {
     ImGui::BeginChild("##mon", ImVec2(monW, h), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     title("MONITOR");
     const Source cur = engine_.requestedSource();
-    const float bw = (ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().ItemSpacing.x) / 3.0f;
     const float bh = ImGui::GetContentRegionAvail().y - 2 * s_;
     ImGui::PushFont(f_.small);
-    if (button("A\nORIGINAL", ImVec2(bw, bh), cur == Source::Before, session_.song().loaded)) selectSource(Source::Before);
-    ImGui::SameLine();
-    if (button("B\nRESTORED", ImVec2(bw, bh), cur == Source::Restored, engine_.sourceAvailable(Source::Restored))) selectSource(Source::Restored);
-    ImGui::SameLine();
+    if (button("A\nORIGINAL", ImVec2(monBtn, bh), cur == Source::Before, session_.song().loaded)) selectSource(Source::Before);
+    ImGui::SameLine(0, 6 * s_);
+    if (button("B\nRESTORED", ImVec2(monBtn, bh), cur == Source::Restored, engine_.sourceAvailable(Source::Restored))) selectSource(Source::Restored);
+    ImGui::SameLine(0, 6 * s_);
     const bool diffActive = cur == Source::RestoredDifference || cur == Source::Solo;
-    if (button(cur == Source::Solo ? "\xCE\x94\nSOLO" : "\xCE\x94\nDIFFERENCE", ImVec2(bw, bh), diffActive, engine_.sourceAvailable(Source::RestoredDifference), hem::kAmber))
+    if (button(cur == Source::Solo ? "\xCE\x94\nSOLO" : "\xCE\x94\nDIFFERENCE", ImVec2(monBtn, bh), diffActive, engine_.sourceAvailable(Source::RestoredDifference), hem::kAmber))
         selectSource(Source::RestoredDifference);
     ImGui::PopFont();
     ImGui::EndChild();
@@ -1863,33 +1982,26 @@ void RestorationView::drawBottom(float w, float h) {
     // loudness
     ImGui::BeginChild("##loud", ImVec2(loudW, h), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     title("LOUDNESS / TRUE PEAK");
-    if (ImGui::BeginTable("##lt", 4, ImGuiTableFlags_SizingStretchSame)) {
-        ImGui::PushFont(f_.small);
-        ImGui::TableNextRow();
-        const char* hd[4] = {"", "INT. LUFS", "LRA", "TRUE PEAK"};
-        for (int i = 0; i < 4; ++i) {
-            ImGui::TableSetColumnIndex(i);
-            ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", hd[i]);
-        }
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float rowH = line + 4 * s_, x[4] = {p.x, p.x + c0, p.x + c0 + c1, p.x + c0 + c1 + c2};
+        const auto put = [&](int c, int r, bool bright, const std::string& t, ImU32 col = 0) {
+            dl->AddText(f_.small, line, ImVec2(x[c], p.y + static_cast<float>(r) * rowH), col ? col : bright ? hem::kText : hem::kTextDim, t.c_str());
+        };
+        put(1, 0, false, "INT. LUFS");
+        put(2, 0, false, "LRA");
+        put(3, 0, false, "TRUE PEAK");
         for (int r = 0; r < 2; ++r) {
             const LoudnessView lv = model_.loudness(r == 1);
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ImGui::TextColored(hem::toVec(r == 0 ? hem::kText : hem::kCyan), "%s", r == 0 ? "A ORIG" : "B REST");
-            auto val = [&](bool ok, const std::string& v) { ImGui::TextColored(hem::toVec(ok ? hem::kText : hem::kTextDim), "%s", ok ? v.c_str() : "--.-"); };
-            ImGui::TableSetColumnIndex(1);
-            val(lv.valid && lv.lufs > -69.0, fmtv("%.1f", lv.lufs));
-            ImGui::TableSetColumnIndex(2);
-            val(lv.valid, fmtv("%.1f", lv.lra));
-            ImGui::TableSetColumnIndex(3);
-            val(lv.valid && lv.truePeakDbtp > -200.0, fmtv("%.1f dBTP", lv.truePeakDbtp));
+            put(0, r + 1, true, r == 0 ? "A ORIG" : "B REST", r == 0 ? hem::kText : hem::kCyan);
+            const auto val = [&](int c, bool ok, const std::string& v) { put(c, r + 1, ok, ok ? v : "--.-"); };
+            val(1, lv.valid && lv.lufs > -69.0, fmtv("%.1f", lv.lufs));
+            val(2, lv.valid, fmtv("%.1f", lv.lra));
+            val(3, lv.valid && lv.truePeakDbtp > -200.0, fmtv("%.1f dBTP", lv.truePeakDbtp));
         }
-        ImGui::PopFont();
-        ImGui::EndTable();
+        dl->AddText(f_.small, line, ImVec2(p.x, p.y + 3 * rowH + 4 * s_), hem::kTextDim, foot);
     }
-    ImGui::PushFont(f_.small);
-    ImGui::TextColored(hem::toVec(hem::kTextDim), "%s", "Whole file, BS.1770 \xC2\xB7 4x true peak");
-    ImGui::PopFont();
     ImGui::EndChild();
 }
 

@@ -1,5 +1,7 @@
 #include "core/budget/CorrectionBudget.h"
 
+#include "core/numerics/Fft.h"
+#include "core/numerics/Parallel.h"
 #include "core/numerics/Stft.h"
 
 #include <algorithm>
@@ -322,6 +324,43 @@ double loudnessRange(const AudioBuffer& x) {
 
 // ------------------------------------------------------------------ pair measurement
 
+namespace {
+
+// One stretch of the song, before and after, in plain words. A sound that was turned down and a stretch that was written anew look the same
+// to the "longest single repair" item, which only counts samples; the listener needs to know which one it was.
+std::string whatWasDone(const std::vector<double>& x, const std::vector<double>& y, std::size_t at, std::size_t len, double fs) {
+    std::size_t n = 256;
+    while (n < len) n *= 2;
+    std::vector<std::complex<double>> a(n), b(n), d(n);
+    for (std::size_t i = 0; i < len; ++i) {
+        const double w = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * (static_cast<double>(i) + 0.5) / static_cast<double>(len));
+        a[i] = w * x[at + i];
+        b[i] = w * y[at + i];
+        d[i] = w * (y[at + i] - x[at + i]);
+    }
+    fft::forward(a);
+    fft::forward(b);
+    fft::forward(d);
+    double low = 0.0, high = 0.0, all = 0.0, before = 0.0, after = 0.0, beforeAll = 0.0, afterAll = 0.0;
+    for (std::size_t k = 1; k < n / 2; ++k) {
+        const double hz = static_cast<double>(k) * fs / static_cast<double>(n), e = std::norm(d[k]);
+        all += e;
+        if (hz < 1000.0) low += e;
+        if (hz >= 4000.0) { high += e; before += std::norm(a[k]); after += std::norm(b[k]); }
+        beforeAll += std::norm(a[k]);
+        afterAll += std::norm(b[k]);
+    }
+    const auto db = [](double q, double p) { return 10.0 * std::log10(std::max(q, 1e-300) / std::max(p, 1e-300)); };
+    char t[96];
+    const double top = db(after, before), whole = db(afterAll, beforeAll);
+    if (all > 0.0 && high > 0.9 * all && top < -0.5) std::snprintf(t, sizeof t, "top end turned down %.1f dB", -top);
+    else if (all > 0.0 && low > 0.9 * all) std::snprintf(t, sizeof t, "low end changed, level %+.1f dB", whole);
+    else std::snprintf(t, sizeof t, "rewritten, level %+.1f dB", whole);
+    return t;
+}
+
+} // namespace
+
 std::expected<PairStats, std::string> comparePair(const AudioBuffer& ref, const AudioBuffer& cand, double phraseSec, const HzRanges& excludedHz) {
     if (!ref.sameShape(cand)) return std::unexpected("budget: the candidate has a different shape from the original");
     if (ref.frames() == 0 || ref.channels() == 0) return std::unexpected("budget: empty audio");
@@ -360,26 +399,34 @@ std::expected<PairStats, std::string> comparePair(const AudioBuffer& ref, const 
     std::vector<float> Ex(T * B, 0.0f), Ey(T * B, 0.0f);
     std::vector<double> hx(T, 0.0), hy(T, 0.0), nx(T, 0.0), ny(T, 0.0), syn(T, 0.0), phN(T, 0.0), phD(T, 0.0);
     std::array<std::array<double, 6>, 4> st{};
-    std::vector<std::vector<std::complex<double>>> X(static_cast<std::size_t>(C)), Y(static_cast<std::size_t>(C));
-    std::vector<double> Px(K), Py(K), pre, avgX(K, 0.0), avgY(K, 0.0);
-    std::vector<char> tx, ty;
-    std::vector<std::size_t> peaksY;
+    std::vector<double> avgX(K, 0.0), avgY(K, 0.0);
     // With excluded lines, the sample and event items judge the change WITHOUT those lines: (Y - X) with the excluded
     // bins removed, overlap-added (periodic Hann at 50% overlap; divided by the window sum, so the file edges are exact).
     const bool anyExcluded = std::any_of(excluded.begin(), excluded.end(), [](char e) { return e != 0; });
     std::vector<std::vector<double>> dKept;
     std::vector<double> winSum;
-    std::vector<std::complex<double>> dbuf;
     if (anyExcluded) {
         dKept.assign(static_cast<std::size_t>(C), std::vector<double>(N, 0.0));
         winSum.assign(N, 0.0);
     }
 
-    for (std::size_t t = 0; t < T; ++t) {
+    // One frame: measured side by side with others; what belongs to the whole song is added up in the order of the frames.
+    struct Frame {
+        std::vector<std::vector<std::complex<double>>> X, Y, change; // per channel
+        std::vector<std::vector<double>> Px, Py;
+        std::vector<double> pre;
+        std::vector<char> tx, ty;
+        std::vector<std::size_t> peaksY;
+    };
+    const auto measure = [&](std::size_t t, Frame& f) {
+        f.X.resize(static_cast<std::size_t>(C));
+        f.Y.resize(static_cast<std::size_t>(C));
+        f.Px.resize(static_cast<std::size_t>(C));
+        f.Py.resize(static_cast<std::size_t>(C));
         const long long start = static_cast<long long>(t * hop) - static_cast<long long>(n / 2);
         for (int c = 0; c < C; ++c) {
-            auto& xb = X[static_cast<std::size_t>(c)];
-            auto& yb = Y[static_cast<std::size_t>(c)];
+            auto& xb = f.X[static_cast<std::size_t>(c)];
+            auto& yb = f.Y[static_cast<std::size_t>(c)];
             xb.assign(n, {0.0, 0.0});
             yb.assign(n, {0.0, 0.0});
             const auto& xc = ref.channel(c);
@@ -394,16 +441,20 @@ std::expected<PairStats, std::string> comparePair(const AudioBuffer& ref, const 
             plan.forward(yb);
         }
         for (int c = 0; c < C; ++c) {
-            const auto& xb = X[static_cast<std::size_t>(c)];
-            const auto& yb = Y[static_cast<std::size_t>(c)];
+            const auto& xb = f.X[static_cast<std::size_t>(c)];
+            const auto& yb = f.Y[static_cast<std::size_t>(c)];
+            auto& Px = f.Px[static_cast<std::size_t>(c)];
+            auto& Py = f.Py[static_cast<std::size_t>(c)];
+            Px.resize(K);
+            Py.resize(K);
             double pk = 0.0;
             for (std::size_t k = 0; k < K; ++k) {
                 Px[k] = std::norm(xb[k]);
                 Py[k] = std::norm(yb[k]);
                 pk = std::max(pk, Px[k]);
             }
-            tonalMask(Px, tx, pre, nullptr);
-            tonalMask(Py, ty, pre, &peaksY);
+            tonalMask(Px, f.tx, f.pre, nullptr);
+            tonalMask(Py, f.ty, f.pre, &f.peaksY);
             const double thr = 1e-6 * pk;
             for (std::size_t k = 0; k < K; ++k) {
                 if (binBand[k] >= 0 && !excluded[k]) {
@@ -411,7 +462,7 @@ std::expected<PairStats, std::string> comparePair(const AudioBuffer& ref, const 
                     Ey[t * B + static_cast<std::size_t>(binBand[k])] += static_cast<float>(Py[k]);
                 }
                 if (!excluded[k]) {
-                    if (tx[k]) { hx[t] += Px[k]; hy[t] += Py[k]; }
+                    if (f.tx[k]) { hx[t] += Px[k]; hy[t] += Py[k]; }
                     else { nx[t] += Px[k]; ny[t] += Py[k]; }
                 }
                 if (Px[k] > thr && Py[k] > 0.0) {
@@ -420,37 +471,49 @@ std::expected<PairStats, std::string> comparePair(const AudioBuffer& ref, const 
                     phN[t] += w * d * d;
                     phD[t] += w;
                 }
-                avgX[k] += Px[k];
-                avgY[k] += Py[k];
             }
             // new tonal peaks in the candidate that the original did not have
-            for (std::size_t k : peaksY) {
-                if (tx[k] || !(Py[k] > 4.0 * Px[k])) continue;
+            for (std::size_t k : f.peaksY) {
+                if (f.tx[k] || !(Py[k] > 4.0 * Px[k])) continue;
                 for (std::size_t j = k - 2; j <= k + 2; ++j) syn[t] += std::max(0.0, Py[j] - Px[j]);
             }
         }
         if (anyExcluded) {
-            for (std::size_t i = 0; i < n; ++i) {
-                const long long sidx = start + static_cast<long long>(i);
-                if (sidx >= 0 && sidx < static_cast<long long>(N)) winSum[static_cast<std::size_t>(sidx)] += win[i];
-            }
+            f.change.resize(static_cast<std::size_t>(C));
             for (int c = 0; c < C; ++c) {
-                const auto& xb = X[static_cast<std::size_t>(c)];
-                const auto& yb = Y[static_cast<std::size_t>(c)];
+                const auto& xb = f.X[static_cast<std::size_t>(c)];
+                const auto& yb = f.Y[static_cast<std::size_t>(c)];
+                auto& dbuf = f.change[static_cast<std::size_t>(c)];
                 dbuf.assign(n, {0.0, 0.0});
                 for (std::size_t k = 0; k < n; ++k) {
                     const std::size_t kk = k < K ? k : n - k; // mirrored bin
                     if (!excluded[kk]) dbuf[k] = yb[k] - xb[k];
                 }
                 plan.inverse(dbuf);
-                auto& dk = dKept[static_cast<std::size_t>(c)];
-                for (std::size_t i = 0; i < n; ++i) {
-                    const long long sidx = start + static_cast<long long>(i);
-                    if (sidx >= 0 && sidx < static_cast<long long>(N)) dk[static_cast<std::size_t>(sidx)] += dbuf[i].real();
-                }
+            }
+        }
+    };
+    const auto addUp = [&](std::size_t t, const Frame& f) {
+        for (int c = 0; c < C; ++c) {
+            const auto& Px = f.Px[static_cast<std::size_t>(c)];
+            const auto& Py = f.Py[static_cast<std::size_t>(c)];
+            for (std::size_t k = 0; k < K; ++k) {
+                avgX[k] += Px[k];
+                avgY[k] += Py[k];
+            }
+        }
+        if (anyExcluded) {
+            const long long start = static_cast<long long>(t * hop) - static_cast<long long>(n / 2);
+            for (std::size_t i = 0; i < n; ++i) {
+                const long long sidx = start + static_cast<long long>(i);
+                if (sidx < 0 || sidx >= static_cast<long long>(N)) continue;
+                winSum[static_cast<std::size_t>(sidx)] += win[i];
+                for (std::size_t c = 0; c < static_cast<std::size_t>(C); ++c) dKept[c][static_cast<std::size_t>(sidx)] += f.change[c][i].real();
             }
         }
         if (C == 2) {
+            const auto& X = f.X;
+            const auto& Y = f.Y;
             for (std::size_t k = 0; k < K; ++k) {
                 auto& g = st[static_cast<std::size_t>(binGroup[k])];
                 g[0] += std::norm(X[0][k]);
@@ -461,6 +524,10 @@ std::expected<PairStats, std::string> comparePair(const AudioBuffer& ref, const 
                 g[5] += std::real(Y[0][k] * std::conj(Y[1][k]));
             }
         }
+    };
+    {
+        const par::Share part(0.9);
+        par::inOrder<Frame>(T, measure, addUp);
     }
 
     // phrases
@@ -718,7 +785,11 @@ std::expected<PairStats, std::string> comparePair(const AudioBuffer& ref, const 
         for (int c = 0; c < C; ++c)
             for (double v : ref.channel(c)) songMs += v * v;
         songMs /= static_cast<double>(N) * static_cast<double>(C);
-        std::size_t changed = 0, longest = 0, events = 0;
+        std::size_t changed = 0, longest = 0, events = 0, longestAt = 0;
+        int longestCh = 0;
+        const auto close = [&](int c, std::size_t from, std::size_t to) { // a run ended: [from, to)
+            if (to - from > longest) { longest = to - from; longestAt = from; longestCh = c; }
+        };
         double dE = 0.0;
         for (int c = 0; c < C; ++c) {
             const auto& xc = ref.channel(c);
@@ -739,14 +810,16 @@ std::expected<PairStats, std::string> comparePair(const AudioBuffer& ref, const 
                     if (!inRun) { inRun = true; runStart = i; ++events; }
                     lastHit = i;
                 } else if (inRun && i - lastHit > gapMax) {
-                    longest = std::max(longest, lastHit - runStart + 1);
+                    close(c, runStart, lastHit + 1);
                     inRun = false;
                 }
             }
-            if (inRun) longest = std::max(longest, lastHit - runStart + 1);
+            if (inRun) close(c, runStart, lastHit + 1);
         }
         S.sampleChangePct = 100.0 * static_cast<double>(changed) / (static_cast<double>(N) * static_cast<double>(C));
         S.longestEventMs = 1000.0 * static_cast<double>(longest) / fs;
+        S.longestEventSec = static_cast<double>(longestAt) / fs;
+        if (longest > 0) S.longestEventWhat = whatWasDone(ref.channel(longestCh), cand.channel(longestCh), longestAt, longest, fs);
         S.events = events;
         S.changeDbReSong = toDb(dE / std::max(songMs * static_cast<double>(N) * static_cast<double>(C), 1e-300));
     }
@@ -789,9 +862,14 @@ Report CorrectionBudget::build(const PairStats& s, const std::vector<StageCharge
         it.text = b;
         R.items.push_back(std::move(it));
     };
-    char w[96];
+    char w[240];
     add(0, s.sampleChangePct, L.sampleChangeShare, true, "");
-    std::snprintf(w, sizeof w, "%zu change runs", s.events);
+    if (s.longestEventMs > 0.0) {
+        const int m = static_cast<int>(s.longestEventSec / 60.0);
+        std::snprintf(w, sizeof w, "at %d:%05.2f (%s), %zu change runs", m, s.longestEventSec - 60.0 * m, s.longestEventWhat.c_str(), s.events);
+    } else {
+        std::snprintf(w, sizeof w, "%zu change runs", s.events);
+    }
     add(1, s.longestEventMs, L.longestEventMs, true, w);
     double worst = 0.0, worstHz = 0.0;
     bool anyBand = false;
@@ -854,11 +932,20 @@ Report CorrectionBudget::build(const PairStats& s, const std::vector<StageCharge
         std::snprintf(b, sizeof b, "Correction budget EXCEEDED: %s.", over.c_str());
     }
     R.text = b;
+    R.longestSec = s.longestEventSec;
+    R.longestMs = s.longestEventMs;
+    R.longestWhat = s.longestEventWhat;
     return R;
 }
 
 Report CorrectionBudget::measure(const AudioBuffer& candidate) const {
     auto s = comparePair(x_, candidate, limits_.phraseSec, allowed_);
+    if (s && s->longestEventMs > 0.0) { // call an S sound by its name
+        const auto from = static_cast<std::size_t>(std::llround(s->longestEventSec * x_.sampleRate())), to = from + static_cast<std::size_t>(std::llround(s->longestEventMs * 1e-3 * x_.sampleRate()));
+        const std::string generic = "top end ";
+        for (const auto& [a, b] : sSounds_)
+            if (a < to && from < b && s->longestEventWhat.rfind(generic, 0) == 0) { s->longestEventWhat = "an S sound " + s->longestEventWhat.substr(generic.size()); break; }
+    }
     if (!s) {
         Report r;
         r.pass = false;
@@ -866,6 +953,42 @@ Report CorrectionBudget::measure(const AudioBuffer& candidate) const {
         return r;
     }
     return build(*s, history_);
+}
+
+Spending spend(const AudioBuffer& original, const AudioBuffer& restored, const Basis& basis) {
+    Spending S;
+    S.credited = basis.onPurpose.channels() > 0 && basis.onPurpose.sameShape(restored);
+    const auto measure = [&](const AudioBuffer& song) {
+        CorrectionBudget b(original, basis.limits);
+        for (const auto& h : basis.history) b.commit(h);
+        b.nameSSounds(basis.sSounds);
+        return b.measure(song);
+    };
+    if (!S.credited) {
+        S.counted = measure(restored);
+        S.whole = S.counted;
+        return S;
+    }
+    par::together({[&] {
+                       AudioBuffer rest = restored;
+                       for (int c = 0; c < rest.channels(); ++c)
+                           for (std::size_t n = 0; n < rest.frames(); ++n) rest.channel(c)[n] -= basis.onPurpose.channel(c)[n];
+                       S.counted = measure(rest);
+                   },
+                   [&] { S.whole = measure(restored); }});
+    std::string over;
+    for (const auto& it : S.whole.items) {
+        if (!it.applicable || it.pass) continue;
+        char t[160];
+        std::snprintf(t, sizeof t, "%s%s %.0f%%", over.empty() ? "" : ", ", it.name.c_str(), 100.0 * it.spent);
+        over += t;
+    }
+    if (S.whole.longestMs <= 0.0 && over.empty()) return S; // too small a change to have a longest piece: nothing to tell
+    char b[400];
+    std::snprintf(b, sizeof b, "The limits are for side effects; what a repair does on purpose is not held against it. With that counted in too, the longest single change is %.0f ms at %s (%s)",
+                  S.whole.longestMs, fmtSec(S.whole.longestSec).c_str(), S.whole.longestWhat.c_str());
+    S.note = b + (over.empty() ? std::string(", and every item is still within its limit.") : "; over the limit then: " + over + ".");
+    return S;
 }
 
 StageReport CorrectionBudget::evaluateStage(const std::string& id, const AudioBuffer& before, const AudioBuffer& after, const HzRanges& allowedHz) const {
