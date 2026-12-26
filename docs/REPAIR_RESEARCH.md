@@ -13,9 +13,25 @@ Nobody can switch them on. Their checks are shown as OFF and are not counted. Th
 singer. With centred hats it still fails, and on 5 real songs it could not find the singer and fell back to the old way. On 6 more real songs (below) it was the same: the old way,
 the plain line, did all the work.
 
-**Sibilance Zero on 6 real full mixes (2026-12-25).** Sounds turned down, at most 6 dB each: 34, 38, 102, 28, 26 and 0. For two of the songs the stems were there to say what each sound was:
-the voice was on top in 54 of 72, and **18 of 72 were drum hits, not S sounds** (their top end 1 to 6 dB softer for a tenth of a second). On a vocal stem that cannot happen: 25 and 42 S
-sounds. Not changed: the owner is asked first. In these two songs the shape tells them apart: 16 of the 17 clear drum hits hold for less than 55 ms and die away; none of the 55 others do.
+**Sibilance Zero leaves drum hits alone on full mixes (new, the owner's go of 2026-12-25).** Counted against the stems of 11 real full mixes, sounds turned down:
+
+| real full mix | real S before | after | drum hits before | after | neither before | after |
+|---|---|---|---|---|---|---|
+| 1 | 23 | 23 | 11 | **0** | 0 | 0 |
+| 2 | 31 | 31 | 7 | **2** | 0 | 0 |
+| 3 | 13 | 13 | 0 | 0 | 0 | 0 |
+| 4 | 11 | 11 | 1 | 1 | 0 | 0 |
+| 5 | 29 | 29 | 6 | 6 | 0 | 0 |
+| 6 | 51 | 51 | 0 | 0 | 0 | 0 |
+| 7 (looked at only after the rule was fixed) | 18 | 18 | 0 | 0 | 0 | 0 |
+| 8 | 54 | 54 | 0 | 0 | 0 | 0 |
+| 9 | 28 | 28 | 0 | 0 | 8 | 7 |
+| 10 | 62 | 62 | 0 | 0 | 0 | 0 |
+| 11 | 46 | 46 | 1 | 1 | 0 | 0 |
+| **all** | **366** | **366** | **26** | **10** | 8 | 7 |
+
+Four more mixes without stems (nothing says what each sound was): 102 to 99, 28 to 27, 26 to 24, 0 to 0. Ten vocal stems of the same songs: bit for bit the same with and
+without the rule. The 10 drum sounds still turned down are long cymbal washes or hits that keep their level; by shape they cannot be told from an S. Not judged by ear.
 
 **Your answers, and what came of them** (no pass mark was changed)
 
@@ -30,7 +46,7 @@ sounds. Not changed: the owner is asked first. In these two songs the shape tell
 | G | Gap Recovery | yes, if everything that passes still passes | on, inside Impulse Zero. Gate 7 numbers of Impulse Zero, Pop Surge and Crackle Matrix are the same to the last digit, and its own check in gate 1 passes. Where a click hits both channels, the app's output is now sample for sample what the gap contest picks |
 | H | Haze depth | leave it | not touched |
 
-**One open question:** should Sibilance leave those struck, dying-away sounds alone on a full mix? Still wanted: a real fizzy song.
+**Still wanted:** a real fizzy song.
 
 **Two mistakes of this branch, found by testing on real songs and drum loops, fixed the same day:**
 
@@ -1279,7 +1295,22 @@ All 20 Sibilance checks (stem and mix) pass on all five songs. The rows with the
 - What it did on a real mix (the owner's test on a mix of the "No Brakes" stems, with the version of c8ebdbf): 21 loud S sounds turned down, and the voice was the
   loudest thing up there on all 21.
 - **On 6 more real mixes (2026-12-25, today's code) neither the zip's part nor the hat finder took hold** (0 hats tracked). The plain line did the work: 34, 38, 102, 28, 26 and 0 sounds, at
-  most 6 dB each. Checked against the stems of two of them, 18 of 72 were drum hits. A vocal stem has no drums to mistake.
+  most 6 dB each. Checked against the stems of two of them, 18 of 72 were drum hits. Since then the line leaves most of those alone (next).
+
+**Drum hits in a full mix (added 2026-12-25 on the owner's go, `strikesLikeADrum` in `engines/clean/HatSibilance.h`; switch `sibilanceSparesDrums`).** The plain line asks
+one more question before it turns a sound down, and only in a full mix:
+
+- *Full mix or stem?* 30-70 Hz holds more than a tenth of what 150 Hz-4 kHz holds, and the file plays for at least 85% of its length. 14 real full mixes: -6.7 to +3.7 dB, at most 2%
+  silence. 19 real vocal and backing stems: -15.3 dB or less. So a vocal stem is never asked, and ten of them came out bit for bit the same with the rule on and off.
+- *Struck and dying away?* 4.5-12 kHz in steps of a few ms: the stretch within 6 dB of its peak is over within 43 ms and its first half is at least 1.5 dB louder than its second, or it is over
+  within 55 ms and at least 2.5 dB louder. A hit that lies inside a sung S does not count: the attack of a hit was already kept, so only the rest is asked.
+- *How it was counted.* A sound is called an S when the voice stems are louder than the drum stems at that moment in 4.5-12 kHz, a drum hit the other way round. The first version (55 ms and
+  1.5 dB for all) lost 3 of 366 S sounds, so it was made tighter until it lost none. That was done on songs 1 to 6 and 8 to 11 of the table at the top; song 7 was only looked at afterwards.
+- *Left over:* 10 drum sounds. They are 70 to 300 ms long or keep their level, as an S does. A rule for them would take real S sounds with it, so there is none.
+- The hat finder and the zip's part are not asked: they already refuse short, struck sounds, and none of the real mixes used them.
+
+Tests, all new in `tests/integration/test_sibilance_line.cpp` (no old test was changed): drum hits between loud S sounds, three songs: 22 of 36 hits turned down without the rule, 0 with it, 39 of 39 S sounds
+in both; the same song without its bass is not a full mix and comes out bit for bit the same; the shape by itself on seven made-up envelopes.
 
 **A fault in the zip's part, found and fixed here.** A shaker, a dull crash or a noise riser *in the middle* has the singer's place, so it was taken for an S and cut by up to 12 dB
 (24 of 168 songs with awkward drums added changed by -26 to -39 dB of the song). Two rules stop that: the sound must have the shape of an S in short windows (starts and ends, holds for 55 ms

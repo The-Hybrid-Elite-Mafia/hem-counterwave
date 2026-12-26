@@ -1,8 +1,8 @@
-# Phase status (as of 2026-12-17, version 1.3.1)
+# Phase status (as of 2026-12-25, version 1.3.2, not released)
 
-**Where things stand.** Branch `repairs-clean-start` (not released): 13 SPECTRAL SURGEON, 18 ALIAS GUARD and 20 DYNAMIC INTEGRITY are built. The
+**Where things stand.** Version 1.3.2, branch `repairs-clean-start` (not released): 13 SPECTRAL SURGEON, 18 ALIAS GUARD and 20 DYNAMIC INTEGRITY are built. The
 Studio rack has **19 engine modules in use on 16 HEM Continuum slots**, 2 modules OFF IN THIS VERSION and not fixed (04 FIZZ ERASER, parked; 14 SPACE
-RECLAIM, dropped), 16 GAP RECOVERY in use inside 01, and 3 NOT BUILT modules (12, 22, 24). Sibilance Zero works on vocal stems and full mixes. What else
+RECLAIM, dropped), 16 GAP RECOVERY in use inside 01, and 3 NOT BUILT modules (12, 22, 24). Sibilance Zero works on vocal stems and full mixes, and leaves short drum hits in a full mix alone. What else
 changed on that branch is in `docs/REPAIR_RESEARCH.md`. In version 1.3.1 as released
 the rack has 27 modules: **18 engine modules on 15 HEM Continuum slots** (declip,
 declick, decrackle, dethump, hum, comb, denoise, dereverb, transient, defizz, spectral, warble, stereo, air, glue; some

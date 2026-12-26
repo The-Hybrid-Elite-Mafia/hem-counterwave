@@ -1326,7 +1326,7 @@ int main(int argc, char** argv) {
     }
     const int w = opt.width > 0 ? opt.width : 1600, h = opt.height > 0 ? opt.height : 940;
     if (opt.width > 0) glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);
-    GLFWwindow* win = glfwCreateWindow(w, h, "HEM CounterWave Studio \xE2\x80\x94 Hybrid Elite Mafia", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(w, h, "HEM CounterWave Studio " CW_VERSION " \xE2\x80\x94 Hybrid Elite Mafia", nullptr, nullptr);
     if (!win) {
 #ifdef _WIN32
         MessageBoxW(nullptr, L"Could not open an OpenGL 3.0 window. Please update the graphics driver.", L"HEM CounterWave Studio", MB_ICONERROR);

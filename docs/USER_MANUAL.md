@@ -8,13 +8,15 @@ downloaded, and your original files are never changed.
 ## 1. Installing
 
 **Installer (recommended).** Run `HEM_CounterWave_<version>_Setup_x64.exe`. It installs for your Windows user only
-(no administrator password), into `%LOCALAPPDATA%\Programs\HEM CounterWave`, and adds:
-* a Start menu entry **HEM CounterWave Studio** (and this manual),
+(no administrator password), into its own folder, `%LOCALAPPDATA%\Programs\HEM CounterWave <version>`, and adds:
+* a Start menu entry **HEM CounterWave Studio <version>** (and this manual),
 * optionally a desktop shortcut,
-* optionally **Open with → HEM CounterWave Studio** for WAV, FLAC and MP3 files (your normal player stays the default).
+* optionally **Open with → HEM CounterWave Studio <version>** for WAV, FLAC and MP3 files (your normal player stays the default).
+
+From 1.3.2 on, every version installs next to the ones you already have and leaves them alone. The window title shows the version.
 
 Windows SmartScreen may warn that the publisher is unknown (the program is not code-signed yet): choose
-**More info → Run anyway**. To remove it: Windows Settings → Apps → HEM CounterWave → Uninstall. The uninstaller
+**More info → Run anyway**. To remove it: Windows Settings → Apps → HEM CounterWave <version> → Uninstall. The uninstaller
 removes only the program; songs and results you saved stay where they are.
 
 **Portable zip.** Unzip `HEM_CounterWave_<version>_windows_x64.zip` anywhere and run `HEM_CounterWave_Studio.exe`.

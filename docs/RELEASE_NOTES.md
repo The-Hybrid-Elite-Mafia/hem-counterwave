@@ -1,6 +1,6 @@
 # HEM CounterWave release notes
 
-## Not released yet: branch `repairs-clean-start` (built on 1.3.1)
+## 1.3.2 (test version, not released; branch `repairs-clean-start`)
 
 Numbers, methods and limits of everything below: `docs/REPAIR_RESEARCH.md`. Almost all of it was measured on made-up test songs.
 Nothing here has been judged by ear.
@@ -10,11 +10,18 @@ Nothing here has been judged by ear.
 * **14 SPACE RECLAIM is dropped.** It did not remove enough reverb to reach the marks.
 * Nobody can switch them on (screen, AUTO RESTORE or command line), and their checks are listed as OFF and not counted. The code is kept.
 
+**Installs next to an older version.** 1.3.2 has its own folder (`HEM CounterWave 1.3.2`), its own Start menu entry and shortcuts with the
+version in their names, its own "Open with" entry and its own Uninstall. Installing or removing it does not touch 1.3.1. The window title shows the
+version.
+
 **08 SIBILANCE ZERO works on vocal stems and on full mixes.** Limits: the part that finds the singer by place only helps when the hi-hats are
 panned away from the singer. With centred hats it does nothing, and on 5 real songs it could not find the singer and fell back to the older
 way. A second finder, which tells an S from a hat by its shape, covers centred hats on the made-up test songs, just over the mark on
-light damage. On 6 more real mixes neither took hold and the older way did all the work. On a full mix that way also softens some drum
-hits: 18 of 72 sounds in two songs. A vocal stem does not have that problem.
+light damage. On 6 more real mixes neither took hold and the older way did all the work.
+
+**New: on a full mix SIBILANCE ZERO leaves drum hits alone** (short, loudest at the start, then dying away). On 11 real mixes checked against their
+stems, the drum sounds it turned down went from 26 to 10, and all 366 real S sounds are still turned down. The 10 left are long cymbal washes or hits
+that keep their level. On a vocal stem the rule is not used and nothing changes.
 
 **New modules**
 * **13 SPECTRAL SURGEON**: repairs the boxes you draw. It cannot bring back a drum hit or a word that lies under the noise.
