@@ -8,6 +8,9 @@ on:
 jobs:
   windows-msvc:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
@@ -85,12 +88,68 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Error "installed AI pack runtime did not load"; exit 1 }
           & "$dir\counterwave_cli.exe" analyze tests/data/studio/tone_440_660.wav
           if ($LASTEXITCODE -ne 0) { Write-Error "installed command-line tool failed"; exit 1 }
-          if (-not (Test-Path "HKCU:\Software\Classes\Applications\HEM_CounterWave_Studio.exe")) { Write-Error "Open-with entry missing"; exit 1 }
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(HEMCounterWave VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          if (-not (Test-Path "HKCU:\Software\Classes\HEM.CounterWave.$ver")) { Write-Error "Open-with entry missing"; exit 1 }
           Start-Process -Wait -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
           Start-Sleep -Seconds 5
           if (Test-Path "$dir\HEM_CounterWave_Studio.exe") { Write-Error "uninstaller left the program behind"; exit 1 }
-          if (Test-Path "HKCU:\Software\Classes\Applications\HEM_CounterWave_Studio.exe") { Write-Error "uninstaller left the Open-with entry"; exit 1 }
+          if (Test-Path "HKCU:\Software\Classes\HEM.CounterWave.$ver") { Write-Error "uninstaller left the Open-with entry"; exit 1 }
           Write-Host "install / run / uninstall OK"
+      - name: Old version 1.3.1 for the side-by-side test (built from its own code, commit e6c383d)
+        shell: pwsh
+        run: |
+          git fetch --depth 1 origin e6c383d4b3609bb6ffe5a101f924f461191f4da3
+          git worktree add old131 e6c383d4b3609bb6ffe5a101f924f461191f4da3
+          cmake -S old131 -B old131/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCW_ENABLE_AVX2=ON
+          cmake --build old131/build --target HEM_CounterWave_Studio counterwave_cli
+          if ($LASTEXITCODE -ne 0) { Write-Error "1.3.1 did not build"; exit 1 }
+          New-Item -ItemType Directory -Force old131/pkg | Out-Null
+          Copy-Item -Recurse old131/build/AI_PACK old131/pkg/AI_PACK
+          Copy-Item old131/build/HEM_CounterWave_Studio.exe, old131/build/counterwave_cli.exe, old131/README.md, old131/docs/STATUS.md, old131/docs/USER_MANUAL.md, old131/docs/THIRD_PARTY_NOTICES.md, old131/docs/RELEASE_NOTES.md, old131/tools/*.bat old131/pkg/
+          Copy-Item old131/LICENSE old131/pkg/LICENSE.txt
+          Copy-Item -Recurse old131/build/LICENSES old131/pkg/LICENSES
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=1.3.1" "/DSourceDir=$PWD\old131\pkg" "/DOutputDir=$PWD\old131\out" old131\installer\HEM_CounterWave.iss
+          if ($LASTEXITCODE -ne 0) { Write-Error "ISCC failed for 1.3.1"; exit 1 }
+      - name: Software OpenGL for the window tests (this machine has no graphics card; never shipped)
+        shell: pwsh
+        run: |
+          # Mesa's opengl32 as the Qt project packs it: one file out of a pinned PyPI package, checked by SHA-256.
+          python -m pip download --no-deps --only-binary=:all: --platform win_amd64 --dest gl pyside6-essentials==6.12.1
+          $whl = Get-ChildItem gl\*.whl | Select-Object -First 1
+          if ((Get-FileHash $whl.FullName).Hash -ne "B5B31ABBF2D5C64E8B756D81B198744EF62B0A3C47F0E33CA87523FDD369A9EA") { Write-Error "unexpected OpenGL package"; exit 1 }
+          python -c "import sys, zipfile; open('gl/opengl32sw.dll', 'wb').write(zipfile.ZipFile(sys.argv[1]).read('PySide6/opengl32sw.dll'))" $whl.FullName
+      - name: Side by side with 1.3.1, real windows (old stays, both open; new removed, old still opens)
+        shell: pwsh
+        env:
+          LP_NATIVE_VECTOR_WIDTH: 128
+        run: |
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(HEMCounterWave VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          $new = (Get-ChildItem installer-out\*.exe | Select-Object -First 1).FullName
+          $old = (Get-ChildItem old131\out\*.exe | Select-Object -First 1).FullName
+          ./tests/windows/side_by_side.ps1 -OldSetup $old -NewSetup $new -NewVersion $ver -Song tests/data/studio/tone_440_660.wav -Shots window_shots -OpenGl gl/opengl32sw.dll -Tag "built_"
+      - name: The same with the very installer of 1.3.1 from 2026-12-17, while GitHub still has it
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LP_NATIVE_VECTOR_WIDTH: 128
+        run: |
+          try {
+            Invoke-WebRequest -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/17108869259/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile real131.zip
+          } catch {
+            Write-Host "::notice::SKIPPED: the 1.3.1 installer of 2026-12-17 is not on GitHub any more ($_)"; exit 0
+          }
+          Expand-Archive real131.zip real131
+          $old = (Get-ChildItem real131\*.exe | Select-Object -First 1).FullName
+          if ((Get-FileHash $old).Hash -ne "E05FA2ADC0C8E3B36B200ABDD572CCF37EFCA13CAA58290DEB249285184D9EBE") { Write-Error "not the 1.3.1 installer of 2026-12-17"; exit 1 }
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(HEMCounterWave VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          $new = (Get-ChildItem installer-out\*.exe | Select-Object -First 1).FullName
+          ./tests/windows/side_by_side.ps1 -OldSetup $old -NewSetup $new -NewVersion $ver -Song tests/data/studio/tone_440_660.wav -Shots window_shots -OpenGl gl/opengl32sw.dll -Tag "real_"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows_window_pictures
+          path: window_shots
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: HEM_CounterWave_Setup_x64
