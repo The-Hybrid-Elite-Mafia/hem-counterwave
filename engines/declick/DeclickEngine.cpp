@@ -10,6 +10,8 @@
 #include <functional>
 #include <map>
 #include <sstream>
+#include <string>
+#include <utility>
 
 namespace cw::declick {
 
@@ -367,6 +369,7 @@ std::expected<ProcessReport, std::string> DeclickEngine::process(const AudioBuff
 void DeclickEngine::repair(const AudioBuffer& whole, const std::vector<DetectedEvent>& approved, double w, AudioBuffer& out, ProcessReport& rep,
                            std::vector<unsigned char>& shared, const std::vector<OneSidedClick>* oneSidedClicks) const {
     out = whole;
+    std::map<std::pair<int, std::size_t>, std::string> wonBy; // which method repaired the event at this place
     const double sr = whole.sampleRate();
     const double methodParam = params_.at("method");
     const bool compete = methodParam == 2.0;
@@ -394,6 +397,7 @@ void DeclickEngine::repair(const AudioBuffer& whole, const std::vector<DetectedE
             subtract(without, k);
             subtract(out, k, w);
             ++rep.eventsRepaired;
+            if (compete) wonBy[{k.channel, k.start}] = "one-channel fit";
         }
         if (compete) rep.methodWins["one-channel fit"] += static_cast<int>(single.size()); // no contest: it knows what lies under the click
         rep.notes.push_back(std::to_string(single.size()) + " click(s) in one channel fitted on the side signal and subtracted");
@@ -438,6 +442,7 @@ void DeclickEngine::repair(const AudioBuffer& whole, const std::vector<DetectedE
                 if (verdict.ok) {
                     g = std::move(verdict.chosen);
                     ++rep.methodWins[toString(verdict.method)];
+                    wonBy[{c, e.start}] = toString(verdict.method);
                 } else {
                     g.failureReason = verdict.reason;
                 }
@@ -475,6 +480,12 @@ void DeclickEngine::repair(const AudioBuffer& whole, const std::vector<DetectedE
     const auto left = static_cast<std::uint64_t>(std::count(shared.begin(), shared.end(), static_cast<unsigned char>(1)));
     rep.eventsRepaired -= left;
     rep.eventsSkipped += left;
+    for (std::size_t k = 0; k < shared.size(); ++k) { // a repair that was taken back is no win
+        const auto won = shared[k] ? wonBy.find({approved[k].channel, approved[k].start}) : wonBy.end();
+        if (won == wonBy.end()) continue;
+        if (const auto m = rep.methodWins.find(won->second); --m->second == 0) rep.methodWins.erase(m);
+        wonBy.erase(won);
+    }
     if (left > 0) rep.notes.push_back(std::to_string(left) + " spot(s) left alone: both channels carry the same there, so it is the music");
     for (int c = 0; c < whole.channels(); ++c)
         for (std::size_t i = 0; i < whole.frames(); ++i) rep.samplesModified += out.channel(c)[i] != whole.channel(c)[i] ? 1u : 0u;

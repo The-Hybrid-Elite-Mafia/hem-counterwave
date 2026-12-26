@@ -139,6 +139,52 @@ TEST(side_check_keeps_repairs_of_real_one_sided_defects_and_takes_back_the_other
     }
 }
 
+TEST(side_check_decides_the_same_at_every_strength) {
+    // Many repairs close together, some in one channel, some in both. At 25, 50 or 75% the same ones must be taken back as at 100%, so that half
+    // the strength is exactly half of the change.
+    const auto clean = song(6.0, 41);
+    auto dirty = clean;
+    Rand r{42};
+    std::vector<Place> at;
+    for (std::size_t n = 2000; n + 2000 < dirty.frames(); n += 90 + static_cast<std::size_t>(r(0.0, 120.0))) {
+        const std::size_t len = 2 + static_cast<std::size_t>(r(0.0, 5.0));
+        const int ch = r(0.0, 1.0) < 0.5 ? 0 : 1;
+        const double loud = r(0.005, 0.12), other = r(0.0, 1.0); // how much of it the other channel has
+        for (std::size_t i = 0; i < len; ++i) {
+            const double w = loud * (i % 2 ? -0.6 : 1.0);
+            dirty.channel(ch)[n + i] += w;
+            dirty.channel(1 - ch)[n + i] += other * w;
+        }
+        at.push_back({n, len, ch});
+    }
+    std::vector<unsigned char> whole;
+    AudioBuffer all;
+    for (const double strength : {1.0, 0.75, 0.5, 0.25}) {
+        auto out = dirty;
+        for (const auto& p : at)
+            for (std::size_t i = p.at; i < p.at + p.len; ++i) {
+                const double x = dirty.channel(p.ch)[i];
+                out.channel(p.ch)[i] = x + strength * (clean.channel(p.ch)[i] - x);
+            }
+        const auto undone = declick::undoShared(dirty, out, events(at), strength, 32);
+        if (strength == 1.0) { whole = undone; all = out; }
+        std::size_t different = 0;
+        for (std::size_t k = 0; k < at.size(); ++k) different += undone[k] != whole[k];
+        double off = 0.0;
+        for (int c = 0; c < 2; ++c)
+            for (std::size_t i = 0; i < dirty.frames(); ++i) {
+                const double x = dirty.channel(c)[i];
+                off = std::max(off, std::fabs(out.channel(c)[i] - (x + strength * (all.channel(c)[i] - x))));
+            }
+        INFO("%3.0f%%: %td of %zu taken back, %zu decided otherwise than at 100%%, off the exact share by %.1e", 100.0 * strength,
+             std::count(undone.begin(), undone.end(), static_cast<unsigned char>(1)), at.size(), different, off);
+        CHECK(different == 0);
+        CHECK(off < 1e-12);
+    }
+    const auto n = std::count(whole.begin(), whole.end(), static_cast<unsigned char>(1));
+    CHECK(n > 0 && static_cast<std::size_t>(n) < at.size()); // both kinds are there
+}
+
 TEST(side_check_real_one_sided_crackles_clicks_and_pops_are_still_repaired) {
     // The engines as the app runs them, on defects that sit in one channel only.
     const auto clean = song(12.0, 21);

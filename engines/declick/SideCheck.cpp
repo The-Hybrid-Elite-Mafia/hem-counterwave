@@ -21,10 +21,15 @@ std::vector<double> sideShares(const AudioBuffer& in, const AudioBuffer& out, co
         if (ev.kind == "protected-transient" || ev.channel < 0 || ev.channel > 1 || ev.length == 0 || ev.start >= N) return;
         const std::size_t s0 = ev.start, s1 = std::min(N, ev.start + ev.length);
         if (!changed(ev.channel, s0, s1) || changed(1 - ev.channel, s0, s1)) return;
-        // the side signal around the place, as it is with the repairs
+        // The side signal around the place, as it is with the repairs. Always the full repairs, also when only a part of them is wanted: whether a
+        // place is the music does not depend on the strength, and 50% stays exactly half of 100%.
+        const auto full = [&](int c, std::size_t n) {
+            const double x = in.channel(c)[n], y = out.channel(c)[n];
+            return strength == 1.0 ? y : x + (y - x) / strength;
+        };
         const std::size_t a = s0 > context ? s0 - context : 0, b = std::min(N, s1 + context);
         std::vector<double> side(b - a);
-        for (std::size_t n = a; n < b; ++n) side[n - a] = 0.5 * (out.channel(0)[n] - out.channel(1)[n]);
+        for (std::size_t n = a; n < b; ++n) side[n - a] = 0.5 * (full(0, n) - full(1, n));
         std::vector<std::span<const double>> clean;
         if (s0 - a > p) clean.emplace_back(side.data(), s0 - a);
         if (b - s1 > p) clean.emplace_back(side.data() + (s1 - a), b - s1);
@@ -36,7 +41,7 @@ std::vector<double> sideShares(const AudioBuffer& in, const AudioBuffer& out, co
         std::vector<double> removed(s1 - s0);
         for (std::size_t n = s0; n < s1; ++n) removed[n - s0] = sign * (in.channel(ev.channel)[n] - out.channel(ev.channel)[n]) / strength;
         // what is there: the side signal with this one repair left out
-        for (std::size_t n = s0; n < s1; ++n) side[n - a] += strength * removed[n - s0];
+        for (std::size_t n = s0; n < s1; ++n) side[n - a] += removed[n - s0];
         double dot = 0.0, own = 0.0;
         for (std::size_t n = std::max(s0, a + p); n < std::min(b, s1 + p); ++n) {
             double e = 0.0, h = 0.0;

@@ -1778,7 +1778,8 @@ channel and just miss the bar in the other. It was then smoothed in that one cha
 **The rule (`engines/declick/SideCheck`).** The side signal (L-R)/2 knows. A defect in one channel is in the side signal too, at half its size, and taking it out makes the side
 signal more regular. A sound that both channels share is not in the side signal, and changing it in one channel puts it there. The repair's change is whitened with a model of
 the side signal and compared with what the side signal holds at that place: 1 = all of the change was there, 0 = none of it. Under one half the side signal is rougher after the
-repair than before (this follows from least squares, it is not a tuned number), and the repair is taken back. Only places changed in one channel are judged.
+repair than before (this follows from least squares, it is not a tuned number), and the repair is taken back. Only places changed in one channel are judged. The judgement is always made on the
+full repair, so the same places are left alone at every strength and 50% is exactly half of 100%.
 
 | what was measured | result |
 |---|---|
@@ -1834,7 +1835,7 @@ No mark was lowered, nothing was taken out.
 |---|---|---|---|
 | `tests/windows/side_by_side.ps1` | only 1.3.1 as the old version | 1.3.1 as before, and 1.3.2 with `-OldVersion` | the owner wants 1.3.3 next to 1.3.2. 1.3.2 has its version in its folder and shortcut names, 1.3.1 has not |
 
-New tests: `test_side_check.cpp` (4), `test_real_song_report.cpp` (3), `test_parallel.cpp` (4), two in `test_playback_engine.cpp` (BEFORE / AFTER at the same spot and loudness), one in
+New tests: `test_side_check.cpp` (5), `test_real_song_report.cpp` (3), `test_parallel.cpp` (4), two in `test_playback_engine.cpp` (BEFORE / AFTER at the same spot and loudness), one in
 `test_restoration_model.cpp` (the time left is only said when it is known) with more checks in two others, the side-by-side test with the 1.3.2 installer, and the screen test (`--check-layout`).
 Every one of the screen test's rules was tried on a screen with that mistake planted in it, and it failed there.
 
